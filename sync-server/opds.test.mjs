@@ -115,7 +115,8 @@ test('the catalogue lists books that have a stored file, and only those', async 
   assert.match(xml, /<title>Superintelligence<\/title>/);
   assert.match(xml, /<name>Nick Bostrom<\/name>/);
   assert.match(xml, /type="application\/epub\+zip"/);
-  assert.match(xml, /type="text\/markdown"/);
+  assert.doesNotMatch(xml, /type="text\/markdown"/);   // Markdown is served as EPUB
+  assert.match(xml, /Notes\.epub/);
   assert.match(xml, /example\.com\/a\?x=1&amp;y=2/);     // escaped
   assert.doesNotMatch(xml, /Never uploaded/);
   assert.match(xml, /opds-spec\.org\/image\/thumbnail/);

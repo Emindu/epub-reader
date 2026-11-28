@@ -14,11 +14,14 @@
 //   - Repeated bad attempts from one address (and a high overall rate) get 429.
 //   - Files are streamed through this service rather than redirected to Cloud Storage, so the
 //     e-reader's credentials are never forwarded to another host.
+//   - Markdown books (saved web articles, .md documents) are served as EPUB with their images
+//     inside, made on download (epub.mjs): e-readers handle EPUB far better, and offline.
 // OPDS_ALLOW_URL_TOKEN=1 additionally accepts /opds/<token>/... for readers that can't do Basic
 // auth. It's off by default because that puts the secret in URLs and logs.
 import { createHash, randomBytes } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { objectName } from './files.mjs';
+import { markdownToEpub } from './epub.mjs';
 
 const BOOK_LIMIT = 5000;
 const TYPES = {
@@ -68,6 +71,20 @@ export function fileStem(title) {
 }
 
 const typeOf = format => TYPES[format] || TYPES.epub;
+/** What the e-reader gets: Markdown is converted to EPUB on download. */
+const servedTypeOf = format => (format === 'md' ? TYPES.epub : typeOf(format));
+const MAX_MARKDOWN = 8 * 1024 * 1024;
+
+async function readAll(stream, limit) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of stream) {
+    size += c.length;
+    if (size > limit) { stream.destroy(); throw new Error('too large to convert'); }
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks);
+}
 
 /** Content-Disposition with a plain fallback name and the full UTF-8 one (RFC 6266). */
 export const disposition = name =>
@@ -121,7 +138,7 @@ function originOf(req) {
 
 function entryXml(book, base) {
   const d = book.data || {};
-  const [ext, mime] = typeOf(d.format);
+  const [ext, mime] = servedTypeOf(d.format);
   const name = `${fileStem(d.title)}.${ext}`;
   const updated = new Date(book.updatedAt || Date.now()).toISOString();
   const links = [
@@ -214,9 +231,35 @@ export function createOpds({ maxFailures = 10, windowMs = 10 * 60_000, globalFai
         res.end(Buffer.from(m[2], 'base64'));
         return true;
       }
-      const [ext, mime] = typeOf(d.format);
+      const [ext, mime] = servedTypeOf(d.format);
       const found = await files.read(uid, book.key);
       if (!found) return reply(404, 'This book has not finished uploading from the app yet.');
+      if (d.format === 'md') {
+        if (req.method === 'HEAD') {
+          found.stream.destroy();
+          res.statusCode = 200;
+          res.setHeader('Content-Type', mime);
+          res.setHeader('Content-Disposition', disposition(`${fileStem(d.title)}.${ext}`));
+          res.end();
+          return true;
+        }
+        let epub;
+        try {
+          const markdown = (await readAll(found.stream, MAX_MARKDOWN)).toString('utf8');
+          epub = await markdownToEpub({ id: book.id, markdown, title: d.title, author: d.author, sourceUrl: d.sourceUrl, cover: d.cover, modified: book.updatedAt });
+        } catch (err) {
+          console.error('opds epub conversion failed', err);
+          return reply(500, 'Could not convert this article to EPUB.');
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', mime);
+        res.setHeader('Content-Length', String(epub.length));
+        res.setHeader('Content-Disposition', disposition(`${fileStem(d.title)}.${ext}`));
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.end(epub);
+        return true;
+      }
       res.statusCode = 200;
       res.setHeader('Content-Type', mime);
       if (found.size !== undefined) res.setHeader('Content-Length', String(found.size));
