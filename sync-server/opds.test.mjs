@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { createApp } from './server.mjs';
 import { MemoryStore } from './store.mjs';
 import { MemoryFiles } from './files.mjs';
-import { fileStem, disposition, hashToken, FailureLimiter } from './opds.mjs';
+import { fileStem, disposition, hashToken, newFeedToken, FailureLimiter } from './opds.mjs';
 
 let server, base, store;
 const files = new MemoryFiles();
@@ -70,7 +70,7 @@ test('creating a password returns it once, with an expiry, and the server keeps 
   const f = await feedOf('zed');
   assert.equal(f.user, 'read');
   assert.equal(f.path, '/opds/');
-  assert.match(f.token, /^[A-Za-z0-9_-]{43}$/);
+  assert.match(f.token, /^[a-hjkmnp-z2-9]{4}-[a-hjkmnp-z2-9]{4}-[a-hjkmnp-z2-9]{4}$/);
   assert.ok(f.expiresAt > Date.now() + 80 * 86400_000 && f.expiresAt < Date.now() + 100 * 86400_000);
   const stored = await store.feedForUser('zed');
   assert.equal(stored.hash, hashToken(f.token));
@@ -85,6 +85,21 @@ test('without credentials the catalogue answers with a Basic challenge, and the 
   assert.match(res.headers.get('www-authenticate'), /^Basic realm=/);
   // The token in the path does nothing unless that mode is switched on.
   assert.equal((await reader(null)(`/opds/${f.token}/`)).status, 401);
+});
+
+test('the password can be typed loosely: capitals, spaces or no dashes', async () => {
+  const { token } = await feedOf('kim');
+  for (const typed of [token, token.toUpperCase(), token.replace(/-/g, ''), token.replace(/-/g, ' '), ` ${token} `]) {
+    assert.equal((await reader(typed)('/opds/')).status, 200, typed);
+  }
+  const wrong = token.slice(0, -1) + (token.endsWith('a') ? 'b' : 'a');
+  assert.equal((await reader(wrong)('/opds/')).status, 401);
+});
+
+test('new passwords are random', () => {
+  const seen = new Set(Array.from({ length: 2000 }, () => newFeedToken()));
+  assert.equal(seen.size, 2000);
+  for (const t of seen) assert.match(t, /^[a-hjkmnp-z2-9]{4}-[a-hjkmnp-z2-9]{4}-[a-hjkmnp-z2-9]{4}$/);
 });
 
 test('the catalogue lists books that have a stored file, and only those', async () => {

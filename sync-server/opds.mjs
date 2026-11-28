@@ -7,7 +7,8 @@
 //
 // An e-reader can't sign in to Firebase, so it uses HTTP Basic auth: the user name is
 // ignored and the password is a feed token the user asks the app for (POST /v1/feed).
-//   - The token is 32 random bytes. Only its SHA-256 is stored, with an expiry.
+//   - The token is 12 characters typed on an e-reader keyboard (see newFeedToken). Only its
+//     SHA-256 is stored, with an expiry.
 //   - Creating a new token replaces the old one; the app can also revoke it.
 //   - It travels in the Authorization header, never in a URL, so it stays out of request logs.
 //   - Repeated bad attempts from one address (and a high overall rate) get 429.
@@ -26,12 +27,36 @@ const TYPES = {
   txt: ['txt', 'text/plain'],
   md: ['md', 'text/markdown'],
 };
-const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const LEGACY_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;   // the first format: 32 random bytes, base64url
+const ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';  // no look-alikes: i l o 0 1
+const SHORT_TOKEN_RE = /^[abcdefghjkmnpqrstuvwxyz23456789]{12}$/;
 const ID_RE = /^[a-f0-9]{64}$/;
 export const FEED_USER = 'read';
 
-export const hashToken = token => createHash('sha256').update(token).digest('hex');
-export const newFeedToken = () => randomBytes(32).toString('base64url');
+/** A password as typed -> its canonical form, or null if it can't be one.
+    Case, spaces and dashes don't matter, so "K7MQ X3PH-v9tc" works. */
+export function canonicalToken(typed) {
+  if (typeof typed !== 'string') return null;
+  if (LEGACY_TOKEN_RE.test(typed)) return typed;
+  const s = typed.toLowerCase().replace(/[\s-]/g, '');
+  return SHORT_TOKEN_RE.test(s) ? s : null;
+}
+
+export const hashToken = token => createHash('sha256').update(canonicalToken(token) ?? token).digest('hex');
+
+/** A new e-reader password, short enough to type on an e-reader: 12 characters from 31
+    (about 2^59 choices), shown as k7mq-x3ph-v9tc. With the failure limits below (10 per
+    address per 10 minutes, at most 300 a minute overall) the odds of guessing one during
+    its 90 days are around one in ten billion. */
+export function newFeedToken() {
+  let out = '';
+  while (out.length < 12) {
+    for (const b of randomBytes(16)) {
+      if (b < 248 && out.length < 12) out += ALPHABET[b % 31];   // 248 = 8 * 31: no bias
+    }
+  }
+  return out.match(/.{4}/g).join('-');
+}
 
 const esc = t => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
@@ -148,7 +173,7 @@ export function createOpds({ maxFailures = 10, windowMs = 10 * 60_000, globalFai
     let rest = url.pathname.slice('/opds'.length).split('/').filter(Boolean);
     let token = null;
     let prefix = '/opds';
-    if (allowUrlToken && rest.length && TOKEN_RE.test(rest[0])) { token = rest[0]; prefix += '/' + token; rest = rest.slice(1); }
+    if (allowUrlToken && rest.length && canonicalToken(rest[0]) !== null) { token = rest[0]; prefix += '/' + token; rest = rest.slice(1); }
     else token = basicPassword(req);
 
     const ip = clientIp(req);
@@ -159,7 +184,7 @@ export function createOpds({ maxFailures = 10, windowMs = 10 * 60_000, globalFai
 
     // One answer for every kind of bad credential, so probing tells nothing.
     const deny = () => { perIp.fail(ip); overall.fail('*'); return reply(401, 'Invalid or expired e-reader link.', { 'WWW-Authenticate': 'Basic realm="Read library", charset="UTF-8"' }); };
-    if (!TOKEN_RE.test(token)) return deny();
+    if (canonicalToken(token) === null) return deny();
     const feed = await store.feedForToken(hashToken(token));
     if (!feed || !(feed.expiresAt > Date.now()) || (allowed && !allowed.has(feed.uid))) return deny();
     const uid = feed.uid;
