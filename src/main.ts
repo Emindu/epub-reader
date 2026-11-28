@@ -9691,12 +9691,16 @@ function isAudioEngine(): boolean {
 
 // Tiny Voca loads Python + the model on first use (a few seconds, once per
 // launch). Show where it is in the listening bar, and say so once as a toast.
+// The very first use on a device downloads its voice files (step 0).
 let vocaToldLoading = false;
+let vocaToldDownloading = false;
 let vocaPreloading = false;
 setVocaProgressListener((stage, step, steps) => {
-  el.ttsLoading.textContent = `Loading Tiny Voca · ${step}/${steps} · ${stage}…`;
+  el.ttsLoading.textContent = step ? `Loading Tiny Voca · ${step}/${steps} · ${stage}…` : `Tiny Voca · ${stage}`;
   el.ttsLoading.hidden = false;
-  if (!vocaToldLoading && !vocaPreloading) { vocaToldLoading = true; toast('Starting Tiny Voca — loads from this device, nothing is downloaded'); }
+  if (!step) {
+    if (!vocaToldDownloading) { vocaToldDownloading = true; toast('Downloading the Tiny Voca voice files — only the first time, then it works offline'); }
+  } else if (!vocaToldLoading && !vocaPreloading) { vocaToldLoading = true; toast('Starting Tiny Voca — loads from this device'); }
 });
 // Called once the model is up (or failed): clears the indicator.
 function vocaLoadFinished(): void { el.ttsLoading.hidden = true; el.ttsLoading.textContent = ''; }
@@ -9713,7 +9717,15 @@ function isPiperReady(): boolean {
 /** One Piper sentence as WAV bytes. iOS runs Piper in a WASM worker, which
     can't change synthesis length, so speed there comes from playbackRate. */
 async function synthPiper(text: string, voicePath: string, lengthScale: number, expressiveness: number | null = null): Promise<Uint8Array> {
-  if (IS_IOS) return piperWasmSynthesize(text, voicePath);
+  if (IS_IOS) {
+    // The first use downloads Piper's phonemizer + runtime files once.
+    const out = await piperWasmSynthesize(text, voicePath, (done, total) => {
+      el.ttsLoading.textContent = `Piper · Downloading voice files · ${Math.round(done / 1e6)} of ${Math.round(total / 1e6)} MB (once)`;
+      el.ttsLoading.hidden = false;
+    });
+    if (el.ttsLoading.textContent?.startsWith('Piper ·')) { el.ttsLoading.hidden = true; el.ttsLoading.textContent = ''; }
+    return out;
+  }
   const r = await invoke<number[] | Uint8Array>('piper_synthesize', { text, voicePath, lengthScale, expressiveness });
   return r instanceof Uint8Array ? r : new Uint8Array(r);
 }
@@ -12621,8 +12633,9 @@ function wire() {
 
   wireNews();
   wireMarks();
-  // Tiny Voca runs from files inside the app (nothing is downloaded) but takes a few seconds to start.
-  // When it is the chosen voice, start it in the background so it is already up when playback begins.
+  // Tiny Voca takes a few seconds to start (and its first use downloads ~58 MB of voice files).
+  // When it is the chosen voice on desktop, start it in the background so it is already up when
+  // playback begins. Not on iOS: there the download waits until the user presses play.
   if (ttsSettings.engine === 'voca' && !IS_IOS) {
     window.setTimeout(() => {
       vocaPreloading = true;

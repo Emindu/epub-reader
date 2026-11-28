@@ -1,4 +1,6 @@
 import { defineConfig } from "vite";
+import { rmSync } from "node:fs";
+import { resolve } from "node:path";
 
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
@@ -16,8 +18,19 @@ const cacheVocaAssets = {
   },
 };
 
+// public/voca/ is only for `tauri dev`. Release builds leave it out (it was ~118 MB
+// that Tauri brotli-compressed into the binary on every build); the app downloads
+// it on first use instead: src/voca-assets.ts, src/voca-manifest.json.
+const dropVocaFromBuild = {
+  name: "drop-voca-from-build",
+  apply: "build" as const,
+  closeBundle() {
+    rmSync(resolve(__dirname, "dist/voca"), { recursive: true, force: true });
+  },
+};
+
 export default defineConfig(async () => ({
-  plugins: [cacheVocaAssets],
+  plugins: [cacheVocaAssets, dropVocaFromBuild],
 
   // Module workers (voca, piper-wasm). piper-tts-web code-splits, which the
   // default "iife" worker format can't do.

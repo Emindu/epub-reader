@@ -28,6 +28,8 @@ tauri-plugin-clipboard-manager = "2"
 # HTTP for article import, news feeds and model downloads. Pure Rust (rustls),
 # so it also works on iOS where there is no curl to shell out to.
 ureq = { version = "2", features = ["gzip", "brotli"] }
+# Checks the downloaded voice files (src/voca-manifest.json) before use.
+sha2 = "0.10"
 
 # llama.cpp compiled into the app (Metal GPU). iOS can't spawn `llama-cli`, so
 # it always gets this; on desktop it's opt-in (`--features embedded-llm`).

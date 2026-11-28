@@ -383,6 +383,123 @@ fn piper_file_size(app: tauri::AppHandle, rel_path: String) -> Result<u64, Strin
 /// Local-LLM counterparts of `piper_download_file`/`piper_file_size` — same
 /// mechanics, targeting `llm_root` instead. Used to fetch the llama-cli
 /// binary archive and GGUF model files.
+/* ---------- Tiny Voca / Piper-WASM assets ----------
+   About 120 MB of voice files (Python runtime, ONNX models, eSpeak data). They used
+   to be bundled into the app, which made every release build compress them; now the
+   app downloads each pack on first use into <AppData>/voca/ (manifest:
+   src/voca-manifest.json) and the voice workers load them over the `vocafs`
+   protocol below. */
+
+fn voca_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let base = app.path().app_data_dir().map_err(|e| format!("app_data_dir: {e}"))?;
+    Ok(base.join("voca"))
+}
+
+/// A manifest path: plain relative segments only.
+fn safe_rel(rel: &str) -> Option<&str> {
+    let ok = !rel.is_empty()
+        && !rel.starts_with('/')
+        && !rel.contains('\\')
+        && rel.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..");
+    ok.then_some(rel)
+}
+
+#[derive(Deserialize)]
+struct VocaFile {
+    path: String,
+    size: u64,
+}
+
+/// Paths from `files` that are not on disk yet (or have the wrong size).
+#[tauri::command]
+fn voca_missing(app: tauri::AppHandle, files: Vec<VocaFile>) -> Result<Vec<String>, String> {
+    let root = voca_root(&app)?;
+    Ok(files
+        .into_iter()
+        .filter(|f| fs::metadata(root.join(&f.path)).map(|m| m.len() != f.size).unwrap_or(true))
+        .map(|f| f.path)
+        .collect())
+}
+
+/// Download one asset to `<voca>/<rel>.part`, check its SHA-256, then move it into place.
+#[tauri::command]
+async fn voca_download(app: tauri::AppHandle, url: String, rel_path: String, sha256: String) -> Result<u64, String> {
+    let rel = safe_rel(&rel_path).ok_or("bad path")?.to_string();
+    let root = voca_root(&app)?;
+    let part = format!("{rel}.part");
+    let size = download_file_into(&root, &url, &part).await?;
+    let part_path = root.join(&part);
+    let got = tauri::async_runtime::spawn_blocking({
+        let p = part_path.clone();
+        move || -> Result<String, String> {
+            use sha2::Digest;
+            let mut f = fs::File::open(&p).map_err(|e| format!("open: {e}"))?;
+            let mut h = sha2::Sha256::new();
+            std::io::copy(&mut f, &mut h).map_err(|e| format!("read: {e}"))?;
+            Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+        }
+    })
+    .await
+    .map_err(|e| format!("task join: {e}"))??;
+    if !got.eq_ignore_ascii_case(&sha256) {
+        let _ = fs::remove_file(&part_path);
+        return Err(format!("{rel}: download was corrupted (checksum mismatch)"));
+    }
+    fs::rename(&part_path, root.join(&rel)).map_err(|e| format!("rename: {e}"))?;
+    Ok(size)
+}
+
+/// Bytes downloaded so far for `rel` (polled for the progress bar).
+#[tauri::command]
+fn voca_file_size(app: tauri::AppHandle, rel_path: String) -> Result<u64, String> {
+    let root = voca_root(&app)?;
+    file_size_in(&root, &format!("{rel_path}.part"))
+}
+
+/// A small manifest file whose content ships inline (e.g. pyodide/numpy.json).
+#[tauri::command]
+fn voca_write_text(app: tauri::AppHandle, rel_path: String, text: String) -> Result<(), String> {
+    let rel = safe_rel(&rel_path).ok_or("bad path")?;
+    let dest = voca_root(&app)?.join(rel);
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
+    }
+    fs::write(dest, text).map_err(|e| format!("write: {e}"))
+}
+
+/// `vocafs://localhost/<rel>` (Windows: `http://vocafs.localhost/<rel>`) -> <voca>/<rel>.
+/// The page is on another origin (tauri://localhost), hence the CORS header; module
+/// workers import pyodide.mjs / espeak-ng.js from here, so the types must be right.
+fn serve_voca(app: &tauri::AppHandle, uri_path: &str) -> tauri::http::Response<Vec<u8>> {
+    use tauri::http::{header, Response, StatusCode};
+    let reply = |status: StatusCode, kind: &str, body: Vec<u8>| {
+        Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, kind)
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .header(header::CACHE_CONTROL, "max-age=31536000, immutable")
+            .body(body)
+            .unwrap()
+    };
+    let rel = uri_path.trim_start_matches('/');
+    let Some(rel) = safe_rel(rel) else { return reply(StatusCode::BAD_REQUEST, "text/plain", b"bad path".to_vec()) };
+    let Ok(root) = voca_root(app) else { return reply(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", Vec::new()) };
+    match fs::read(root.join(rel)) {
+        Ok(bytes) => {
+            let kind = match rel.rsplit('.').next().unwrap_or("") {
+                "mjs" | "js" => "text/javascript",
+                "wasm" => "application/wasm",
+                "json" => "application/json",
+                "py" | "txt" | "tsv" => "text/plain; charset=utf-8",
+                "zip" | "whl" => "application/zip",
+                _ => "application/octet-stream",
+            };
+            reply(StatusCode::OK, kind, bytes)
+        }
+        Err(_) => reply(StatusCode::NOT_FOUND, "text/plain", b"not downloaded".to_vec()),
+    }
+}
+
 #[tauri::command]
 async fn llm_download_file(
     app: tauri::AppHandle,
@@ -1455,8 +1572,17 @@ pub fn run() {
             llm_chat_reply,
             llm_download_file,
             llm_file_size,
-            llm_extract_downloaded_archive
+            llm_extract_downloaded_archive,
+            voca_missing,
+            voca_download,
+            voca_file_size,
+            voca_write_text
         ])
+        .register_asynchronous_uri_scheme_protocol("vocafs", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let path = request.uri().path().to_string();
+            tauri::async_runtime::spawn_blocking(move || responder.respond(serve_voca(&app, &path)));
+        })
         .setup(|_app| {
             #[cfg(target_os = "ios")]
             {

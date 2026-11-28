@@ -2,6 +2,8 @@
    "path" is just its Piper voice id (e.g. en_US-lessac-medium), so
    ttsSettings.piperVoicePath and PiperStatus keep the desktop shape. */
 
+import { vocaAssetBase, type DownloadProgress } from './voca-assets';
+
 type WorkerReply =
   | { id: number; ok: true; data?: unknown }
   | { id: number; ok: false; error: string }
@@ -61,9 +63,11 @@ export const piperWasmDownload = (voiceId: string, onProgress?: (loaded: number,
 
 export const piperWasmRemove = (voiceId: string): Promise<void> => call<void>({ op: 'remove', voiceId });
 
-/** Synthesize `text` and return a playable 16-bit mono WAV. */
-export async function piperWasmSynthesize(text: string, voiceId: string): Promise<Uint8Array> {
-  return new Uint8Array(await call<ArrayBuffer>({ op: 'predict', voiceId, text }));
+/** Synthesize `text` and return a playable 16-bit mono WAV. The first call on a
+    device downloads the phonemizer + runtime files (~34 MB, see voca-assets.ts). */
+export async function piperWasmSynthesize(text: string, voiceId: string, onDownload?: DownloadProgress): Promise<Uint8Array> {
+  const base = await vocaAssetBase('piper', onDownload);
+  return new Uint8Array(await call<ArrayBuffer>({ op: 'predict', voiceId, text, base }));
 }
 
 /** Sample rate + raw 16-bit PCM of a mono WAV. Walks RIFF chunks rather than

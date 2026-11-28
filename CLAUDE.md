@@ -14,7 +14,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Desktop (run from repo root):
 ```bash
 npm install
-node scripts/setup-voca.mjs   # fetch Tiny Voca TTS assets into public/voca/ (git-ignored, ~55 MB); needed for that engine
+node scripts/setup-voca.mjs   # fetch Tiny Voca TTS assets into public/voca/ (git-ignored, ~118 MB); used by `tauri dev`
+node scripts/voca-manifest.mjs  # after changing those assets: rewrite src/voca-manifest.json (verifies every remote copy)
 npm run tauri dev             # Vite on fixed port 1520 (HMR 1521) + Rust app
 npm run tauri build           # production bundle
 npm run build                 # frontend only: tsc type-check + vite build -> dist/
@@ -42,7 +43,7 @@ cargo test --manifest-path src-tauri/Cargo.toml falls_back_to_interactive_marker
 # real-model test of the linked-in llama.cpp (needs a .gguf, e.g. Qwen2.5 0.5B Instruct)
 READ_TEST_GGUF=/path/model.gguf cargo test --manifest-path src-tauri/Cargo.toml --features embedded-llm -- --ignored --nocapture
 ```
-Release builds are slow (tens of minutes cold) partly because Tauri brotli-compresses all of `dist/` — including ~100 MB of `public/voca/` TTS assets — into the binary.
+Release builds leave `public/voca/` out of `dist/` (Vite plugin in `vite.config.ts`); Tauri brotli-compresses all of `dist/` into the binary, and those ~118 MB used to dominate build time. The app instead downloads each voice pack (`en`, `si`, `piper`) on first use (`src/voca-assets.ts`): Rust (`voca_download`) fetches every file in `src/voca-manifest.json` from its pinned public source into `<AppData>/voca/`, checks its SHA-256, and the `vocafs://` protocol (`serve_voca` in `lib.rs`) serves them to the voice workers. `tauri dev` still serves `public/voca/` directly unless `VITE_VOCA_DOWNLOAD=1`. Repo files in the manifest (dizione, the Sinhala model) are fetched from GitHub at their last commit, so push changes to them before regenerating it.
 
 ## Architecture
 

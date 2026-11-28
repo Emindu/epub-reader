@@ -2,6 +2,7 @@
    WAV encoding so the audio drops into the same <audio> pipeline Piper uses. */
 
 import { isSinhalaText } from './sinhala';
+import { vocaAssetBase } from './voca-assets';
 
 export type VocaLang = 'en' | 'si';
 /** The user picks female or male. The text's language then decides the voice:
@@ -63,9 +64,11 @@ function ensureWorker(): void {
 export function startVoca(lang: VocaLang = 'en'): Promise<void> {
   const existing = readyPromises[lang];
   if (existing) return existing;
-  ensureWorker();
-  const base = new URL('/voca/', location.href).href;
-  const p = request<void>({ type: 'init', base, lang }).then(() => { readyLangs[lang] = true; onReady?.(); });
+  // First use on this device downloads the voice files (step 0 = downloading).
+  const p = vocaAssetBase(lang, (done, total) =>
+    onProgress?.(`Downloading voice files · ${Math.round(done / 1e6)} of ${Math.round(total / 1e6)} MB (once)`, 0, 0))
+    .then(base => { ensureWorker(); return request<void>({ type: 'init', base, lang }); })
+    .then(() => { readyLangs[lang] = true; onReady?.(); });
   readyPromises[lang] = p;
   p.catch(() => { onReady?.(); if (readyPromises[lang] === p) delete readyPromises[lang]; });
   return p;

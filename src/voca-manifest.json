@@ -1,0 +1,431 @@
+{
+ "files": [
+  {
+   "path": "dizione/__init__.py",
+   "size": 2503,
+   "sha256": "24217fbe139a40de36a7cbb73dafb771559c87194c9ce9098e8e65b9d7f4a4f3",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/__init__.py"
+  },
+  {
+   "path": "dizione/align.py",
+   "size": 6351,
+   "sha256": "9c14ba39de859f8008df6138dbd8cbed50f254043ddadfd4ebfef1dd3ca9b794",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/align.py"
+  },
+  {
+   "path": "dizione/convert.py",
+   "size": 19987,
+   "sha256": "a88320f514615ec5e790983ddd800f9de6849af096fa36d0b4c962122d986405",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/convert.py"
+  },
+  {
+   "path": "dizione/data/abbreviations.txt",
+   "size": 3265,
+   "sha256": "89064821a56c06aa38756642b9774b561edc53399b433f2b2dbc07156c6df2f7",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/data/abbreviations.txt"
+  },
+  {
+   "path": "dizione/data/chat.txt",
+   "size": 2247,
+   "sha256": "a202cd92850db03d2a68fd6cd3b6289e5e425daabbd6fec7587345a2d1d91bee",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/data/chat.txt"
+  },
+  {
+   "path": "dizione/data/endings.txt",
+   "size": 2657,
+   "sha256": "ce4ab4798e96b6adec09d3bd5d1d0413976460cb8d02092377d67bd18f34d9c3",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/data/endings.txt"
+  },
+  {
+   "path": "dizione/data/exceptions.txt",
+   "size": 7452,
+   "sha256": "4d9ec29a1d479acd6dba786386fbff442e341fc609a83c0e4795d7ee52521760",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/data/exceptions.txt"
+  },
+  {
+   "path": "dizione/data/function_words.txt",
+   "size": 5845,
+   "sha256": "d74956771ca5dcd8247b2eb9c2ceadcf525ad3e6df621361071a3e1ee6f9e148",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/data/function_words.txt"
+  },
+  {
+   "path": "dizione/data/homograph_fixes.txt",
+   "size": 2880,
+   "sha256": "fcaa38ab846ed3f9122c90a027b770e59f37d46581295acb2a797f33e7e5e504",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/data/homograph_fixes.txt"
+  },
+  {
+   "path": "dizione/data/homograph_rules.txt",
+   "size": 2517,
+   "sha256": "43975be721f4148ae02584af2b373988dd984108b02e18786ee6589042641d35",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/data/homograph_rules.txt"
+  },
+  {
+   "path": "dizione/data/letters.txt",
+   "size": 406,
+   "sha256": "1cb533378c70c437b952b3938df48f5e94e18187bf612f4881b339ccf5b06882",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/data/letters.txt"
+  },
+  {
+   "path": "dizione/data/phrases.txt",
+   "size": 2506,
+   "sha256": "9cd5e6b2ed62cfe838738aae88287a163055ae09493a56568ccdd9daab9183bd",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/data/phrases.txt"
+  },
+  {
+   "path": "dizione/data/units.txt",
+   "size": 3342,
+   "sha256": "b1ebe3d00c9da9579e9d6dcef6cd6a843505c82f1553fa7ec111a740b7a06e5a",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/data/units.txt"
+  },
+  {
+   "path": "dizione/engine.py",
+   "size": 12785,
+   "sha256": "2a159c480f6575417cd11b64ac9a8810237000c34fef7322a1b0a5d890d20795",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/engine.py"
+  },
+  {
+   "path": "dizione/files.json",
+   "size": 406,
+   "sha256": "98dfe933a90f713a3f4a156b1d94add955df3b947af144a250df29159c9c8440",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/files.json"
+  },
+  {
+   "path": "dizione/g2p.py",
+   "size": 4096,
+   "sha256": "7eae21ddbb9722f45e68f514eeaf6720cec9b7b230b9215b2dd05b84a80ea79a",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/g2p.py"
+  },
+  {
+   "path": "dizione/homographs.py",
+   "size": 9450,
+   "sha256": "d8e38c1b6da36f85795213abc2e8b45c0a1b2b84faf43901ecd09892a721d908",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/homographs.py"
+  },
+  {
+   "path": "dizione/morphology.py",
+   "size": 9734,
+   "sha256": "dc3683741733b03a07d275467325a30b76dcb8be03fba4f2a3f17dd2e4731ae6",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/morphology.py"
+  },
+  {
+   "path": "dizione/normalize.py",
+   "size": 62387,
+   "sha256": "a7e7ce137b0c79c7bc7653b772b24daec33fa9a4815fde6a76aa9e74c8c45e45",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/normalize.py"
+  },
+  {
+   "path": "dizione/sentence.py",
+   "size": 4895,
+   "sha256": "e2f973a67d7d681d6fc88a28d3337687b095da297dbfa2fcd7f0f1c2e131876b",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/sentence.py"
+  },
+  {
+   "path": "dizione/symbols.py",
+   "size": 2810,
+   "sha256": "e66f42fc7f14f7971151abd28b1c1c4c080e2697552a934ee445afd91e8ee879",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/symbols.py"
+  },
+  {
+   "path": "dizione/tables.py",
+   "size": 4439,
+   "sha256": "3ea77dd4ce7eb1c11af4ea59befff912c64ab0810c44048acd2f7ac4638ec567",
+   "packs": [
+    "en"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/48674a1c1f75281f6e7f743d804fd1b3faffb248/public/voca/dizione/tables.py"
+  },
+  {
+   "path": "espeak/espeak-ng.data",
+   "size": 24014553,
+   "sha256": "f7f8eff5685c709db9dae81e88a0e0556867d60514f7308ae99e0579369397b5",
+   "packs": [
+    "si"
+   ],
+   "url": "https://unpkg.com/@echogarden/espeak-ng-emscripten@0.3.5/espeak-ng.data"
+  },
+  {
+   "path": "espeak/espeak-ng.js",
+   "size": 841996,
+   "sha256": "3502d997af2640e54518a06845776c8507bfeebd8ff75f80176370e35de9896b",
+   "packs": [
+    "si"
+   ],
+   "url": "https://unpkg.com/@echogarden/espeak-ng-emscripten@0.3.5/espeak-ng.js"
+  },
+  {
+   "path": "model-si/meta.json",
+   "size": 1021,
+   "sha256": "63a864b7cd46f4242d62a77273066ffab5eeb897c9fe656e0a3bb97d4a5fe5b4",
+   "packs": [
+    "si"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/42d16051176fdfb5026052975b64f3e9bb13b377/Sinhala/tiny-voca-si.txt"
+  },
+  {
+   "path": "model-si/model.onnx",
+   "size": 21384062,
+   "sha256": "6003a2017de8e42907fc445e00656d35d23dd2594986c042f2c95ec3c9b229c0",
+   "packs": [
+    "si"
+   ],
+   "url": "https://raw.githubusercontent.com/Emindu/epub-reader/42d16051176fdfb5026052975b64f3e9bb13b377/Sinhala/tiny-voca-si.onnx"
+  },
+  {
+   "path": "model/config.json",
+   "size": 2129,
+   "sha256": "27bcbf322fc428581f0e959be1c141dd7751c61f4fed5eded326e779b215f69c",
+   "packs": [
+    "en"
+   ],
+   "url": "https://huggingface.co/n4ze3m/tiny-voca/resolve/5fe06641d0afecb3c04bc9faca2cf64d9b2b1600/config.json"
+  },
+  {
+   "path": "model/onnx/model.onnx",
+   "size": 21386372,
+   "sha256": "fe6d918791a15b82e37465981d7f27a070e46b46635e5a3482fc8dff87a1ae46",
+   "packs": [
+    "en"
+   ],
+   "url": "https://huggingface.co/n4ze3m/tiny-voca/resolve/5fe06641d0afecb3c04bc9faca2cf64d9b2b1600/onnx/model.onnx"
+  },
+  {
+   "path": "model/phonemizer/LICENSE.cmudict",
+   "size": 1754,
+   "sha256": "bd4ce8e44170a5f9f481310ca85c51de3c4f851a65e679b40e603b143bd3542a",
+   "packs": [
+    "en"
+   ],
+   "url": "https://huggingface.co/n4ze3m/tiny-voca/resolve/5fe06641d0afecb3c04bc9faca2cf64d9b2b1600/phonemizer/LICENSE.cmudict"
+  },
+  {
+   "path": "model/phonemizer/LICENSE.homograph-data",
+   "size": 11358,
+   "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+   "packs": [
+    "en"
+   ],
+   "url": "https://huggingface.co/n4ze3m/tiny-voca/resolve/5fe06641d0afecb3c04bc9faca2cf64d9b2b1600/phonemizer/LICENSE.homograph-data"
+  },
+  {
+   "path": "model/phonemizer/align.json",
+   "size": 29729,
+   "sha256": "864763dbd558a864950266b2c30627f1cad203e75062ee842ee63c653e823b75",
+   "packs": [
+    "en"
+   ],
+   "url": "https://huggingface.co/n4ze3m/tiny-voca/resolve/5fe06641d0afecb3c04bc9faca2cf64d9b2b1600/phonemizer/align.json"
+  },
+  {
+   "path": "model/phonemizer/g2p.json",
+   "size": 834,
+   "sha256": "c518fd839ea0109c0b2b4f778c17506bf0d7653557b8b8c97a4c8dd9883d4432",
+   "packs": [
+    "en"
+   ],
+   "url": "https://huggingface.co/n4ze3m/tiny-voca/resolve/5fe06641d0afecb3c04bc9faca2cf64d9b2b1600/phonemizer/g2p.json"
+  },
+  {
+   "path": "model/phonemizer/g2p.npz",
+   "size": 1840104,
+   "sha256": "eb3fd519ff00e72d850928d2fccb968adc36134bca2f3bda09de7e794c2ed01b",
+   "packs": [
+    "en"
+   ],
+   "url": "https://huggingface.co/n4ze3m/tiny-voca/resolve/5fe06641d0afecb3c04bc9faca2cf64d9b2b1600/phonemizer/g2p.npz"
+  },
+  {
+   "path": "model/phonemizer/homographs.json",
+   "size": 51956,
+   "sha256": "9c3a96fcdf79fa27d1b3686dc6a507c37e4f754966928608ee9ddb617ba39192",
+   "packs": [
+    "en"
+   ],
+   "url": "https://huggingface.co/n4ze3m/tiny-voca/resolve/5fe06641d0afecb3c04bc9faca2cf64d9b2b1600/phonemizer/homographs.json"
+  },
+  {
+   "path": "model/phonemizer/lexicon.tsv",
+   "size": 3454357,
+   "sha256": "3fc930345c6b3cabc533981c4b212fa309eec83913fcdbd42919338270d64b06",
+   "packs": [
+    "en"
+   ],
+   "url": "https://huggingface.co/n4ze3m/tiny-voca/resolve/5fe06641d0afecb3c04bc9faca2cf64d9b2b1600/phonemizer/lexicon.tsv"
+  },
+  {
+   "path": "model/phonemizer/sources.json",
+   "size": 213,
+   "sha256": "f4c54924d30a5bc0bc1e3d7b058adb924484b3fab8541bc8d8bcecfb028fdbad",
+   "packs": [
+    "en"
+   ],
+   "url": "https://huggingface.co/n4ze3m/tiny-voca/resolve/5fe06641d0afecb3c04bc9faca2cf64d9b2b1600/phonemizer/sources.json"
+  },
+  {
+   "path": "ort/ort-wasm-simd-threaded.mjs",
+   "size": 24738,
+   "sha256": "30ed0b5cd1182ede931fea448afb567d4dc705ec957af09f108a2be5f770dac3",
+   "packs": [
+    "en",
+    "si",
+    "piper"
+   ],
+   "url": "https://unpkg.com/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.mjs"
+  },
+  {
+   "path": "ort/ort-wasm-simd-threaded.wasm",
+   "size": 14848852,
+   "sha256": "4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d",
+   "packs": [
+    "en",
+    "si",
+    "piper"
+   ],
+   "url": "https://unpkg.com/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.wasm"
+  },
+  {
+   "path": "piper/piper_phonemize.data",
+   "size": 18077249,
+   "sha256": "29f1025eb23a5b5c192cd14a6efbce4509402ff265405072ee6f7d1a09b78f8c",
+   "packs": [
+    "piper"
+   ],
+   "url": "https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.data"
+  },
+  {
+   "path": "piper/piper_phonemize.wasm",
+   "size": 635212,
+   "sha256": "b777cd107a91d2bcc6a1ea46f2c26a662a7407394fe84589198aeaa83dd7a9d6",
+   "packs": [
+    "piper"
+   ],
+   "url": "https://cdn.jsdelivr.net/npm/@diffusionstudio/piper-wasm@1.0.0/build/piper_phonemize.wasm"
+  },
+  {
+   "path": "pyodide/numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl",
+   "size": 2960568,
+   "sha256": "a292c1f5d7d8a2208cd5e94fc467604c131cabcd2fc14fed6eefde121e7fabdf",
+   "packs": [
+    "en"
+   ],
+   "url": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+  },
+  {
+   "path": "pyodide/numpy.json",
+   "size": 65,
+   "sha256": "894f3801d5ade3a92768689f97ef5385a5d9feaae7a03770ba7ebc0a09c6dc5e",
+   "packs": [
+    "en"
+   ],
+   "text": "{\"file\":\"numpy-2.4.6-cp314-cp314-pyemscripten_2026_0_wasm32.whl\"}"
+  },
+  {
+   "path": "pyodide/pyodide-lock.json",
+   "size": 119077,
+   "sha256": "5dc2fc119108bc148c7457dc86e7675b5c87e1cafd420b9c34c1eaef7b36c010",
+   "packs": [
+    "en"
+   ],
+   "url": "https://unpkg.com/pyodide@314.0.8/pyodide-lock.json"
+  },
+  {
+   "path": "pyodide/pyodide.asm.mjs",
+   "size": 1250259,
+   "sha256": "22514b8be6980e28a02c8b1d6387ce8dfe666fc4edf8d547cff5dce29ff4d972",
+   "packs": [
+    "en"
+   ],
+   "url": "https://unpkg.com/pyodide@314.0.8/pyodide.asm.mjs"
+  },
+  {
+   "path": "pyodide/pyodide.asm.wasm",
+   "size": 9597892,
+   "sha256": "e14d49ceca9b4a0e274ea918f3a898de2d3880b6e5573a6cfe1a2267ecc70329",
+   "packs": [
+    "en"
+   ],
+   "url": "https://unpkg.com/pyodide@314.0.8/pyodide.asm.wasm"
+  },
+  {
+   "path": "pyodide/pyodide.mjs",
+   "size": 17758,
+   "sha256": "1bb8cc14f9405aaa7cd4e00c12edd0a8539de9cc026618d6ee5a9663f367dc70",
+   "packs": [
+    "en"
+   ],
+   "url": "https://unpkg.com/pyodide@314.0.8/pyodide.mjs"
+  },
+  {
+   "path": "pyodide/python_stdlib.zip",
+   "size": 2545550,
+   "sha256": "2bd3394a145bfbbe5bbc9d9d6ab9136abbb986c6fef6c142b3a2962227aa5c28",
+   "packs": [
+    "en"
+   ],
+   "url": "https://unpkg.com/pyodide@314.0.8/python_stdlib.zip"
+  }
+ ]
+}
