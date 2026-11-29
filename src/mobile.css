@@ -695,8 +695,11 @@ html[data-device="phone"] .news-head .m-title-actions { display: flex; gap: 8px;
 html[data-device="phone"] #news-view .news-head .library-actions { display: none; }
 
 /* Category chips with counts, scrolling sideways */
-html[data-device="phone"] #news-chips { margin: 0 -20px; padding: 2px 20px 4px; gap: 8px; display: flex; flex-direction: column; }
-html[data-device="phone"] .news-chip-row { flex-wrap: nowrap; overflow-x: auto; gap: 8px; scrollbar-width: none; margin: 0 -20px; padding: 0 20px; }
+/* The chip block reaches the screen edges (-20px) and each row scrolls inside it with
+   the 20px inset as padding. The rows used to pull out another -20px, which made them
+   40px wider than the screen, so swiping the chips slid the whole News page. */
+html[data-device="phone"] #news-chips { margin: 0 -20px; padding: 2px 0 4px; gap: 8px; display: flex; flex-direction: column; min-width: 0; }
+html[data-device="phone"] .news-chip-row { flex-wrap: nowrap; overflow-x: auto; gap: 8px; scrollbar-width: none; margin: 0; padding: 0 20px; }
 html[data-device="phone"] .news-chip-row::-webkit-scrollbar { display: none; }
 html[data-device="phone"] #news-chips .subject-chip {
   flex: none; height: 34px; padding: 0 12px; gap: 6px;
@@ -884,6 +887,8 @@ html[data-device="phone"] .text-reader-container > .m-news-note-inline + h1 + p:
 html[data-device="phone"] .text-reader-container > h1:first-child + p > em:only-child,
 html[data-device="phone"] .text-reader-container > .m-news-note-inline + h1 + p > em:only-child { font-style: normal; }
 html[data-device="phone"] .text-reader-container img { max-width: 100%; height: auto; border-radius: 8px; }
+/* A long URL or word wraps instead of running past the clipped right edge. */
+html[data-device="phone"] .text-reader-container :is(p, li, a, blockquote, h1, h2, h3, h4) { overflow-wrap: anywhere; }
 
 
 /* ==========================================================================
@@ -1048,6 +1053,25 @@ html[data-device="phone"] body {
   touch-action: manipulation;
 }
 html[data-device="phone"] body { position: fixed; inset: 0; }
+
+/* Screens scroll up and down only. A scroll box with only overflow-y set also scrolls
+   sideways as soon as anything inside is a pixel too wide, and then the whole screen
+   slides under the finger like a web page. Clip that at every screen-level scroller. */
+html[data-device="phone"] :is(.library-main, .settings-content, .chat-messages, .m-sheet,
+  .news-sources:not([hidden]), .vocab-card, .journal-content, .marks-list, .drawer-body,
+  .modal-body, #tts-panel) {
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
+}
+/* Sideways rows (chips, tabs, font pills) scroll themselves and never hand the swipe
+   on to the screen, or bounce it at their ends. */
+html[data-device="phone"] :is(.news-chip-row, .library-toolbar, .news-head .library-actions,
+  .typography-body .segment-fonts, .m-chat-chips, .settings-nav, .subject-bar,
+  .text-reader-container pre, .text-reader-container table) {
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+}
 
 /* Buttons, tabs and menus can't be selected or long-pressed like web text… */
 html[data-device="phone"] body {
