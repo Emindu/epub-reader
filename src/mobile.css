@@ -1087,3 +1087,16 @@ html[data-device="phone"] :is(input, textarea, [contenteditable="true"], .text-r
 /* iOS zooms into any text field under 16px when it gets focus. */
 html[data-device="phone"] :is(input:not([type]), input[type="text"], input[type="search"], input[type="email"],
   input[type="password"], input[type="url"], input[type="number"], textarea) { font-size: 16px; }
+
+/* Page length on phones: same idea as styles.css, measured against the phone's
+   own clearances (status bar + top bar, home indicator). */
+html[data-device="phone"][data-page-length]:not([data-page-length="100"]):not([data-format="pdf"]) .viewer {
+  padding-top: max(calc(var(--m-safe-top) + 64px), var(--page-gap));
+  padding-bottom: max(calc(var(--m-safe-bottom) + var(--reader-bottom-pad, 24px)), var(--page-gap));
+}
+html[data-device="phone"][data-page-length]:not([data-page-length="100"]):not([data-format="pdf"]) .text-reader-container {
+  top: max(var(--page-gap), calc(var(--m-safe-top) + 8px));
+  bottom: max(var(--page-gap), calc(var(--m-safe-bottom) + 8px));
+  padding-top: 1.5rem;
+  padding-bottom: max(1.5rem, calc(var(--reader-bottom-pad, 0px) - var(--page-gap)));
+}

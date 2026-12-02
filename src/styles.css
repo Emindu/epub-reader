@@ -35,6 +35,8 @@
   --ruler-dim: 0.5;              /* how dark the page goes outside the band */
   --screen-warmth: 0;            /* amber tint opacity, 0 = off */
   --screen-dim: 0;               /* brightness-reduction opacity, 0 = off */
+  --screen-grain: 0;             /* paper-grain texture opacity, 0 = off */
+  --page-gap: 0vh;               /* page length: empty band above and below the text */
 
   /* Accent — single color, subtle */
   --accent: #b45309; /* warm amber-brown, works on all 3 themes */
@@ -575,6 +577,40 @@ html:not([data-ruler="on"]) .reading-ruler { display: none; }
   background: #000;
   opacity: var(--screen-dim);
   z-index: 2147483201;
+}
+
+/* Paper grain — a fine, fixed noise texture over the page (reader only), so the
+   screen reads less like glass. Multiply darkens light pages a touch; on dark
+   pages the inverted (light) specks are screened in instead. */
+.screen-grain {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .42 0 0 0 0 .35 0 0 0 0 .27 1.6 0 0 0 -.55'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 180px 180px;
+  mix-blend-mode: multiply;
+  opacity: var(--screen-grain);
+  z-index: 2147483199;
+}
+html[data-appearance="dark"] .screen-grain {
+  filter: invert(1);
+  mix-blend-mode: screen;
+  opacity: calc(var(--screen-grain) * 0.6);
+}
+html:not([data-screen="reader"]) .screen-grain { display: none; }
+
+/* Page length — the text keeps to the middle of the screen, with an even gap
+   above and below (never less than the usual chrome clearance). Paginated
+   books get taller padding (epub re-paginates through the viewer's
+   ResizeObserver); scrolling text becomes a shorter window with soft edges. */
+html[data-page-length]:not([data-page-length="100"]):not([data-format="pdf"]) .viewer {
+  padding-top: max(clamp(5.5rem, 10vh, 6.5rem), var(--page-gap));
+  padding-bottom: max(var(--reader-bottom-pad, clamp(5.5rem, 10vh, 6.5rem)), var(--page-gap));
+}
+html[data-page-length]:not([data-page-length="100"]):not([data-format="pdf"]) .text-reader-container {
+  top: var(--page-gap);
+  bottom: var(--page-gap);
+  padding-top: 1.5rem;
+  padding-bottom: max(1.5rem, calc(var(--reader-bottom-pad, 0px) - var(--page-gap)));
+  -webkit-mask-image: linear-gradient(transparent, #000 1.5rem, #000 calc(100% - 1.5rem), transparent);
+  mask-image: linear-gradient(transparent, #000 1.5rem, #000 calc(100% - 1.5rem), transparent);
 }
 
 /* Slider rows in the Typography drawer (warmth / brightness) */

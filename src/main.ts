@@ -46,6 +46,7 @@ type FontKind = 'serif' | 'sans' | 'mono' | 'helix' | 'literata' | 'lora' | 'bit
 type LineKind = 'compact' | 'normal' | 'relaxed';
 type MarginKind = 'narrow' | 'medium' | 'wide';
 type MeasureKind = 'full' | 'ch60' | 'ch70' | 'ch80';
+type PageLength = 100 | 80 | 60 | 40;
 type LayoutKind = 'paginated' | 'spread' | 'scroll';
 type HighlightColor = 'yellow' | 'green' | 'blue' | 'pink' | 'orange' | 'purple';
 const HL_COLORS: HighlightColor[] = ['yellow', 'green', 'blue', 'pink', 'orange', 'purple'];
@@ -90,7 +91,9 @@ interface Settings {
   focusModeWpm: number;
   readingRuler: boolean;
   warmth: number;       // 0–100, screen warmth (amber tint) — 0 = off
-  brightness: number;   // 40–100, screen brightness — 100 = untouched
+  brightness: number;   // 10–100, screen brightness — 100 = untouched; can go below the phone's own minimum
+  grain: number;        // 0–100, paper-grain texture over the page — 0 = off
+  pageLength: PageLength; // % of the screen height the text uses — less text per page feels lighter
   uiLayout: 'standard' | 'minimal';  // standard = sidebar + toolbars, minimal = text-only + command bar
   paragraph: ParagraphKind;
   justify: boolean;
@@ -213,6 +216,8 @@ const DEFAULT_SETTINGS: Settings = {
   readingRuler: false,
   warmth: 0,
   brightness: 100,
+  grain: 0,
+  pageLength: 100,
   uiLayout: 'standard',
   paragraph: 'indent',
   justify: true,
@@ -628,6 +633,8 @@ const el = {
   warmthValue: $<HTMLSpanElement>('warmth-value'),
   brightnessSlider: $<HTMLInputElement>('brightness-slider'),
   brightnessValue: $<HTMLSpanElement>('brightness-value'),
+  grainSlider: $<HTMLInputElement>('grain-slider'),
+  grainValue: $<HTMLSpanElement>('grain-value'),
 
   selectionPopover: $<HTMLDivElement>('selection-popover'),
   popoverRemove: $<HTMLButtonElement>('popover-remove'),
@@ -1127,6 +1134,12 @@ function applyComfortSettings() {
   el.html.style.setProperty('--screen-warmth', (settings.warmth / 100 * 0.5).toFixed(3));
   // Brightness 100 = untouched; lower dials in a black overlay up to ~0.42.
   el.html.style.setProperty('--screen-dim', ((100 - settings.brightness) / 100 * 0.7).toFixed(3));
+  // Grain 0–100 → paper-texture opacity 0–0.55 (reader only, see .screen-grain).
+  el.html.style.setProperty('--screen-grain', (settings.grain / 100 * 0.55).toFixed(3));
+  // Page length: the text keeps to the middle N% of the screen; the rest becomes
+  // an even gap above and below (epub re-paginates via the viewer ResizeObserver).
+  el.html.dataset.pageLength = String(settings.pageLength);
+  el.html.style.setProperty('--page-gap', `${(100 - settings.pageLength) / 2}vh`);
   if (!settings.readingRuler) el.readingRuler.style.opacity = '0';
 }
 
@@ -1292,6 +1305,7 @@ function refreshTypographyUI() {
     if (control === 'line')   match = btn.dataset.value === settings.line;
     if (control === 'margin') match = btn.dataset.value === settings.margin;
     if (control === 'measure') match = btn.dataset.value === settings.measure;
+    if (control === 'pageLength') match = btn.dataset.value === String(settings.pageLength);
     if (control === 'layout') match = btn.dataset.value === settings.layout;
     if (control === 'focusTracker') match = btn.dataset.value === settings.focusTracker;
     if (control === 'ruler')  match = btn.dataset.value === (settings.readingRuler ? 'on' : 'off');
@@ -1310,6 +1324,8 @@ function refreshTypographyUI() {
   el.warmthValue.textContent = settings.warmth === 0 ? 'Off' : `${settings.warmth}%`;
   el.brightnessSlider.value = String(settings.brightness);
   el.brightnessValue.textContent = `${settings.brightness}%`;
+  el.grainSlider.value = String(settings.grain);
+  el.grainValue.textContent = settings.grain === 0 ? 'Off' : `${settings.grain}%`;
 }
 
 const PROFILE_SCOPE_TEXT: Record<ReadingProfile, string> = {
@@ -1664,7 +1680,7 @@ function openSubjectMenu(book: BookRecord, anchor: HTMLElement): void {
   subjectMenuOff = () => { document.removeEventListener('mousedown', onDown, true); document.removeEventListener('keydown', onKey, true); };
 }
 
-type LibraryFilter = 'all' | 'epub' | 'pdf' | 'md' | 'web' | 'read';
+type LibraryFilter = 'all' | 'reading' | 'epub' | 'pdf' | 'md' | 'web' | 'read';
 type LibrarySort = 'recent' | 'title' | 'author';
 
 let libraryQuery = '';
@@ -1751,6 +1767,7 @@ function getVisibleLibrary(): BookRecord[] {
   const q = libraryQuery.trim().toLowerCase();
   let list = libraryItems().filter(book => {
     if (libraryFilter === 'read') { if (!book.finishedAt) return false; }
+    else if (libraryFilter === 'reading') { if (!isInProgress(book)) return false; }
     else if (libraryFilter === 'web') { if (!book.sourceUrl || (librarySource && articleHost(book) !== librarySource)) return false; }
     else if (libraryFilter === 'md') { if (book.sourceUrl || !isTextFormat(book)) return false; }
     else if (libraryFilter !== 'all' && (book.sourceUrl || bookFormatOf(book) !== libraryFilter)) return false;
@@ -1780,6 +1797,13 @@ function renderFormatCounts(): void {
   const mdCount = document.getElementById('filter-count-md');
   if (mdCount) mdCount.textContent = String(items.filter(b => !b.sourceUrl && isTextFormat(b)).length);
   el.filterCountRead.textContent = String(items.filter(b => !!b.finishedAt).length);
+  const readingCount = document.getElementById('filter-count-reading');
+  if (readingCount) readingCount.textContent = String(items.filter(isInProgress).length);
+}
+
+/** Started and not finished: the library's "Reading" tab. */
+function isInProgress(b: BookRecord): boolean {
+  return b.progress > 0 && !b.finishedAt;
 }
 
 const BOOK_COVER_PALETTES = [
@@ -4123,6 +4147,7 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
   });
 
   currentRendition.on('relocated', (loc: Location) => {
+    markReadingActive();
     if (ttsOn && performance.now() > ttsAutoScrollUntil) ttsUserScrolled = true;
     const followed = ttsOwnsProgress();   // read-aloud turned the page: its word, not the page start, is the position
     if (followed) ttsProgressAt = 0;      // let the very next spoken word update the bar at once
@@ -7689,7 +7714,14 @@ function hideFootnotePopover() {
    Date.now() deltas — only crediting time when there was recent activity,
    and capping per-tick credit so a long background pause doesn't over-count
    when the tab wakes up.
+
+   "Recent" is READ_IDLE_MS: about the time a slow page takes, so reading one
+   page without touching the screen still counts (a 15 s window lost most
+   phone reading), while a book left open stops counting after it. Page turns
+   mark activity; read-aloud / focus mode count while they are playing; a
+   hidden app never counts.
    ============================================================ */
+const READ_IDLE_MS = 120_000;
 let activeReadingTimer: number | undefined;
 let lastActiveAt = 0;
 let lastAccountedAt = 0;
@@ -7722,9 +7754,9 @@ function tickReadingStats() {
   const elapsed = now - lastAccountedAt;
   lastAccountedAt = now;
 
-  if (el.html.dataset.screen !== 'reader') return;
-  // Only count time if the user showed signs of life within the last 15s.
-  if (now - lastActiveAt >= 15000) return;
+  if (el.html.dataset.screen !== 'reader' || document.hidden) return;
+  const playing = (ttsOn && !ttsPaused) || (focusModeOn && !focusPaused);
+  if (!playing && now - lastActiveAt >= READ_IDLE_MS) return;
 
   // Cap per-tick credit: if the tab was backgrounded / the machine slept,
   // `elapsed` can be arbitrarily large. Credit at most one tick's worth
@@ -12969,6 +13001,7 @@ function wire() {
         if (control === 'line' && v)    settings.line = v as LineKind;
         if (control === 'margin' && v)  settings.margin = v as MarginKind;
         if (control === 'measure' && v) settings.measure = v as MeasureKind;
+        if (control === 'pageLength' && v) settings.pageLength = (Number(v) as PageLength) || 100;
         if (control === 'ruler' && v)   settings.readingRuler = v === 'on';
         if (control === 'focusTracker' && v) settings.focusTracker = v as FocusTracker;
         if (control === 'paragraph' && v) settings.paragraph = v as ParagraphKind;
@@ -13005,6 +13038,12 @@ function wire() {
     persistSettings();
     applyComfortSettings();
     el.brightnessValue.textContent = `${settings.brightness}%`;
+  });
+  el.grainSlider.addEventListener('input', () => {
+    settings.grain = parseInt(el.grainSlider.value, 10) || 0;
+    persistSettings();
+    applyComfortSettings();
+    el.grainValue.textContent = settings.grain === 0 ? 'Off' : `${settings.grain}%`;
   });
 
   // Reading ruler follows the cursor. Content in the main document (text/MD

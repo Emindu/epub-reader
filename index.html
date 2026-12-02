@@ -155,6 +155,7 @@
           <div class="library-toolbar">
             <div class="format-tabs" role="tablist" aria-label="Filter by format">
               <button class="format-tab active" data-filter="all" role="tab" aria-selected="true">All <span id="filter-count-all">0</span></button>
+              <button class="format-tab" data-filter="reading" role="tab" aria-selected="false" title="Started, not finished">Reading <span id="filter-count-reading">0</span></button>
               <button class="format-tab" data-filter="epub" role="tab" aria-selected="false">EPUB <span id="filter-count-epub">0</span></button>
               <button class="format-tab" data-filter="pdf" role="tab" aria-selected="false">PDF <span id="filter-count-pdf">0</span></button>
               <button class="format-tab" data-filter="md" role="tab" aria-selected="false">Markdown <span id="filter-count-md">0</span></button>
@@ -632,6 +633,16 @@
           </div>
 
           <div class="control-group">
+            <label class="control-label">Page length</label>
+            <div class="segment" data-control="pageLength" title="How much of the screen height the text uses. Less text per page feels lighter and helps you focus.">
+              <button data-value="100" title="Use the full height">Full</button>
+              <button data-value="80">80%</button>
+              <button data-value="60">60%</button>
+              <button data-value="40">40%</button>
+            </div>
+          </div>
+
+          <div class="control-group">
             <label class="control-label">Reading ruler</label>
             <div class="segment" data-control="ruler" title="Dims everything except the line under your cursor, so you never lose your place.">
               <button data-value="off">Off</button>
@@ -650,8 +661,16 @@
           <div class="control-group">
             <label class="control-label">Brightness</label>
             <div class="slider-row">
-              <input type="range" id="brightness-slider" min="40" max="100" step="5" value="100" aria-label="Screen brightness">
+              <input type="range" id="brightness-slider" min="10" max="100" step="5" value="100" aria-label="Screen brightness">
               <span id="brightness-value" class="slider-value">100%</span>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <label class="control-label">Paper grain</label>
+            <div class="slider-row">
+              <input type="range" id="grain-slider" min="0" max="100" step="5" value="0" aria-label="Paper grain">
+              <span id="grain-value" class="slider-value">Off</span>
             </div>
           </div>
         </div>
@@ -1494,6 +1513,7 @@
 
     <!-- Night comfort overlays — warm tint + brightness dimming -->
     <div id="screen-warmth" class="screen-overlay screen-warmth" aria-hidden="true"></div>
+    <div id="screen-grain" class="screen-overlay screen-grain" aria-hidden="true"></div>
     <div id="screen-dim" class="screen-overlay screen-dim" aria-hidden="true"></div>
 
     <!-- Toast -->
