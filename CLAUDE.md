@@ -27,6 +27,7 @@ iOS (needs full Xcode; Xcode 27 also needs `rustup component add llvm-tools` for
 npm run tauri ios build -- --export-method debugging      # -> src-tauri/gen/apple/build/arm64/Read.ipa
 xcrun devicectl device install app --device <UDID> src-tauri/gen/apple/build/arm64/Read.ipa
 ```
+Free Apple account: signatures last 7 days. `scripts/ios-renew.sh` re-signs the last build with the newest profile and reinstalls it (no rebuild, data kept; `--build` rebuilds first). Run it in the user's own Terminal; when the profile has expired it opens Xcode, where one ⌘B renews it.
 iOS-only config lives in `src-tauri/tauri.ios.conf.json` (bundle id `com.emindu.read` — `com.read.app` is taken on Apple's side and is also the desktop AppData folder name, so don't change it globally; min iOS 15). `src-tauri/gen/apple/project.yml` was hand-edited to link Accelerate.framework (llama.cpp vDSP) and AVFAudio.framework; re-running `tauri ios init` regenerates it and drops those — re-add them and run `xcodegen generate`. Full iPhone guide (setup, weekly reinstall, troubleshooting) is in `IOS.md`; it also covers the patched `tao` in `src-tauri/vendor/tao`, which iOS needs.
 
 Web (run from `web/`):
