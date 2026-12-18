@@ -1,3 +1,4 @@
+import {liveBridge} from './live.mjs';
 import express from 'express';
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {installAuth} from './auth.mjs';
@@ -11,6 +12,7 @@ export function createApp(config){
     next();
   });
   app.get('/health',(_,res)=>res.json({ok:true}));
+  const live=liveBridge(app,config);
   app.use(express.json({limit:'32kb'}),express.urlencoded({extended:false,limit:'16kb'}));
   const auth=installAuth(app,config);
   app.all('/mcp',(req,res,next)=>{
@@ -18,7 +20,7 @@ export function createApp(config){
     next();
   },auth,async(req,res)=>{
     if(req.method!=='POST')return res.set('Allow','POST').sendStatus(405);
-    const server=tools(config.db,req.uid);
+    const server=tools(config.db,req.uid,(args,signal)=>live(req.uid,req.clientId,args,signal));
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
     res.once('close',()=>{void server.close().catch(()=>{});});
     await server.connect(transport);

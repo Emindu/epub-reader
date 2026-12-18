@@ -43,6 +43,10 @@ const db={
 // Random opaque tokens are never stored. A successful delete is required
 // to redeem a code or rotate a refresh token across Cloud Run instances.
 const grants={
+  async list(prefix){
+    const [files]=await bucket.getFiles({prefix,maxResults:12,autoPaginate:false});
+    return files.map(f=>f.name);
+  },
   async put(key,data){
     await bucket.file(key).save(JSON.stringify(data),{resumable:false,preconditionOpts:{ifGenerationMatch:0}});
   },
