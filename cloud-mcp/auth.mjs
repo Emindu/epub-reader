@@ -47,7 +47,7 @@ export function installAuth(app,{issuer,apiKey,allowed,verify,grants}){
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Read Connect</title>
 <style nonce="${nonce}">body{margin:9vh auto;padding:0 24px;max-width:440px;color:#213731;background:#faf9f5;font:17px/1.5 system-ui}h1{font:36px Georgia}input,button{display:block;box-sizing:border-box;width:100%;font:inherit;padding:11px;margin:6px 0 16px;border:1px solid #839891;border-radius:8px}button{background:#164639;color:white;cursor:pointer}label{font-weight:600}small{display:block}#error{color:#973527}</style>
 <main><strong>Read Connect</strong><h1>Connect to ${q.client_id==='read-claude'?'Claude':'ChatGPT'}?</h1>
-<p>Allow read-only access to your synced library, reading progress, daily journals, recorded passages, reflections, annotations, drawings, collections and linked notes.</p>
+<p>Allow read-only access to your synced library, reading progress, daily journals, recorded passages, reflections, annotations, drawings, collections and linked notes. Live details, passages and selected text are only available when separately enabled in an open reader. Sharing a PDF figure requires a one-time token.</p>
 <small>This grants access for up to 30 days. Only continue if you started this connection. Your password goes directly to Firebase.</small>
 <form><label>Email<input id="email" type="email" autocomplete="username" required></label>
 <label>Read password<input id="password" type="password" autocomplete="current-password" required></label>
@@ -120,6 +120,7 @@ document.querySelector('form').onsubmit=async e=>{
     const grant=await lookup('access',/^Bearer ([\w-]+)$/i.exec(req.get('authorization')||'')?.[1]);
     if(!grant)return res.set('WWW-Authenticate','Bearer resource_metadata="'+metadata+'", scope="'+scope+'"').status(401).json({error:'unauthorized'});
     req.uid=grant.uid;
+    req.clientId=grant.client;
     next();
   };
 }

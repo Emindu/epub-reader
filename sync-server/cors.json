@@ -1,2 +1,2 @@
-[{"origin": ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1520", "http://localhost:5173", "http://localhost:8080"],
+[{"origin": ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost", "http://localhost:1520", "http://localhost:5173", "http://localhost:8080", "https://read-web-82386277894.asia-south1.run.app"],
   "method": ["GET", "PUT", "HEAD"], "responseHeader": ["Content-Type", "Content-Length"], "maxAgeSeconds": 3600}]
