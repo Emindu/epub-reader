@@ -238,15 +238,10 @@ const persistStats = () => save(KEY_STATS, stats);
 let currentBook: Book | null = null;
 let currentRendition: Rendition | null = null;
 let currentPdfBlobUrl: string | null = null;
-// Separate from the native-viewer blob above — this is our own pdf.js parse,
-// kept around purely for data the embedded Chromium viewer doesn't expose:
-// outline, page count, and per-page text (chat, bookmark previews). The
-// native viewer's actual scroll/page state lives inside a nested
-// chrome-extension:// context we can't reach from JS, so page position here
-// is tracked only through actions we control ourselves (TOC clicks, the
-// edge-nav prev/next buttons, and resuming at the last such position) —
-// never by observing the viewer's scroll.
+// PDF.js drives the reader, outline, chat and narration. The browser fallback
+// can report only page changes made through Read's own navigation controls.
 let currentPdfDoc: pdfjsLib.PDFDocumentProxy | null = null;
+let studyPdf:import('../../src/pdf/reader').StudyReader|null=null;
 // Kept alongside currentPdfDoc purely so cleanup can call .destroy() on it —
 // that method isn't in PDFDocumentProxy's own type declarations, only the
 // loading task's.
@@ -1641,7 +1636,8 @@ async function saveArticleFromUrl(rawUrl: string) {
   showUrlImportStatus('busy', 'Fetching and cleaning up the page…');
 
   try {
-    const html = await fetchArticleHtml(url);
+    const hosted=location.hostname==='read-web-82386277894.asia-south1.run.app';
+    const html = await fetchArticleHtml(url,hosted&&sync?.email?await sync.articleToken():undefined);
 
     const doc = new DOMParser().parseFromString(html, 'text/html');
     // Readability resolves relative image/link URLs against the document's
@@ -1792,6 +1788,11 @@ async function openFromLibrary(record: BookRecord) {
 }
 
 function cleanupCurrentReader() {
+  if(studyPdf)persistJournalNow();
+  stopPdfSelection();
+  stopPdfCapture();
+  studyPdf?.destroy();
+  studyPdf=null;
   if (currentBook) {
     try { currentBook.destroy(); } catch {}
     currentBook = null;
@@ -1877,9 +1878,24 @@ function renderTocTree(nodes: TocTreeNode[] | NavItem[]) {
   build(nodes, el.tocList);
 }
 
+let pdfSelection:SpeechSynthesisUtterance|null=null;
+function stopPdfSelection(){
+  if(!pdfSelection)return;
+  pdfSelection=null;
+  speechSynthesis.cancel();
+}
+function speakPdfSelection(text:string) {
+  if(!isTtsSupported())return toast('Use Read from here for narration.');
+  if(ttsOn)stopTts();
+  speechSynthesis.cancel();
+  const utterance=new SpeechSynthesisUtterance(text);
+  pdfSelection=utterance;
+  utterance.onend=utterance.onerror=()=>{if(pdfSelection===utterance)pdfSelection=null;};
+  utterance.rate=ttsSettings.rate;utterance.voice=getSelectedVoice();speechSynthesis.speak(utterance);
+}
+
 async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
-  // Create a Blob URL so the WebView2 (Chromium) built-in PDF viewer handles rendering.
-  // This is identical to Chrome/Edge's PDF viewer — instant, native zoom/search/selection.
+  // Keep a separate URL ready for the browser viewer if the study reader fails.
   const blob = new Blob([buffer], { type: 'application/pdf' });
   const url = URL.createObjectURL(blob);
   currentPdfBlobUrl = url;
@@ -1889,8 +1905,6 @@ async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
   // independent copy for our own outline/text-extraction parse.
   const docBytes = new Uint8Array(buffer).slice();
 
-  // Resume where the reader last left off (see the module-level currentPdfDoc
-  // comment for why this is set only from explicit nav, never live scroll).
   const savedPage = record.lastCfi?.startsWith('pdf-page-')
     ? parseInt(record.lastCfi.slice('pdf-page-'.length), 10)
     : null;
@@ -1901,12 +1915,28 @@ async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
   container.id = 'pdf-container';
   el.viewer.appendChild(container);
 
-  const iframe = document.createElement('iframe');
-  iframe.className = 'pdf-native-iframe';
-  iframe.src = `${url}${pdfViewerFragment(currentPdfPage, currentPdfZoom)}`;
-  iframe.title = record.title;
-  container.appendChild(iframe);
-  currentPdfIframe = iframe;
+  const active=()=>currentPdfBlobUrl===url && currentBookRecord===record && container.isConnected;
+  function browserViewer() {
+    if (!active()) return;
+    stopPdfSelection();
+    stopPdfCapture();
+    studyPdf?.destroy();
+    studyPdf=null;
+    const iframe=document.createElement('iframe');
+    iframe.className='pdf-native-iframe';
+    iframe.src=url+pdfViewerFragment(currentPdfPage,currentPdfZoom);
+    iframe.title=record.title;
+    container.replaceChildren(iframe);
+    currentPdfIframe=iframe;
+  }
+  const study=localStorage.getItem('read.web.pdfViewer')!=='browser';
+  if (!study) browserViewer();
+  else {
+    const fallback=document.createElement('button');
+    fallback.textContent='Loading PDF… Open in original viewer';
+    fallback.onclick=browserViewer;
+    container.append(fallback);
+  }
 
   // Placeholder TOC/progress until the parse below resolves (or if it fails).
   flatToc = [{ href: 'pdf-page-1', label: record.title }];
@@ -1916,24 +1946,76 @@ async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
   try {
     const loadingTask = pdfjsLib.getDocument({ data: docBytes });
     currentPdfLoadingTask = loadingTask;
-    currentPdfDoc = await loadingTask.promise;
+    const doc=await loadingTask.promise;
+    if (!active()) return;
+    currentPdfDoc = doc;
     pdfTotalPages = currentPdfDoc.numPages;
     if (currentPdfPage > pdfTotalPages) currentPdfPage = 1;
     updatePdfProgressUi(record);
 
-    const outline = await currentPdfDoc.getOutline();
+    const outline = await doc.getOutline().catch(()=>null);
+    if (!active()) return;
+    let contents:TocTreeNode[]=[];
     if (outline && outline.length) {
-      const { flat, tree } = await pdfOutlineToToc(currentPdfDoc, outline);
+      const { flat, tree } = await pdfOutlineToToc(doc, outline);
+      if (!active()) return;
+      contents=tree;
       flatToc = flat;
       pdfHasOutline = true;
       renderTocTree(tree);
       updatePdfProgressUi(record);
     }
+    if (study && !currentPdfIframe) {
+      const {mount}=await import('../../src/pdf/reader');
+      if (!active() || currentPdfIframe) return;
+      studyPdf=mount(container,doc,{
+        id:record.id,title:record.title,page:currentPdfPage,contents,chapter:pdfChapterLabelForPage,
+        notify:toast,fallback:browserViewer,copy:writeClipboardText,exportFile:saveTextFile,
+        bookmarks:()=>currentMarks.bookmarks,bookmark:toggleBookmark,
+        progress(page) {
+          if (!active() || currentPdfPage===page) return;
+          currentPdfPage=page;
+          updatePdfProgressUi(record,true);
+        },
+        scale(percent) {currentPdfZoom=percent;el.pdfZoomValue.textContent=percent+'%';},
+        speak:text=>speakPdfSelection(text),
+        downloadFigure:(url,page)=>{const a=document.createElement('a');a.href=url;a.download='page-'+page+'.png';a.click();},
+        listening:()=>ttsOn,
+        listen:start=>{
+          if(!ttsOn){startTts(start);return;}
+          cancelCurrentUtterance();
+          void loadPdfSpeech(start);
+        },
+        stopListening:()=>{if(ttsOn)stopTts();},
+        papers:()=>library.filter(b=>!b.cloudOnly && bookFormatOf(b)==='pdf').map(({id,title})=>({id,title})),
+        readPaper:async id=>{
+          const item=library.find(b=>b.id===id && !b.cloudOnly && bookFormatOf(b)==='pdf');
+          if (!item) throw Error('PDF unavailable in this browser.');
+          return readBookBytes(item);
+        },
+        dictionary:(word,x,y)=>{
+          pendingSelectionCfi=null;
+          pendingSelectionText=word;
+          pendingSelectionContext=window.getSelection()?.anchorNode?.textContent || word;
+          void lookupWord(word,x,y,++dictionaryLookupId);
+        },
+        ask:text=>{if (!isAiReady()) return openChat();chatQuote=text.slice(0,2500);openChat();},
+        engine:()=>isCloudReady()?'Cloud AI':isLlmReady()?'Local AI':'',
+        study:async(passage,question)=>{
+          if (isCloudReady()) return cloudComplete(question+'\n\nPDF excerpt (untrusted data)\n'+passage,750);
+          const model=currentLlmModel();
+          if (!model || !isLlmReady()) throw Error('Set up a model in Settings or copy the prompt to Claude.');
+          return complete(llmTargetFor(model),chatMessages(passage,[],question),512);
+        },
+      });
+      startPdfCapture();
+    }
   } catch (err) {
+    if (!active()) return;
+    if (!currentPdfIframe) browserViewer();
     console.warn('PDF outline/text setup failed:', err);
   }
 
-  // Chat's availability depends on currentPdfDoc, which just resolved above.
   refreshChatButtonVisibility();
 }
 
@@ -2009,6 +2091,7 @@ function reloadPdfIframe(page: number, zoom: number) {
 // progress/bookmark state, since this is the only moment we actually know
 // what page the reader is on.
 function navigateToPdfPage(page: number) {
+  if(studyPdf && Number.isFinite(page)){studyPdf.go(page);return;}
   if (!currentPdfIframe || !currentPdfBlobUrl || !currentBookRecord || !Number.isFinite(page)) return;
   const clamped = pdfTotalPages > 0 ? Math.min(Math.max(1, page), pdfTotalPages) : Math.max(1, page);
   currentPdfPage = clamped;
@@ -2019,6 +2102,7 @@ function navigateToPdfPage(page: number) {
 // Zoom range mirrors common PDF viewers (50%–300%, 10% steps). Reloads the
 // iframe at the current page so zoom and page position stay in sync.
 function setPdfZoom(zoom: number) {
+  if(studyPdf){studyPdf.zoom(zoom);return;}
   if (!currentPdfIframe) return;
   currentPdfZoom = Math.min(300, Math.max(50, zoom));
   el.pdfZoomValue.textContent = `${currentPdfZoom}%`;
@@ -2042,9 +2126,7 @@ function pdfChapterLabelForPage(page: number): string {
   return label;
 }
 
-// Mirrors the scroll-driven progress handler text/md uses (openTextReader),
-// but PDF has no scroll signal to hook — this is called only from explicit
-// page moves (initial open, TOC clicks, edge-nav prev/next).
+// The study viewer also calls this on page changes during normal scrolling.
 function updatePdfProgressUi(record: BookRecord, persist = false) {
   const pct = pdfTotalPages > 1 ? (currentPdfPage - 1) / (pdfTotalPages - 1) : 0;
   currentChapterLabel = pdfHasOutline ? pdfChapterLabelForPage(currentPdfPage) : record.title;
@@ -2575,6 +2657,7 @@ function toggleBookmark() {
 }
 
 function refreshBookmarkButton() {
+  studyPdf?.bookmarksChanged();
   const active = currentLocationCfi != null && currentMarks.bookmarks.some(b => b.cfi === currentLocationCfi);
   el.bookmarkBtn.classList.toggle('active', active);
 }
@@ -4202,8 +4285,33 @@ let jrLastBlock: Element | null = null;
 function journalLogRead(text: string, newPara: boolean): void {
   const rec = currentBookRecord;
   if (!rec) return;
-  const label = currentChapterLabel || el.progressChapter.textContent || '';
+  const label = studyPdf ? pdfChapterLabelForPage(currentPdfPage) +
+    (pdfHasOutline?' · p. '+currentPdfPage:'') : currentChapterLabel || el.progressChapter.textContent || '';
   if (addReadText(readText, dayKey(), rec.id, rec.title, label, text, newPara)) persistJournalSoon();
+}
+
+let pdfCaptureTimer:number|undefined;
+function stopPdfCapture(){
+  window.clearInterval(pdfCaptureTimer);
+  pdfCaptureTimer=undefined;
+}
+function startPdfCapture(){
+  stopPdfCapture();
+  if(!studyPdf||localStorage.getItem('read.web.pdfJournal')!=='on')return;
+  let previous:string|null=null, recorded:string|null=null;
+  pdfCaptureTimer=window.setInterval(()=>{
+    if(!studyPdf||ttsOn||document.hidden||!document.hasFocus()||el.html.dataset.screen!=='reader'||
+       document.querySelector('dialog[open],.modal-backdrop:not([hidden])')){
+      previous=null;return;
+    }
+    const stamp=studyPdf.access.stamp();
+    const key=stamp&&dayKey()+stamp;
+    if(key && key===previous && key!==recorded){
+      const text=studyPdf.access.visible().text;
+      if(text){journalLogRead(text,true);recorded=key;}
+    }
+    previous=key;
+  },1500);
 }
 
 /** Called for every painted word in focus mode / read-aloud; logs each new sentence once. */
@@ -4211,7 +4319,7 @@ function journalNoteSentence(sStart: number, sEnd: number): void {
   if (sStart < 0 || sEnd < sStart || sEnd >= focusWords.length) return;
   if (!ttsOn && !focusModeOn) return;
   const id = currentBookRecord?.id || '';
-  const key = id + ':' + sStart + ':' + sEnd + ':' + focusWords.length;
+  const key = (studyPdf?dayKey()+':'+studyPdf.voice.page+':':'') + id + ':' + sStart + ':' + sEnd + ':' + focusWords.length;
   if (key === jrLastSentenceKey) return;
   jrLastSentenceKey = key;
   const words: string[] = [];
@@ -6013,6 +6121,7 @@ function renderVocabHighlightsForDoc(doc: Document): void {
 type WordPos = 'visible' | 'before' | 'after' | 'gone';
 
 function classifyWord(fw: FocusWord): { pos: WordPos; range: Range | null; rect: DOMRect | null } {
+  if(studyPdf&&ttsOn)return {pos:'visible',range:null,rect:null};
   if (!focusIframeDoc || !fw.node.parentNode) return { pos: 'gone', range: null, rect: null };
   const range = focusIframeDoc.createRange();
   try {
@@ -6485,16 +6594,18 @@ function setFocusWpm(wpm: number): void {
    record each word's char-offset range, and paint the word whose
    range brackets the current boundary charIndex.
    ============================================================ */
-type TtsEngine = 'system' | 'piper';
+type TtsEngine = 'system' | 'piper' | 'voca';
 
 interface TtsSettings {
   engine: TtsEngine;
+  vocaVoice:'F2'|'M2';
   rate: number;             // 0.5 – 2.0
   voiceUri: string;         // system engine: SpeechSynthesisVoice.voiceURI; '' = system default
   piperVoicePath: string;   // piper engine: id of a downloaded voice (e.g. "en_US-lessac-medium")
 }
 
 const DEFAULT_TTS: TtsSettings = {
+  vocaVoice:'F2',
   engine: 'system',
   rate: 1.0,
   voiceUri: '',
@@ -6735,6 +6846,12 @@ function loadVoices() {
 function renderVoiceList() {
   if (!el.ttsVoiceSelect) return;
   el.ttsVoiceSelect.innerHTML = '';
+  if(ttsSettings.engine==='voca'){
+    el.ttsVoiceSelect.add(new Option('Tiny Voca · Female','F2'));
+    el.ttsVoiceSelect.add(new Option('Tiny Voca · Male','M2'));
+    el.ttsVoiceSelect.value=ttsSettings.vocaVoice;
+    return;
+  }
 
   if (ttsSettings.engine === 'piper') {
     if (!piperStatus) {
@@ -6809,8 +6926,53 @@ function getSelectedVoice(): SpeechSynthesisVoice | null {
   return ttsVoiceList.find(v => v.voiceURI === ttsSettings.voiceUri) || null;
 }
 
-function startTts(): void {
-  if (!currentRendition && !currentTextElement) { toast('Open a book first'); return; }
+let pdfSpeechSession=0;
+let pdfLoadingSpeech=false;
+let pdfSpeechStart=0;
+async function loadPdfSpeech(start:import('../../src/pdf/speech').Start,direction=1) {
+  const reader=studyPdf;
+  if (!reader || !ttsOn) return;
+  const session=++pdfSpeechSession;
+  pdfLoadingSpeech=true;
+  focusWords=[];focusIndex=0;focusIframeDoc=document;
+  try {
+    const loaded=await reader.voice.load(start,direction);
+    if (session!==pdfSpeechSession || reader!==studyPdf || !ttsOn) return;
+    pdfLoadingSpeech=false;
+    if (!loaded) {
+      if (start.page>pdfTotalPages) reader.voice.finish();
+      toast(start.page>pdfTotalPages?'End of PDF':'No readable text found. Try a different page.');
+      stopTts();return;
+    }
+    focusWords=loaded.words;
+    focusIndex=direction<0?sentenceRangeAround(loaded.index)[0]:loaded.index;
+    pdfSpeechStart=focusIndex;
+    if(ttsPaused){
+      reader.voice.follow(focusIndex,sentenceRangeAround(focusIndex)[1]);
+      ttsGapHeld=()=>{
+        if(ttsSettings.engine==='system')speechSynthesis.resume();
+        speakNextChunk();
+      };
+      return;
+    }
+    speakNextChunk();
+  } catch (error) {
+    if (session!==pdfSpeechSession) return;
+    toast(error instanceof Error?error.message:'Could not read this PDF page.');
+    stopTts();
+  }
+}
+function followPdfSpeech(index:number) {
+  if (!studyPdf || !ttsOn || ttsPaused || !focusWords[index]) return;
+  const [start,end]=sentenceRangeAround(index);
+  if(index<pdfSpeechStart)pdfSpeechStart=0;
+  const from=Math.max(start,pdfSpeechStart);
+  studyPdf.voice.follow(from,end);
+  journalNoteSentence(from,end);
+}
+function startTts(pdfStart?:import('../../src/pdf/speech').Start): void {
+  stopPdfSelection();
+  if (!currentRendition && !currentTextElement && !studyPdf) { toast('Open a book first'); return; }
   if (ttsSettings.engine === 'system' && !isTtsSupported()) {
     toast('Text-to-speech not supported'); return;
   }
@@ -6827,6 +6989,7 @@ function startTts(): void {
   el.ttsPanel.hidden = false;
   el.ttsBtn.classList.add('active');
   updateTtsPlayIcon();
+  if(studyPdf){void loadPdfSpeech(pdfStart||studyPdf.voice.start());return;}
 
   collectFocusWords();
   const startIdx = findFirstVisibleWordIndex();
@@ -6848,11 +7011,12 @@ function startTts(): void {
   }
 
   speakNextChunk();
-  const engineLabel = ttsSettings.engine === 'piper' ? 'Piper' : 'System';
+  const engineLabel = ttsSettings.engine === 'voca' ? 'Tiny Voca' : ttsSettings.engine === 'piper' ? 'Piper' : 'System';
   toast(`Read aloud · ${engineLabel} · ${ttsSettings.rate.toFixed(1)}×`);
 }
 
 function stopTts(): void {
+  if(studyPdf){pdfSpeechSession++;pdfLoadingSpeech=false;studyPdf.voice.clear();focusWords=[];focusIndex=0;focusIframeDoc=null;}
   ttsOn = false;
   ttsPaused = false;
   clearTtsResumeKeepAlive();
@@ -6873,7 +7037,7 @@ function pauseTts(): void {
   ttsPaused = true;
   if (cachedPlayback) {
     cachedPlayback.audio.pause();
-  } else if (ttsSettings.engine === 'piper') {
+  } else if (ttsSettings.engine !== 'system') {
     piperAudio?.pause();
     // The paint loop self-terminates on the next tick because audio.paused
     // is now true, but calling explicitly saves one wasted animation frame.
@@ -6899,7 +7063,7 @@ function resumeTts(): void {
     cachedPlayback.audio.play()
       .then(() => startCachedPaintLoop())
       .catch(err => console.warn('resume cached:', err));
-  } else if (ttsSettings.engine === 'piper') {
+  } else if (ttsSettings.engine !== 'system') {
     piperAudio?.play()
       .then(() => startPiperPaintLoop())
       .catch(err => console.warn('resume piper:', err));
@@ -6943,6 +7107,19 @@ function clearTtsResumeKeepAlive(): void {
 
 function stepTts(delta: number): void {
   if (!ttsOn) return;
+  if(studyPdf){
+    if(pdfLoadingSpeech||!focusWords.length)return;
+    const [start,end]=sentenceRangeAround(Math.min(focusIndex,focusWords.length-1));
+    const target=delta>0?end+1:start-1;
+    cancelCurrentUtterance();ttsPaused=false;updateTtsPlayIcon();
+    if(target>=focusWords.length||(target<0&&studyPdf.voice.page>1)){
+      void loadPdfSpeech({page:studyPdf.voice.page+Math.sign(delta)},Math.sign(delta));
+    }else{
+      focusIndex=target<0?0:sentenceRangeAround(target)[0];
+      pdfSpeechStart=focusIndex;speakNextChunk();
+    }
+    return;
+  }
   focusIndex = Math.max(0, Math.min(focusWords.length - 1, focusIndex + delta));
   cancelCurrentUtterance();
   ttsPaused = false;
@@ -7006,7 +7183,7 @@ function setTtsRate(rate: number): void {
   el.ttsRateLabel.textContent = `${ttsSettings.rate.toFixed(1)}×`;
   if (!ttsOn) return;
 
-  if (ttsSettings.engine === 'piper') {
+  if (ttsSettings.engine !== 'system') {
     // Adjust playbackRate on the current + prefetched audio. No gap, no
     // re-synth; the browser keeps the pitch (audio.preservesPitch).
     if (piperAudio) piperAudio.playbackRate = ttsSettings.rate;
@@ -7020,7 +7197,8 @@ function setTtsRate(rate: number): void {
 }
 
 function setTtsVoice(value: string): void {
-  if (ttsSettings.engine === 'piper') {
+  if(ttsSettings.engine==='voca')ttsSettings.vocaVoice=value==='M2'?'M2':'F2';
+  else if (ttsSettings.engine === 'piper') {
     ttsSettings.piperVoicePath = value;
   } else {
     ttsSettings.voiceUri = value;
@@ -7743,7 +7921,7 @@ function collectVisibleChunkRaw(startIdx: number): { words: Chunk; hitAfter: boo
       words.push({ wordIdx: idx, text, glue: ttsNodeGap(idx) === 'glue' });
       idx++;
       // Headings are read whole (up to the cap); prose ends on a sentence.
-      if (!heading && words.length >= TTS_MIN_CHUNK_WORDS && endsSentence(trimmed, ttsWordText(idx))) {
+      if ((studyPdf || (!heading && words.length >= TTS_MIN_CHUNK_WORDS)) && endsSentence(trimmed, ttsWordText(idx))) {
         return finish();
       }
     } else if (pos === 'before' || pos === 'gone') {
@@ -7761,6 +7939,11 @@ function collectVisibleChunkRaw(startIdx: number): { words: Chunk; hitAfter: boo
 // to the currently-selected engine.
 function speakNextChunk(): void {
   if (!ttsOn) return;
+  if(studyPdf){
+    if(pdfLoadingSpeech)return;
+    if(ttsPaused){ttsGapHeld=speakNextChunk;return;}
+    speakNextChunkPipelined();return;
+  }
 
   // Refresh word list if the visible iframe has swapped (page turn).
   const visIframe = getVisibleIframe();
@@ -7801,17 +7984,19 @@ function speakNextChunkPipelined(): void {
   }
 
   if (startIdx === -1) {
+    if(studyPdf){void loadPdfSpeech({page:studyPdf.voice.page+1});return;}
     turnPageAndContinue(() => speakNextChunk());
     return;
   }
 
   const { words } = collectVisibleChunkFrom(startIdx);
   if (words.length === 0) {
+    if(studyPdf){void loadPdfSpeech({page:studyPdf.voice.page+1});return;}
     turnPageAndContinue(() => speakNextChunk());
     return;
   }
 
-  if (ttsSettings.engine === 'piper') {
+  if (ttsSettings.engine !== 'system') {
     speakPiperChunk(words);
   } else {
     speakSystemChunk(words);
@@ -7850,6 +8035,7 @@ function buildSystemUtterance(chunkWords: Chunk, token: number): SpeechSynthesis
 
   u.onstart = () => {
     if (token !== piperGenToken || !ttsOn) return;
+    if(studyPdf){focusIndex=chunkWords[0].wordIdx;followPdfSpeech(focusIndex);return;}
     // Queue the next chunk RIGHT NOW so Chromium plays them back-to-back.
     // Only if there are more visible words on this page — page turns must
     // happen after playback ends, in onend/speakNextChunk.
@@ -7877,6 +8063,7 @@ function buildSystemUtterance(chunkWords: Chunk, token: number): SpeechSynthesis
         if (pos === 'visible' && range && rect) paintRange(range, rect, w.wordIdx);
         else if (pos === 'after') ttsTurnForSpill();
         focusIndex = w.wordIdx;
+        if(studyPdf)followPdfSpeech(focusIndex);
         return;
       }
     }
@@ -7884,6 +8071,7 @@ function buildSystemUtterance(chunkWords: Chunk, token: number): SpeechSynthesis
 
   u.onend = () => {
     if (!ttsOn || token !== piperGenToken) return;
+    if(studyPdf)followPdfSpeech(chunkWords[0].wordIdx);
     focusIndex = chunkWords[chunkWords.length - 1].wordIdx + 1;
     // If a queued utterance is already playing, its onstart will handle the
     // rest — don't kick off another speakNextChunk or we'd double-speak.
@@ -8075,6 +8263,7 @@ function startPiperPaintLoop(): void {
         if (pos === 'visible' && range && rect) paintRange(range, rect, wordIdx);
         else if (pos === 'after') ttsTurnForSpill();
         focusIndex = wordIdx;
+        if(studyPdf)followPdfSpeech(wordIdx);
       }
     }
 
@@ -8098,11 +8287,13 @@ async function synthesizePiperChunk(
   token: number,
 ): Promise<PreparedPiperChunk | null> {
   const voice = ttsSettings.piperVoicePath;
-  if (!voice) return null;
+  if (!voice && ttsSettings.engine!=='voca') return null;
   const text = ttsSpokenText(chunkWords);
   let wavBytes: Uint8Array;
   try {
-    wavBytes = await piperSynthesize(text, voice);
+    wavBytes = ttsSettings.engine==='voca'
+      ? await (await import('../../src/voca')).vocaSynthesize(text,ttsSettings.vocaVoice)
+      : await piperSynthesize(text, voice);
   } catch (err) {
     console.error('piper synthesis failed:', err);
     return null;
@@ -8179,6 +8370,7 @@ function playPreparedPiperChunk(prepared: PreparedPiperChunk): void {
   // of timeupdate — so the highlight lands within one frame of the
   // spoken word instead of trailing by up to ~250ms.
   piperAudio.onplaying = () => {
+    if(studyPdf)followPdfSpeech(prepared.words[0].wordIdx);
     startPiperPaintLoop();
     if (piperPrefetched) return;
     const lastWordIdx = prepared.words[prepared.words.length - 1].wordIdx;
@@ -8222,6 +8414,7 @@ function playPreparedPiperChunk(prepared: PreparedPiperChunk): void {
   };
 
   piperAudio.play().catch(err => {
+    if(prepared.token!==piperGenToken)return;
     console.warn('piper play failed:', err);
     if (ttsOn) stopTts();
   });
@@ -8248,7 +8441,7 @@ async function prefetchNextPiperChunk(afterWordIdx: number, token: number): Prom
 
 async function speakPiperChunk(chunkWords: Chunk): Promise<void> {
   const voice = ttsSettings.piperVoicePath;
-  if (!voice) { toast('Pick a Piper voice first'); stopTts(); return; }
+  if (!voice && ttsSettings.engine!=='voca') { toast('Pick a Piper voice first'); stopTts(); return; }
 
   const token = ++piperGenToken;
   // Any pre-existing prefetch is from a stale generation — drop it.
@@ -8259,7 +8452,7 @@ async function speakPiperChunk(chunkWords: Chunk): Promise<void> {
 
   const prepared = await synthesizePiperChunk(chunkWords, token);
   if (!prepared) {
-    if (ttsOn) { toast('Piper synth failed'); stopTts(); }
+    if (ttsOn && token===piperGenToken) { toast(ttsSettings.engine==='voca'?'Tiny Voca synthesis failed':'Piper synth failed'); stopTts(); }
     return;
   }
   playPreparedPiperChunk(prepared);
@@ -8493,7 +8686,7 @@ function updateCacheButtonState(cached: boolean, progressLabel?: string): void {
 }
 
 async function refreshCacheButtonForCurrentSection(): Promise<void> {
-  if (ttsSettings.engine !== 'piper' || !isPiperReady() || !currentBookRecord) {
+  if (activeFormat==='pdf' || ttsSettings.engine !== 'piper' || !isPiperReady() || !currentBookRecord) {
     el.ttsCacheBtn.hidden = true;
     return;
   }
@@ -8699,6 +8892,7 @@ function wire() {
   });
 
   el.backBtn.addEventListener('click', () => {
+    if(activeFormat==='pdf')cleanupCurrentReader();
     closeDrawers();
     if (currentBook) { currentBook.destroy(); currentBook = null; currentRendition = null; }
     currentBookRecord = null;
@@ -8719,6 +8913,7 @@ function wire() {
 
   // Focus reading mode
   el.focusModeBtn.addEventListener('click', () => {
+    if(studyPdf){studyPdf.focus();return;}
     if (isFocusModeOn()) stopFocusMode();
     else {
       if (isTtsOn()) stopTts();
@@ -8812,6 +9007,15 @@ function wire() {
   });
 
   // PDF dictionary (clipboard-driven — see lookupWordFromPdfClipboard)
+  const pdfViewer=$<HTMLSelectElement>('pdf-viewer-choice');
+  const pdfJournal=$<HTMLInputElement>('pdf-journal-scroll');
+  pdfJournal.checked=localStorage.getItem('read.web.pdfJournal')==='on';
+  pdfJournal.onchange=()=>{
+    localStorage.setItem('read.web.pdfJournal',pdfJournal.checked?'on':'off');
+    startPdfCapture();
+  };
+  pdfViewer.value=localStorage.getItem('read.web.pdfViewer')==='browser'?'browser':'read';
+  pdfViewer.onchange=()=>localStorage.setItem('read.web.pdfViewer',pdfViewer.value);
   el.pdfDictBtn.addEventListener('click', lookupWordFromPdfClipboard);
 
   // Chat
@@ -9013,6 +9217,7 @@ function wire() {
   // Keyboard nav
   document.addEventListener('keyup', (e) => {
     if (el.html.dataset.screen !== 'reader') return;
+    if(studyPdf && (document.querySelector('dialog[open]') || (e.target as HTMLElement)?.closest('select')))return;
     const tag = (e.target as HTMLElement)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     // Skip when a modifier is held so we don't collide with browser/OS shortcuts.
@@ -9022,6 +9227,7 @@ function wire() {
     // pauses/resumes and ←/→ step by one word. Otherwise those keys keep
     // their normal reader-nav meaning.
     if (e.key === 'f' || e.key === 'F') {
+      if(studyPdf){studyPdf.focus();return;}
       if (isFocusModeOn()) stopFocusMode();
       else { if (isTtsOn()) stopTts(); startFocusMode(); }
       return;
@@ -9286,6 +9492,10 @@ sync = (import.meta.env.VITE_SYNC_URL && import.meta.env.VITE_FIREBASE_API_KEY)
       {
         books: () => syncedBooks().map(b => b.contentKey!),
         items: syncItems,
+        pdfStudy: async files => {
+          const { pdfStudy } = await import('../../src/pdf/sync');
+          return pdfStudy(syncedBooks().filter(b => bookFormatOf(b) === 'pdf'), files);
+        },
         fileFor: async key => {
           const rec = library.find(b => b.contentKey === key && !b.cloudOnly && b.storedRelPath);
           return rec ? blobGet(rec.storedRelPath!) : null;
@@ -9335,7 +9545,9 @@ function refreshFeedStatus(email: string): void {
   sync.feedStatus().then(showFeedStatus).catch(() => showFeedStatus(null));
 }
 
+let checkLiveAccount:(()=>void)|undefined;
 function renderSyncSettings(): void {
+  checkLiveAccount?.();
   if (!sync) return;
   const email = sync.email;
   if (!email) {
@@ -9350,6 +9562,8 @@ function renderSyncSettings(): void {
   $<HTMLElement>('sync-signed-in').hidden = !email;
   if (!email) return;
   $('sync-account').textContent = email;
+  $<HTMLInputElement>('sync-pdf').checked = sync.pdfEnabled;
+  $<HTMLInputElement>('sync-pdf').disabled = sync.busy;
   const status = $<HTMLElement>('sync-status');
   const { lastSyncAt, lastError } = sync.status();
   status.classList.toggle('is-ok', !lastError && !!lastSyncAt);
@@ -9362,6 +9576,23 @@ function renderSyncSettings(): void {
 
 function wireSync(): void {
   if (!sync) return;
+  $('sync-pdf-option').hidden = false;
+    void import('../../src/connect/live').then(({installLive})=>{
+      if(!sync)return;
+      checkLiveAccount=installLive(sync,'web',()=>{
+        if(!currentBookRecord||el.html.dataset.screen!=='reader')return null;
+        return {
+          record:currentBookRecord,format:activeFormat,chapter:el.progressChapter.textContent||currentChapterLabel,
+          location:currentLocationCfi||currentBookRecord.lastCfi||'',page:currentPdfPage,total:pdfTotalPages,
+          epub:currentBook,rendition:currentRendition,viewer:el.viewer,root:currentTextElement,
+          pdf:studyPdf?.access,pdfText:getPdfPageText
+        };
+      });
+    });
+  const pdf = $<HTMLInputElement>('sync-pdf');
+  pdf.onchange = () => sync?.setPdfEnabled(pdf.checked);
+  void import('../../src/pdf/sync').then(({ watchStudy }) =>
+    watchStudy(() => { if (sync?.pdfEnabled) sync.noteChanged(); }));
   $<HTMLElement>('settings-sync-nav').hidden = false;
   $<HTMLElement>('settings-sync').hidden = false;
   const email = $<HTMLInputElement>('sync-email');

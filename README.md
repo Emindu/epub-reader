@@ -2,6 +2,70 @@
 
 **Read** is a modern, high-performance desktop application for reading e-books and documents. Built with **Tauri v2**, **TypeScript**, and **Rust**, it offers an offline-first, distraction-free reading experience with neural text-to-speech, a local AI assistant, built-in dictionary lookups, spaced-repetition vocabulary learning, bionic focus reading, and deeply customizable typography.
 
+## PDF reader · Desktop
+
+Open a PDF to use Read’s PDF.js viewer. Choose **Continuous**, **Single page**, or **Two pages**, then fit the width or page or set a zoom percentage. Read remembers the position, layout, zoom, paper and crop per document on this desktop. Use **Ctrl+F** to find text, **F** for distraction-free reading and **Esc** to leave focus. The toolbar includes page previews, an expandable outline when provided, and bookmarks. The PDF settings button offers original, light, sepia and dark paper plus manual 5% or 10% edge cropping. Filters affect figures too.
+
+Select text to highlight, underline, add a note, look up a word, speak, copy or quote it in Ask AI. Choose a color in the toolbar. Use **Drawing** for pen strokes, **Area** to capture a figure and **Margin note** to pin an observation. Return to **Select** or press Escape to stop drawing. Search and selection require a PDF text layer. Image-only scans still support area capture, pen strokes and margin notes.
+
+**Annotations** lists your marks by chapter and page. You can revisit them, edit their notes, delete them or export Markdown with embedded PNGs. Annotations are saved outside the original PDF, separately from the shared highlights collection and journal backups. Export them before removing a book or clearing local data. Bookmarks use Read's existing library storage.
+
+**Optional PDF sync** — Sign in with the same account in desktop and web, enable **Settings → Sync → Sync PDF annotations** on each device and select **Sync now**. Existing highlights, underlines, notes, drawings, captured images, research collections and linked notes are included. The same PDF bytes identify a document across devices. Page links to missing PDFs become available when those files arrive. Separate marks, memberships and links merge independently. Concurrent changes to one item follow the existing timestamp rules. Disabling this option leaves previous copies in place. Sign-out resets the option and retains local data. Large annotations use the existing private file service. Deleting them removes the synced record, but the service may retain the underlying attachment and count it toward storage.
+
+Run `node scripts/test-pdf-sync.mjs` with Edge installed to exercise both clients against an isolated in-memory service.
+
+For the current session choose **PDF settings → Open in original viewer**. To change the default, use **Settings → Appearance → PDF reader** and reopen the book. Read also tries the original viewer if PDF.js fails. The browser viewer cannot display Read's annotation overlays.
+
+### Reflow and Study
+
+Choose **Reflow** to read one PDF page at a time with adjustable typeface, size and spacing. The reader uses the PDF text layer and tries to reconstruct headings, paragraphs, columns and simple tables. Use **Row order**, **Two columns** or **Show all** if the page looks wrong. **Original page** restores the printed layout on the same page. Check formulas, detected tables and complex layouts against the original. Image-only scans need the original layout.
+
+Open **Study** beside either layout, or choose **Study selection** for selected text. Request a summary, key concepts, an equation walkthrough, a worked example, practice questions or a custom answer. Read uses your existing AI setup when you click the named model button. Cloud AI sends the selected excerpt or page to the configured provider. You can also copy a text prompt to Claude. Source text is capped at 8,000 characters. Save responses into page notes, revisit section highlights and copy detected tables as tab-separated text.
+
+For a diagram or formula, use **Area** on the original page, then **Study figure** in Annotations. [Share the selected image once through Read Connect](mcp-server/README.md#pdf-figures-with-claude-desktop).
+
+### Listen, review and compare PDFs
+
+Use **Listen** for continuous narration, or select a passage and choose **Read from here**. The reader follows spoken text across pages and remembers your position. PDF settings includes resume and restart controls. Check the reading order in Reflow for multi-column pages.
+
+With [Read Connect](mcp-server/README.md) enabled, opt into normal reading capture to include visible PDF passages in your Daily Journal. Page ranges, annotation sharing and remote page changes each have their own permission. The original viewer cannot report manual scrolling.
+
+Choose **Research** in the desktop PDF toolbar. Select local PDFs for a collection, compare two independently navigable pages and click either page to zoom. **Link pages** saves your note and both page numbers locally. Research links are separate from PDF annotations and journal backups. Search results open on the right.
+
+- **Exact** searches for a phrase. **Related concepts** estimates similarity from recurring words across the selected pages, using the first 6,000 characters per page. It runs locally and may miss synonyms.
+- **References** looks for common bibliography headings, bracketed numbers and DOIs. Search for a citation such as `[1]` to find possible matches. Verify the source before citing it.
+- **Recognize page** runs offline English OCR on the main reader's current page. Review the result in Reflow before using it for narration, search or AI. **Clear OCR** restores the PDF text. OCR expires when the document closes and leaves the PDF unchanged.
+
+Run `npm run build` and then `npm run test:pdf` to exercise the desktop PDF reader with generated documents.
+
+## Daily Journal · Desktop
+
+Open **Daily journal** from the sidebar. Pick a calendar day to review its timeline, reading modes, daily goal, passages, notes and reflection. **Compact** switches to a smaller view. New sessions and source positions are local to this desktop. Older and synced daily totals can include unclassified time. The goal starts at 30 minutes and is editable.
+
+Use **Reading memory** to search across dates by words, title, chapter and source type. Open a result's date to revisit the journal or use its position to return to the reader. Older entries without a position may open the chapter or book instead. Scrolling passages are estimates and can be copied or deleted individually.
+
+Under **Storage & privacy**, choose 30 days (default), 90 days, one year or forever for scrolling history. Shorter retention can permanently remove older scrolling passages. **Export journal backup** saves a plain JSON snapshot containing private reflections, annotations, sessions and passages. Store it privately. It excludes original book files and is separate from the daily Markdown export.
+
+### PDF search performance
+
+Desktop and web share a local Research search worker. Related concepts ranks batches of up to 400 pages using the bundled Rust WebAssembly module. The worker falls back to typed-array JavaScript if WebAssembly fails. When workers are unavailable, the same JavaScript runs in the reader. Closing Research releases the worker and its in-memory text cache. Exact and reference searches reuse this cache too.
+
+Normal builds need no Rust WebAssembly toolchain. After editing `src/pdf/ranking.rs`, run `rustup target add wasm32-unknown-unknown` and `node scripts/build-ranking.mjs`. Include the updated `src/pdf/ranking.wasm` with the source. Build both apps, then run `node scripts/test-pdf-ranking.mjs` with Edge to check both engines and a blocked worker.
+
+## Read Connect Cloud
+
+[Enable live reading](cloud-mcp/README.md#live-reading) for an open desktop or web reader under **Settings → Sync**. The cloud connection is optional and independent of desktop MCP.
+
+## Read Connect · Desktop
+
+Open **Daily Journal → Knowledge** to [connect ideas with Claude](mcp-server/README.md#daily-knowledge-with-claude-desktop). Explore related concepts across titles, months and earlier reading days. Inspect the cited passages and add private observations.
+
+Open **Daily Journal → Recall** to [create recall decks with Claude](mcp-server/README.md#daily-recall-with-claude-desktop). Review due cards across dates, check multiple-choice answers, compare written responses, and flip flashcards. Practice leaves the schedule unchanged. Decks, ratings and review dates are stored on this desktop and included in the journal backup. Typed answers are discarded.
+
+Use the **Daily digest** card in Daily Journal to [create a source-linked reading digest with Claude Desktop](mcp-server/README.md#daily-digests-with-claude-desktop). Search previous versions in Reading memory or review, copy and delete a version in its journal day. The local JSON backup includes digest versions.
+
+[Set up Read Connect](mcp-server/README.md) to share the current reading context with Claude Desktop or a local ChatGPT/Codex host, receive Markdown documents, and explore interactive mind maps with links back to passages. The connection and all sharing permissions start off.
+
 ## 🖥️ Platform Support
 
 Currently released for **Windows 11** (installers below) — **macOS support is coming soon**. Linux isn't packaged yet either, but the app builds and runs from source on all three via Tauri.

@@ -18,6 +18,13 @@ const cacheVocaAssets = {
 
 export default defineConfig(async () => ({
   plugins: [cacheVocaAssets],
+  // Tesseract resolves language files by code under langPath.
+  build: { rollupOptions: { output: {
+    assetFileNames: asset => asset.names.includes('eng.traineddata.gz')
+      ? 'assets/ocr/eng.traineddata.gz' : 'assets/[name]-[hash][extname]',
+  } } },
+  // Let Rollup omit the desktop UI, icons and extra fonts from mobile builds.
+  envPrefix: ["VITE_", "TAURI_ENV_PLATFORM"],
 
   // Module workers (voca, piper-wasm). piper-tts-web code-splits, which the
   // default "iife" worker format can't do.

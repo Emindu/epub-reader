@@ -1,0 +1,16 @@
+{
+  "identifier": "desktop",
+  "description": "Window controls for the desktop reader",
+  "platforms": [
+    "windows",
+    "linux",
+    "macOS"
+  ],
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:window:allow-set-fullscreen",
+    "core:window:allow-is-fullscreen"
+  ]
+}

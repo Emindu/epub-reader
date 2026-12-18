@@ -23,6 +23,18 @@ npm start            # serves dist/ on http://localhost:8080 (PORT to change)
 `npm start` needs only Node 18+ (no extra dependencies). The server also hosts
 the **Save article** importer, which can't run from a plain static host.
 
+## PDF reading
+
+Build from this repository with the sibling `src/` and `public/voca/` folders available. The web build shares the PDF viewer and Tiny Voca model files with desktop. Deploy the complete `web/dist/` folder.
+
+Open a PDF and choose **Read aloud**. Select **Tiny Voca** in the voice controls for local English or Sinhala narration. The first use loads model files from the web app. Click a word to move playback, including while paused. Select a passage and choose **Read from here** to start there. Reflow, page controls, search, bookmarks, drawing and notes work in the Read viewer. Switch back under **PDF settings → Open in original viewer**, or set a default under **Settings → Appearance**.
+
+**Research** compares local PDFs, links notes between pages, searches collections and recognizes English text on the current page. OCR lasts until you close the PDF. PDF study data stays in this profile by default. To share existing and new marks, drawings, captured images, collections and linked notes, enable **Settings → Sync → Sync PDF annotations** on both devices using the same account. Files match by exact content. Disabling sync retains previous copies. Deleted large attachments may still count toward cloud storage. Export annotations before clearing site data. Study can use your configured AI provider or copy a prompt. For Claude or ChatGPT, enable [Read Connect Cloud live sharing](../cloud-mcp/README.md#live-reading) under **Settings → Sync**. Native PDF figures can be shared individually. The local MCP connection remains desktop-only.
+
+Daily Journal records narrated passages. Under **Settings → Appearance**, you can also opt in to saving PDF text that remains visible during normal scrolling. Fast scrolling can skip text. This follows existing journal sync settings.
+
+After building, run `node scripts/test-pdf-voice.mjs --web` from the repository root with the root test dependencies installed.
+
 ## What's different from the desktop app
 
 | Feature | Desktop (Tauri) | Web |
@@ -76,3 +88,9 @@ web/
 - The DNS check and the fetch are separate lookups, so a hostile DNS server
   could in principle rebind between them. For a publicly exposed deployment,
   run the server behind an egress firewall that blocks private ranges.
+
+## Hosted reader
+
+The [hosted app](https://read-web-82386277894.asia-south1.run.app) uses its own browser storage. Sign in with your existing account to download synced books. The hosted article importer requires a signed-in, allowed Read account. Local usage is unchanged.
+
+Run `npm run build` from web/ with the shared voice assets available. Deploy from web/ with the included Dockerfile and .gcloudignore. The container needs FIREBASE_API_KEY and ALLOWED_UIDS to authorize article imports. Allow the exact hosted origin in the sync API, book bucket CORS and Read Connect Cloud.

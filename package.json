@@ -7,9 +7,14 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test:desktop": "node scripts/test-desktop.mjs",
+    "test:pdf": "node scripts/test-pdf.mjs",
+    "test:pdf:voice": "node scripts/test-pdf-voice.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/noto-serif-sinhala": "^5.3.1",
+    "@fontsource-variable/source-sans-3": "^5.3.2",
     "@mintplex-labs/piper-tts-web": "^1.0.5",
     "@mozilla/readability": "^0.6.0",
     "@tauri-apps/api": "^2",
@@ -17,19 +22,25 @@
     "@tauri-apps/plugin-dialog": "^2.7.2",
     "@tauri-apps/plugin-fs": "^2.5.1",
     "@tauri-apps/plugin-opener": "^2",
+    "@tesseract.js-data/eng": "^1.0.0",
     "dompurify": "^3.4.12",
     "epubjs": "^0.3.93",
     "highlight.js": "^11.12.0",
+    "lucide": "^1.92.0",
     "marked": "^18.0.7",
     "onnxruntime-web": "^1.31.1",
     "pdfjs-dist": "^6.1.200",
     "pyodide": "^314.0.8",
-    "turndown": "^7.2.4"
+    "tesseract.js": "^7.0.0",
+    "turndown": "^7.2.4",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@echogarden/espeak-ng-emscripten": "^0.3.5",
     "@tauri-apps/cli": "^2",
     "@types/turndown": "^5.0.6",
+    "jszip": "3.10.1",
+    "playwright-core": "^1.66.0",
     "typescript": "~5.6.2",
     "vite": "^6.0.3"
   }

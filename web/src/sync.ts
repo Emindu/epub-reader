@@ -42,12 +42,19 @@ export interface SyncHost {
   books(): string[];
   /** Everything stored on this device that syncs, including what earlier syncs brought in. */
   items(): SyncItem[];
-  /** Store remote changes and refresh what's on screen. Must be synchronous. */
-  apply(changes: SyncChange[]): void;
+  /** Resolve only once remote changes are committed locally. */
+  apply(changes: SyncChange[]): void | Promise<void>;
+  pdfStudy?(files: StudyFiles): Promise<SyncHost>;
   /** Status line changed (signed in/out, syncing, error). */
   onStatus(): void;
   /** The stored file for a library item, to upload; null when this device doesn't have it. */
   fileFor?(key: string): Promise<Uint8Array | null>;
+}
+
+export interface StudyFiles {
+  upload(key:string,bytes:Uint8Array):Promise<void>;
+  download(key:string):Promise<Uint8Array>;
+  active():boolean;
 }
 
 export interface SyncConfig { serviceUrl: string; apiKey: string }
@@ -65,6 +72,7 @@ interface Item {
 interface Auth { uid: string; email: string; idToken: string; refreshToken: string; expiresAt: number }
 
 interface State {
+  study?: State;
   v: 2;
   uid: string;
   cursor: number;
@@ -177,6 +185,15 @@ export class Sync {
   get configured(): boolean { return !!(this.config.serviceUrl && this.config.apiKey); }
   get email(): string | null { return this.auth?.email ?? null; }
   get busy(): boolean { return this.syncing; }
+  get pdfEnabled(): boolean {
+    return !!this.auth && !!this.host.pdfStudy && localStorage.getItem('read.pdf.sync.account')===this.auth.uid;
+  }
+  setPdfEnabled(enabled:boolean) {
+    if(!this.auth||!this.host.pdfStudy)return;
+    if(enabled)localStorage.setItem('read.pdf.sync.account',this.auth.uid);
+    else localStorage.removeItem('read.pdf.sync.account');
+    if(enabled)void this.syncNow();
+  }
 
   status(): { lastSyncAt: number; lastError: string } {
     const s = this.state();
@@ -228,6 +245,7 @@ export class Sync {
   /** Forget the account on this device. Notes stay here and on the server. */
   signOut(): void {
     this.auth = null;
+    localStorage.removeItem('read.pdf.sync.account');
     localStorage.removeItem(KEY_AUTH);
     localStorage.removeItem(KEY_STATE);
     this.host.onStatus();
@@ -262,12 +280,33 @@ export class Sync {
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if(this.auth?.uid!==a.uid)throw Error('Account changed');
       const msg = authMessage(json?.error?.message || `HTTP ${res.status}`);
       if (res.status === 400) this.signOut();       // refresh token revoked or account deleted
       throw new Error(msg);
     }
+    if(this.auth?.uid!==a.uid||load<Auth>(KEY_AUTH)?.uid!==a.uid)throw Error('Account changed');
     this.setAuth({ ...a, idToken: json.id_token, refreshToken: json.refresh_token, expiresAt: Date.now() + Number(json.expires_in) * 1000 });
     return json.id_token;
+  }
+
+  articleToken():Promise<string>{return this.token();}
+
+  get readerAccount(): string | undefined {
+    return this.auth?.uid;
+  }
+
+  /** Use the signed-in account only with the fixed Read Connect origin. */
+  async liveRequest(path:'poll'|'reply',body:unknown,signal:AbortSignal) {
+    const uid=this.readerAccount;
+    const token=await this.token();
+    if(signal.aborted||!uid||uid!==this.readerAccount||load<Auth>(KEY_AUTH)?.uid!==uid)
+      throw Error('Reader account changed');
+    return fetch('https://read-connect-82386277894.asia-south1.run.app/live/'+path,{
+      method:'POST',signal,redirect:'error',cache:'no-store',
+      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body:JSON.stringify(body)
+    });
   }
 
   private async api(path: string, body?: unknown): Promise<any> {
@@ -301,6 +340,30 @@ export class Sync {
           ?? { v: 2, uid: this.auth!.uid, cursor: 0, shadow: {}, seen: {}, books: [], lastSyncAt: 0, lastError: '' };
         try {
           await this.run(s);
+          if(this.pdfEnabled && this.host.pdfStudy && this.auth?.uid===s.uid){
+            // Keep a separate cursor so enabling later fetches existing PDF notes.
+            // A failed IDB write or download must not acknowledge the failed pass.
+            const study:State=s.study?structuredClone(s.study):
+              {v:2,uid:s.uid,cursor:0,shadow:{},seen:{},books:[],lastSyncAt:0,lastError:''};
+            const active=()=>this.auth?.uid===s.uid && this.pdfEnabled;
+            const host=await this.host.pdfStudy({
+              active,
+              download:key=>this.downloadFile(key),
+              upload:async(key,bytes)=>{
+                if(study.uploaded?.includes(key))return;
+                if(!active())throw Error('PDF sync stopped');
+                const {exists,url,contentType}=await this.api('/v1/files/upload',{book:key,contentType:'application/octet-stream'});
+                if(!exists){
+                  const res=await fetch(url,{method:'PUT',headers:{'Content-Type':contentType},body:bytes as BufferSource});
+                  if(!res.ok)throw Error('PDF attachment upload failed');
+                }
+              },
+            });
+            if(active()){
+              await this.run(study,host);
+              if(active())s.study=study;
+            }
+          }
           s.lastSyncAt = Date.now();
           s.lastError = '';
         } catch (err) {
@@ -317,15 +380,15 @@ export class Sync {
     return this.running;
   }
 
-  private async run(s: State): Promise<void> {
-    const present = new Set(this.host.books());
-    present.add(GLOBAL);
+  private async run(s: State,host=this.host): Promise<void> {
+    const present = new Set(host.books());
+    if(host===this.host)present.add(GLOBAL);
 
     // 1. Read everything local, and note when each change was first noticed. This runs
     //    before any network call, so even offline the timestamps stay close to the edit.
     const now = Date.now();
     const local = new Map<string, SyncItem & { f: string }>();
-    for (const it of this.host.items()) {
+    for (const it of host.items()) {
       const id = await itemId(it.kind, it.book, it.key);
       local.set(id, { ...it, f: hashData(it.data) });
     }
@@ -371,7 +434,8 @@ export class Sync {
     }
 
     // 4. Apply remote changes unless a newer local change beats them.
-    this.apply(s, present, remote.filter(r => {
+    if(this.auth?.uid!==s.uid || (host!==this.host&&!this.pdfEnabled))return;
+    await this.apply(host,s, present, remote.filter(r => {
       const d = dirty.get(r.id);
       if (d && d.updatedAt >= r.updatedAt) return false;
       dirty.delete(r.id);
@@ -388,6 +452,7 @@ export class Sync {
       if (!batch.length) return;
       const sent = batch;
       batch = []; bytes = 0;
+      if(this.auth?.uid!==s.uid || (host!==this.host&&!this.pdfEnabled))throw Error('Sync stopped');
       const { results } = await this.api('/v1/sync', { items: sent });
       const lost: Item[] = [];
       for (const r of results as { id: string; status: string; item?: Item }[]) {
@@ -400,7 +465,7 @@ export class Sync {
           lost.push(r.item);
         }
       }
-      this.apply(s, present, lost);
+      await this.apply(host,s, present, lost);
     };
     for (const item of outgoing) {
       const size = JSON.stringify(item).length;
@@ -409,6 +474,10 @@ export class Sync {
       bytes += size;
     }
     await flush();
+    if(host!==this.host){
+      s.uploaded=[...local.values()].flatMap(it=>typeof it.data.asset==='string'?[it.data.asset]:[]);
+      return;
+    }
 
     // 6. Upload book files the cloud doesn't have yet (once each; most are already there).
     const uploaded = new Set(s.uploaded ?? []);
@@ -455,9 +524,8 @@ export class Sync {
     await this.api('/v1/feed/revoke', {});
   }
 
-  /** Hand remote items to the app and record them as agreed. Synchronous, so the app's
-      in-memory copies are refreshed before any other code runs. */
-  private apply(s: State, present: Set<string>, items: Item[]): void {
+  /** Wait for the host to persist remote changes before advancing the cursor. */
+  private async apply(host:SyncHost,s: State, present: Set<string>, items: Item[]): Promise<void> {
     const changes: SyncChange[] = [];
     for (const r of items) {
       if (!present.has(r.book)) continue;   // not on this device: fetched by key if it arrives
@@ -476,6 +544,6 @@ export class Sync {
       s.seen[r.id] = [f, r.updatedAt];
       if (!known) changes.push({ kind: r.kind, book: r.book, key, data: r.data });   // skip echoes of our own pushes
     }
-    if (changes.length) this.host.apply(changes);
+    if (changes.length) await host.apply(changes);
   }
 }

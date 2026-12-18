@@ -1,0 +1,62 @@
+#read-connect {
+  position:fixed; inset:0; margin:auto; width:min(720px,94vw); max-height:90vh;
+  border:1px solid var(--border); border-radius:18px; color:var(--text);
+  background:var(--bg); box-shadow:var(--shadow-pop); font:14px/1.5 var(--font-ui);
+}
+#read-connect::backdrop { background:#18151268; backdrop-filter:blur(3px); }
+#read-connect:has(.rc-canvas:not([hidden])) { width:94vw; }
+#read-connect :is(nav,header,footer,.rc-row) { display:flex; align-items:center; gap:8px; padding:14px 20px; }
+#read-connect :is(nav,header,.rc-row) { border-bottom:1px solid var(--border); }
+#read-connect nav { position:sticky; top:0; z-index:2; background:var(--surface); }
+#read-connect nav strong { font:500 23px var(--font-display); margin-right:auto; }
+#read-connect button {
+  font:500 13px var(--font-ui); color:var(--text); padding:9px 12px; background:var(--surface);
+  border:1px solid var(--border); border-radius:10px; cursor:pointer;
+}
+#read-connect button:is(:hover,[aria-pressed="true"]) { background:var(--accent-soft); color:var(--accent); }
+#read-connect [data-close] { font-size:20px; line-height:1; border:0; }
+#read-connect section:not(.rc-canvas) { padding:24px 30px; }
+#read-connect h2 { font:500 28px/1.25 var(--font-display); overflow-wrap:anywhere; }
+#read-connect p { color:var(--text-muted); margin:6px 0 16px; }
+#read-connect label { display:flex; align-items:center; gap:10px; padding:8px 0; }
+#read-connect label:has(:disabled) { opacity:.6; }
+#read-connect [role="status"] { margin-left:auto; font-weight:500; }
+#read-connect[data-online=true] [role="status"], .rc-launch.rc-on svg { color:var(--accent); }
+#read-connect fieldset { padding:12px 18px; margin:14px 0; border:1px solid var(--border); background:var(--surface); border-radius:14px; }
+#read-connect fieldset p { margin:0 0 4px 28px; font-size:12px; }
+#read-connect legend { color:var(--text-muted); font-weight:500; }
+#read-connect input { accent-color:var(--accent); width:17px; height:17px; }
+#read-connect summary { cursor:pointer; color:var(--accent); }
+#read-connect .rc-last { font-size:12px; margin:16px 0 0; }
+#read-connect .rc-empty { padding:44px 22px; border:1px dashed var(--border-strong); border-radius:12px; text-align:center; }
+.jr-passages .jr-capture { display:flex; align-items:center; gap:8px; font-size:.9rem; font-weight:500; }
+.jr-capture input { width:16px; height:16px; accent-color:var(--accent); }
+.jr-passages .jr-privacy { margin:4px 0 12px 24px; line-height:1.5; }
+.jr-filters:not([hidden]) { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
+.jr-filters :is(input,select) { min-width:0; max-width:100%; font:inherit; font-size:.82rem; background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:var(--radius-md); padding:8px; }
+.jr-filters input { flex:1 1 200px; }
+.jr-results { overflow-wrap:anywhere; }
+.jr-passages .jr-delete { font-size:.78rem; color:var(--text-muted); }
+#read-connect .rc-row { padding-inline:0; }
+#read-connect .rc-row button:first-child { margin-right:auto; text-align:left; overflow-wrap:anywhere; }
+#read-connect .rc-row small { color:var(--text-muted); }
+#read-connect .rc-canvas { display:flex; flex-direction:column; height:calc(89vh - 72px); }
+#read-connect header { flex-wrap:wrap; }
+#read-connect header h2 { margin-right:auto; max-width:50%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:22px; }
+.rc-plane {
+  flex:1; min-height:180px; overflow:hidden; position:relative; cursor:grab; touch-action:none;
+  background:radial-gradient(var(--border-strong) 1px,transparent 1px) 0 0/18px 18px;
+}
+.rc-plane:active { cursor:grabbing; }
+.rc-plane svg { position:absolute; inset:0; transform-origin:0 0; user-select:none; }
+.rc-plane g { cursor:pointer; }
+.rc-plane g:is(:hover,:focus-visible) rect { stroke-width:3; }
+#read-connect footer { border-top:1px solid var(--border); background:var(--surface); }
+#read-connect footer div { flex:1; overflow-wrap:anywhere; max-height:120px; overflow:auto; }
+#read-connect footer p { margin:4px 0 0; white-space:pre-wrap; }
+@media (max-width:600px) {
+  #read-connect nav { flex-wrap:wrap; padding:10px; }
+  #read-connect nav strong { font-size:18px; }
+  #read-connect button { padding:6px; }
+  #read-connect section:not(.rc-canvas) { padding:16px; }
+}
