@@ -15,7 +15,39 @@ const store=getFirestore();
 const items=uid=>store.collection('users').doc(uid).collection('items');
 const bucket=getStorage().bucket(GRANTS_BUCKET);
 const books=getStorage().bucket(BOOKS_BUCKET);
+function reviewBucket(){
+  const name=process.env.REVIEWS_BUCKET;
+  if(!name||name===BOOKS_BUCKET||name===GRANTS_BUCKET)throw Error('Configure a private reviews bucket');
+  return getStorage().bucket(name);
+}
+const reviews={
+  async read(uid){
+    const file=reviewBucket().file(digest(uid)+'.json');
+    let meta;
+    try{[meta]=await file.getMetadata();}
+    catch(e){if(e.code===404)return {generation:0,cards:[]};throw e;}
+    const [data]=await reviewBucket().file(file.name,{generation:meta.generation}).download();
+    return {generation:meta.generation,cards:JSON.parse(data.toString()).cards};
+  },
+  async write(uid,generation,cards){
+    await reviewBucket().file(digest(uid)+'.json').save(JSON.stringify({cards}),{
+      resumable:false,preconditionOpts:{ifGenerationMatch:generation}});
+  }
+};
 const db={
+  async evidence(uid,cursor,count){
+    let query=items(uid).where('kind','in',['readtext','highlight','bookmark','vocab']).orderBy(FieldPath.documentId());
+    if(cursor)query=query.startAfter(cursor);
+    return (await query.limit(count).get()).docs.map(d=>({...d.data(),id:d.id}));
+  },
+  async titles(uid,ids){
+    const titles=new Map();
+    for(let i=0;i<ids.length;i+=100){
+      const docs=await store.getAll(...ids.slice(i,i+100).map(id=>items(uid).doc(id)),{fieldMask:['deleted','data.title']});
+      for(const d of docs)titles.set(d.id,d.data());
+    }
+    return titles;
+  },
   async get(uid,id){return (await items(uid).doc(id).get()).data();},
   async list(uid,filter,cursor,count){
     const collection=items(uid);
@@ -59,5 +91,5 @@ const grants={
     catch(err){if(err.code!==404)throw err;return false;}
   }
 };
-createApp({issuer:ISSUER,apiKey:FIREBASE_API_KEY,allowed,db,grants,
+createApp({issuer:ISSUER,apiKey:FIREBASE_API_KEY,allowed,db,grants,reviews,
   verify:token=>getAuth().verifyIdToken(token)}).listen(Number(PORT)||8080);

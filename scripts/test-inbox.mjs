@@ -16,14 +16,27 @@ const grants={
   get:k=>store.get(k),put:(k,v)=>store.set(k,v),remove:k=>store.delete(k),
   list:p=>[...store.keys()].filter(k=>k.startsWith(p))
 };
-const relay=createApp({issuer,apiKey:'fake',allowed:new Set([uid]),db:{},grants,
+const evidenceRows=['Bayesian probability updates beliefs','Evidence changes probability'].map((text,i)=>({
+  id:digest('mark'+i),kind:'highlight',book:'book'+i,data:{text}
+}));
+const memory={
+  async evidence(){return evidenceRows;},
+  async titles(){return new Map(evidenceRows.map((r,i)=>[digest('book|*|'+r.book),{data:{title:'Methods '+i}}]));},
+  async get(user,key){return evidenceRows.find(r=>r.id===key)||(await this.titles()).get(key);}
+};
+let savedCards=[];
+const reviews={
+  async read(user){assert.equal(user,uid);return {generation:1,cards:structuredClone(savedCards)};},
+  async write(user,generation,cards){assert.equal(user,uid);assert.equal(generation,1);savedCards=cards;}
+};
+const relay=createApp({issuer,apiKey:'fake',allowed:new Set([uid]),db:memory,reviews,grants,
   verify:async t=>({uid:t==='fake'?uid:'denied'})}).listen(0,'127.0.0.1');
 await new Promise(r=>relay.once('listening',r));
 const base='http://127.0.0.1:'+relay.address().port;
 const browser=await chromium.launch({channel:process.env.READ_BROWSER||'msedge'});
 try{
   for(const web of hosted?[true]:[false,true]){
-    store.clear();
+    store.clear();savedCards=[];
     store.set('access/'+digest(token),{uid,expires:Date.now()+180000,resource:issuer+'/mcp',client:'read-claude'});
     const client=new Client({name:'inbox-test',version:'1.0'});
     await client.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{
@@ -40,10 +53,11 @@ try{
       await page.route('**/*',async route=>{
         const req=route.request();
         if(req.url().startsWith(origin+'/'))return route.continue();
-        if(!req.url().endsWith('/live/inbox'))return route.abort();
+        const path=new URL(req.url()).pathname;
+        if(!['/live/inbox','/live/knowledge'].includes(path))return route.abort();
         const headers={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'Content-Type, Authorization'};
         if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
-        const res=await fetch(base+'/live/inbox',{method:'POST',headers:{origin:web?cloud:'http://tauri.localhost',
+        const res=await fetch(base+path,{method:'POST',headers:{origin:web?cloud:'http://tauri.localhost',
           authorization:req.headers().authorization,'content-type':'application/json'},body:req.postData()});
         return route.fulfill({status:res.status,headers,json:await res.json()});
       });
@@ -85,6 +99,23 @@ try{
       await panel.getByRole('checkbox').click();
       await page.waitForFunction(()=>document.querySelector('.ci-controls input')?.checked);
       await panel.getByText('Receiving drafts for 30 days.').waitFor();
+      const search=await client.callTool({name:'search_reading_memory',arguments:{query:'Bayesian'}});
+      const {hits}=JSON.parse(search.content[0].text);
+      await send('create_recall_deck',{title:'Statistics',cards:[{question:'What updates?',answer:'Beliefs',source:hits[0].source}]});
+      await click('Refresh');await select('Statistics');await click('Save');
+      await panel.getByText('Saved recall deck.').waitFor();
+      await click('Review');await click('Show answer');await click('Good · 1 day');
+      await panel.getByText('0 due · 1 saved').waitFor();
+      await click('Knowledge');
+      await panel.getByLabel('Search reading memory').fill('Bayesian');await click('Search');
+      await panel.getByText('Related via probability').waitFor();
+      await click('Open graph');await panel.locator('svg g').first().waitFor();await click('‹ Results');
+      await panel.getByText('Make card').first().click();
+      await panel.getByLabel('Question',{exact:true}).fill('What changes probability?');
+      await panel.getByLabel('Answer',{exact:true}).fill('Evidence');
+      await click('Save card');await panel.getByText(/Card saved/).waitFor();
+      await click('Review');await panel.getByText('1 due · 2 saved').waitFor();
+      await click('Pending · 0');
       await send('send_document',{title:'New paper',markdown:'# Evidence\n\nA **new** paper.'});
       await send('send_document',{title:'Invalid content',markdown:'<img src="https://example.invalid/leak">'});
       await send('create_study_note',{title:'Study session',note:'An observation',source:'Page 1'});
