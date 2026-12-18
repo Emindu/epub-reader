@@ -1,3 +1,4 @@
+import {styleArticle} from './article';
 import ePub, { Book, Rendition, Location, NavItem } from 'epubjs';
 import { blobDelete, blobGet, blobPut, requestPersistentStorage } from './platform/storage';
 import { pickFile, readClipboardText, openExternal } from './platform/files';
@@ -2192,6 +2193,11 @@ async function openTextReader(record: BookRecord, buffer: ArrayBuffer) {
   }
 
   container.innerHTML = renderedHtml;
+  const article=!!record.sourceUrl&&fmt==='md';
+  if(article){
+    styleArticle(container,record.author);
+    el.viewer.style.setProperty('--article-progress',String(record.progress));
+  }
   // Frame + syntax-colour code blocks (async; never changes the text itself).
   void enhanceCodeBlocks(container);
 
@@ -2240,6 +2246,7 @@ async function openTextReader(record: BookRecord, buffer: ArrayBuffer) {
     if (totalScroll <= 0) return;
     const pct = Math.min(1, Math.max(0, container.scrollTop / totalScroll));
     record.progress = pct;
+    if(article)el.viewer.style.setProperty('--article-progress',String(pct));
     const pseudoCfi = `scroll-${pct.toFixed(4)}`;
     record.lastCfi = pseudoCfi;
     // Bookmarks have no EPUB CFI to anchor to in plain text, so they reuse
