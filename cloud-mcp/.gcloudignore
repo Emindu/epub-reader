@@ -1,0 +1,7 @@
+*
+!app.mjs
+!server.mjs
+!auth.mjs
+!tools.mjs
+!package.json
+!package-lock.json

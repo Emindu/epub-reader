@@ -1,0 +1,19 @@
+{
+  "name": "read-cloud-mcp",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "express": "^5.1.0",
+    "firebase-admin": "^14.7.0",
+    "zod": "^4.6.7"
+  }
+}
