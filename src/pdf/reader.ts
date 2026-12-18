@@ -9,7 +9,7 @@ import {pdfAccess} from './access';
 import {button,choice,clamp,element,type Hooks,type Outline} from './common';
 import './reader.css';
 
-export type StudyReader={access:ReturnType<typeof pdfAccess>;voice:ReturnType<typeof narration>;go:(page:number)=>void;zoom:(percent:number)=>void;bookmarksChanged:()=>void;focus:()=>void;destroy:()=>void};
+export type StudyReader={addNote:ReturnType<typeof annotations>['addNote'];access:ReturnType<typeof pdfAccess>;voice:ReturnType<typeof narration>;go:(page:number)=>void;zoom:(percent:number)=>void;bookmarksChanged:()=>void;focus:()=>void;destroy:()=>void};
 type Position={page:number;top:number;left:number;layout:string;zoom:string;theme:string;crop:string};
 
 export function mount(container:HTMLElement,doc:PDFDocumentProxy,h:Hooks):StudyReader {
@@ -308,5 +308,5 @@ export function mount(container:HTMLElement,doc:PDFDocumentProxy,h:Hooks):StudyR
     pdf.setDocument(doc);
     void pdf.pagesPromise.catch(fallback);
   } catch (err) {destroy();throw err;}
-  return {access,voice,go,zoom,destroy,focus:toggleFocus,bookmarksChanged:()=>{if(tab==='Bookmarks')open(tab);}};
+  return {addNote:notes.addNote,access,voice,go,zoom,destroy,focus:toggleFocus,bookmarksChanged:()=>{if(tab==='Bookmarks')open(tab);}};
 }

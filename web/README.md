@@ -94,3 +94,7 @@ web/
 The [hosted app](https://read-web-82386277894.asia-south1.run.app) uses its own browser storage. Sign in with your existing account to download synced books. The hosted article importer requires a signed-in, allowed Read account. Local usage is unchanged.
 
 Run `npm run build` from web/ with the shared voice assets available. Deploy from web/ with the included Dockerfile and .gcloudignore. The container needs FIREBASE_API_KEY and ALLOWED_UIDS to authorize article imports. Allow the exact hosted origin in the sync API, book bucket CORS and Read Connect Cloud.
+
+## Read Connect Inbox
+
+Use **Settings → Sync → Read Connect Inbox** to enable receiving drafts. [Review AI documents, notes, maps and reading plans](../cloud-mcp/README.md#read-connect-inbox) before saving.

@@ -9545,6 +9545,31 @@ function refreshFeedStatus(email: string): void {
   sync.feedStatus().then(showFeedStatus).catch(() => showFeedStatus(null));
 }
 
+async function saveConnectDocument(title:string,markdown:string){
+  const bytes = new TextEncoder().encode(markdown);
+  const contentKey = await sha256Key(bytes);
+  const existing = library.find(b => b.contentKey === contentKey);
+  if (existing) return existing.id;
+  const id = safeUuid();
+  const now = Date.now();
+  const rel = bookStorageKey(id,'md');
+  await blobPut(rel,bytes);
+  const record: BookRecord = {
+    id, title, author: 'Read Connect', filePath: `connect:${id}`, storedRelPath: rel, contentKey,
+    coverDataUrl: null, lastCfi: null, progress: 0, addedAt: now, updatedAt: now, format: 'md',
+  };
+  library.push(record);
+  try { saveLibraryRecords(); }
+  catch {
+    library.splice(library.indexOf(record),1);
+    await blobDelete(rel).catch(() => {});
+    throw new Error('Could not save the document. Check local storage.');
+  }
+  sync?.noteChanged(4000);
+  if (el.html.dataset.screen === 'library') renderLibrary();
+  return id;
+}
+
 let checkLiveAccount:(()=>void)|undefined;
 function renderSyncSettings(): void {
   checkLiveAccount?.();
@@ -9587,6 +9612,27 @@ function wireSync(): void {
           epub:currentBook,rendition:currentRendition,viewer:el.viewer,root:currentTextElement,
           pdf:studyPdf?.access,pdfText:getPdfPageText
         };
+      },{
+        document:saveConnectDocument,
+        async annotate(record,location,note,quote,id){
+          if(!currentBookRecord||record!==currentBookRecord)throw Error('Open the matching book first.');
+          if(activeFormat==='pdf'){
+            if(!studyPdf||location!=='pdf-page-'+studyPdf.access.context().page)
+              throw Error('Open this page in the native PDF reader.');
+            if(!await studyPdf.addNote(studyPdf.access.context().page,note,quote,id))throw Error('Could not save this annotation.');
+            return;
+          }
+          const text=quote?quote+'\n\n'+note:note;
+          const old=currentMarks.bookmarks.find(b=>b.cfi===location);
+          if(old?.text===text)return;
+          if(old)throw Error('There is already a bookmark here. Choose another position to preserve it.');
+          const mark={cfi:location,text,chapter:currentChapterLabel,createdAt:Date.now()};
+          const next={...currentMarks,bookmarks:[...currentMarks.bookmarks,mark]};
+          save(KEY_MARKS(record.id),next);
+          currentMarks=next;
+          refreshBookmarkButton();
+          renderBookmarksList();
+        }
       });
     });
   const pdf = $<HTMLInputElement>('sync-pdf');

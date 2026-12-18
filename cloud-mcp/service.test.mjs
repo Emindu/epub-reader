@@ -39,7 +39,7 @@ const db={
   async asset(user){assert.equal(user,uid);return bytes;}
 };
 
-test('authorization, PKCE, client isolation, nine read-only tools and revocation',async t=>{
+test('authorization, PKCE, client isolation, read-only and draft tools and revocation',async t=>{
   const map=new Map();
   const grants={list:p=>[...map.keys()].filter(k=>k.startsWith(p)),get:k=>map.get(k),put:(k,v)=>map.set(k,v),remove:k=>map.delete(k)};
   const app=createApp({issuer,liveTimeout:1400,apiKey:'fake',allowed:new Set([uid]),db,grants,
@@ -75,8 +75,8 @@ test('authorization, PKCE, client isolation, nine read-only tools and revocation
   }));
   t.after(()=>client.close());
   const {tools}=await client.listTools();
-  assert.equal(tools.length,9);
-  assert.ok(tools.every(t=>t.annotations.readOnlyHint));
+  assert.equal(tools.length,14);
+  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,9);
   const call=async(name,args={})=>{
     const r=await client.callTool({name,arguments:args});
     assert.ok(!r.isError,JSON.stringify(r.content));
@@ -94,6 +94,30 @@ test('authorization, PKCE, client isolation, nine read-only tools and revocation
   assert.equal((await call('get_pdf_annotation',{book,id})).page,2);
   const live=(path,body,token=uid,origin='https://read-web-82386277894.asia-south1.run.app')=>
     fetch(base+'/live/'+path,{method:'POST',headers:{origin,authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)});
+  const inbox=async(action,id)=>(await live('inbox',{action,id})).json();
+  const draft={title:'Learn statistics',markdown:'# Start here'};
+  const send=()=>client.callTool({name:'send_document',arguments:draft});
+  assert.equal((await send()).isError,true);
+  assert.equal((await live('inbox',{action:'enable'},access_token)).status,401);
+  assert.equal((await live('inbox',{action:'enable'},'other')).status,401);
+  assert.equal((await inbox('enable')).enabled,true);
+  assert.ok(!(await send()).isError);
+  assert.ok(!(await send()).isError);
+  assert.equal((await inbox('list')).drafts.length,1);
+  assert.equal((await client.callTool({name:'create_mind_map',arguments:{title:'Bad',nodes:[
+    {id:'a',label:'Root'},{id:'b',parent:'b',label:'Cycle'}]}})).isError,true);
+  for(const [name,args] of [
+    ['create_mind_map',{title:'Map',nodes:[{id:'r',label:'Root'},{id:'a',parent:'r',label:'Child'}]}],
+    ['create_reading_plan',{title:'Plan',goal:'Learn',steps:[{task:'Read',minutes:30,date:day}]}],
+    ['create_annotation',{title:'Book',location:'pdf-page-1',note:'Look here'}],
+    ['create_study_note',{title:'Review',note:'Probability'}]
+  ])assert.ok(!(await client.callTool({name,arguments:args})).isError);
+  const pendingDrafts=(await inbox('disable')).drafts;
+  assert.equal(pendingDrafts.length,5);
+  assert.equal((await send()).isError,true);
+  assert.equal((await inbox('remove',pendingDrafts[0].id)).drafts.length,4);
+  for(const [key,obj] of map)if(key.includes('/drafts/'))obj.expires=1;
+  assert.deepEqual((await inbox('list')).drafts,[]);
   const poll=async device=>(await (await live('poll',{device})).json()).requests;
   const pending=async device=>{
     for(let i=0;i<30;i++){

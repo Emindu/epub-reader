@@ -13,7 +13,7 @@ export { activeEpub } from './epub';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { createElement, Network } from 'lucide';
-import { marked } from 'marked';
+import {checkedMarkdown} from './markdown';
 import { requestSchema, validateKnowledge, validateRecall, validateTree, type ContextScope } from '../../mcp-server/schema.ts';
 import {saveKnowledge} from './knowledge';
 import {saveDeck} from './recallStore';
@@ -48,25 +48,6 @@ function readPrefs() {
 
 // Documents travel through the normal Markdown reader and may sync. Reject unsafe
 // source at import, without changing how any previously imported book is rendered.
-function checkedMarkdown(input:string) {
-  const content = marked.parse(input,{async:false});
-  const template = document.createElement('template');
-  template.innerHTML = content;
-  for (const node of template.content.querySelectorAll('*')) {
-    if (!/^(H[1-6]|P|STRONG|EM|DEL|BLOCKQUOTE|PRE|CODE|UL|OL|LI|A|HR|BR|TABLE|THEAD|TBODY|TR|TH|TD|INPUT)$/.test(node.tagName))
-      throw new Error('Send Markdown without HTML, images or embedded media.');
-    for (const attr of node.attributes) {
-      const ok = (node.tagName==='A' && (attr.name==='title' || (attr.name==='href' && /^https?:\/\//i.test(attr.value)))) ||
-        (node.tagName==='CODE' && attr.name==='class' && /^language-[\w+-]+$/.test(attr.value)) ||
-        (node.tagName==='OL' && attr.name==='start') ||
-        (['TD','TH'].includes(node.tagName) && attr.name==='align') ||
-        (node.tagName==='INPUT' && ['type','disabled','checked'].includes(attr.name) && node.getAttribute('type')==='checkbox' && node.hasAttribute('disabled'));
-      if (!ok) throw new Error('Unsupported Markdown attribute or link. Use HTTP or HTTPS links only.');
-    }
-  }
-  return input;
-}
-
 export function installConnect(hooks:Hooks) {
   const prefs = readPrefs();
   const digests=digestTools(hooks.journal,hooks.readText);

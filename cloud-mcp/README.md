@@ -1,7 +1,7 @@
 # Read Connect Cloud
 
 The remote MCP endpoint is **https://read-connect-82386277894.asia-south1.run.app/mcp**.
-This service is independent of the local desktop bridge and the sync API. It reads the existing sync data model. With explicit per-window permission it can also request the current reading position from a running reader. It cannot add books or edit notes.
+This service is independent of the local desktop bridge and the sync API. It reads the existing sync data model. With explicit per-window permission it can also request the current reading position from a running reader. It can offer drafts to an enabled inbox. Only the reader can save them.
 
 ## Connect
 
@@ -20,6 +20,21 @@ Open the [web reader](https://read-web-82386277894.asia-south1.run.app) or the u
 - For `get_pdf_figure`, capture an area in the native PDF viewer, open **Study figure**, then choose **Share once via Cloud MCP**. Paste the copied prompt into the connected client within five minutes. This is separate from sharing previously synced marks with Phase 1 tools.
 
 While sharing is on and a document is open, the reader checks for pending requests every three seconds. There is no periodic upload of document text. Requests expire after 12 seconds. The service encrypts each response with a per-request key before temporary storage in the private grants bucket. Only the waiting Cloud Run process holds the decryption key. It removes both records after completion or timeout. The bucket lifecycle cleans up any abandoned records. A timed-out request never returns an older snapshot.
+
+## Read Connect Inbox
+
+Sign in and open **Settings → Sync → Read Connect Inbox** on either device. Enable **Receive drafts from connected AI clients**. This grants all connected clients on the account permission to send drafts for 30 days, independently of live sharing. Turn it off to block new submissions. Refresh the connector tool list after an upgrade.
+
+Ask Claude or ChatGPT to send a document, map or plan. Open **Connect Inbox** in the library or use Settings while reading. Refresh to see new drafts. Preview the content, then choose **Save** or **Decline**. Reviewing a draft on one device removes it from the pending list on both. Receiving a draft does not modify any library item.
+
+- `send_document` and `create_study_note` add Markdown documents after approval. Embedded images, scripts and unsafe links are blocked. The existing library sync handles accepted documents.
+- `create_annotation` takes the title and location from `get_reading_context`. Keep that position open when approving. PDF notes use the native viewer. Text, Markdown and EPUB notes use a bookmark and never replace an existing one.
+- `create_mind_map` previews a tree with pan, zoom, collapsible branches and SVG export.
+- `create_reading_plan` provides a checklist with optional dates and time estimates. Saved maps, plans and completion progress stay on the accepting device under **My maps & plans**.
+
+The private grant bucket holds pending drafts under an account-specific prefix. Up to 12 pending drafts can be reviewed for seven days. Accepted or declined drafts are removed. Expired drafts are removed on access or by the bucket lifecycle. Drafts are limited to 24,000 serialized characters, including up to 16,000 characters of document text. No extra Firestore write privileges are required.
+
+After building both readers and installing cloud-mcp dependencies, run `node scripts/test-inbox.mjs` at the repository root. Use `--hosted` to exercise the deployed frontend with a local test relay and a disposable browser profile.
 
 ## Tools and limits
 

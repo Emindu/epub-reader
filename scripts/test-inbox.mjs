@@ -1,0 +1,126 @@
+// Production reader bundles, the actual MCP SDK client and a local relay.
+// No production credentials, library data or storage writes.
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright-core';
+import {preview} from 'vite';
+import {createApp} from '../cloud-mcp/app.mjs';
+import {digest} from '../cloud-mcp/auth.mjs';
+import {Client} from '../cloud-mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js';
+import {StreamableHTTPClientTransport} from '../cloud-mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js';
+import {fixture} from './pdf-fixture.mjs';
+
+const hosted=process.argv.includes('--hosted');
+const issuer='https://test.example',uid='fixture',token='u'.repeat(43);
+const store=new Map();
+const grants={
+  get:k=>store.get(k),put:(k,v)=>store.set(k,v),remove:k=>store.delete(k),
+  list:p=>[...store.keys()].filter(k=>k.startsWith(p))
+};
+const relay=createApp({issuer,apiKey:'fake',allowed:new Set([uid]),db:{},grants,
+  verify:async t=>({uid:t==='fake'?uid:'denied'})}).listen(0,'127.0.0.1');
+await new Promise(r=>relay.once('listening',r));
+const base='http://127.0.0.1:'+relay.address().port;
+const browser=await chromium.launch({channel:process.env.READ_BROWSER||'msedge'});
+try{
+  for(const web of hosted?[true]:[false,true]){
+    store.clear();
+    store.set('access/'+digest(token),{uid,expires:Date.now()+180000,resource:issuer+'/mcp',client:'read-claude'});
+    const client=new Client({name:'inbox-test',version:'1.0'});
+    await client.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{
+      requestInit:{headers:{Authorization:'Bearer '+token}}
+    }));
+    const server=hosted?null:await preview({root:web?'web':'.',preview:{host:'127.0.0.1',port:0}});
+    const cloud='https://read-web-82386277894.asia-south1.run.app';
+    const origin=hosted?cloud:'http://127.0.0.1:'+server.httpServer.address().port;
+    const page=await browser.newPage({viewport:{width:1300,height:900}});
+    const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    page.setDefaultTimeout(hosted?40000:10000);
+    try{
+      await page.route('**/*',async route=>{
+        const req=route.request();
+        if(req.url().startsWith(origin+'/'))return route.continue();
+        if(!req.url().endsWith('/live/inbox'))return route.abort();
+        const headers={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'Content-Type, Authorization'};
+        if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
+        const res=await fetch(base+'/live/inbox',{method:'POST',headers:{origin:web?cloud:'http://tauri.localhost',
+          authorization:req.headers().authorization,'content-type':'application/json'},body:req.postData()});
+        return route.fulfill({status:res.status,headers,json:await res.json()});
+      });
+      await page.addInitScript(({web,bytes})=>{
+        localStorage['read.sync.auth']=JSON.stringify({uid:'fixture',email:'reader@example.test',idToken:'fake',refreshToken:'fake',expiresAt:Date.now()+600000});
+        localStorage['read.library']??=JSON.stringify([{id:'prob',title:'Probability',author:'Test',filePath:'prob.pdf',
+          storedRelPath:'books/prob.pdf',progress:0,addedAt:1,updatedAt:1,format:'pdf'}]);
+        if(!web)window.__TAURI_INTERNALS__={transformCallback:()=>1,invoke:async(cmd,args)=>{
+          if(cmd==='take_opened_files')return [];
+          if(cmd==='plugin:event|listen'||cmd==='plugin:fs|exists')return 1;
+          if(cmd==='plugin:fs|read_file')return bytes;
+          if(cmd==='plugin:fs|write_file'){window.written=new TextDecoder().decode(args);return;}
+          throw Error('Unavailable in test');
+        }};
+      },{web,bytes:fixture()});
+      await page.goto(origin);
+      if(web)await page.evaluate(bytes=>new Promise((resolve,reject)=>{
+        const db=indexedDB.open('read-web',1);
+        db.onupgradeneeded=()=>db.result.createObjectStore('blobs');
+        db.onsuccess=()=>{
+          const tx=db.result.transaction('blobs','readwrite');
+          tx.objectStore('blobs').put(new Uint8Array(bytes),'books/prob.pdf');
+          tx.oncomplete=()=>{db.result.close();resolve();};tx.onabort=()=>reject(tx.error);
+        };
+      }),fixture());
+      const panel=page.locator('.ci-dialog');
+      const click=name=>panel.getByRole('button',{name,exact:true}).click();
+      const open=async()=>{
+        await page.waitForFunction(()=>!document.querySelector('#connect-inbox').hidden);
+        await page.locator('#connect-inbox').evaluate(b=>b.click());
+        await panel.locator('section:not([inert])').waitFor();
+      };
+      const select=name=>panel.locator('.ci-row').filter({hasText:name}).first().click();
+      const send=async(name,args)=>{
+        const result=await client.callTool({name,arguments:args});
+        assert.ok(!result.isError,JSON.stringify(result.content));
+      };
+      await open();
+      await panel.getByRole('checkbox').click();
+      await page.waitForFunction(()=>document.querySelector('.ci-controls input')?.checked);
+      await panel.getByText('Receiving drafts for 30 days.').waitFor();
+      await send('send_document',{title:'New paper',markdown:'# Evidence\n\nA **new** paper.'});
+      await send('send_document',{title:'Invalid content',markdown:'<img src="https://example.invalid/leak">'});
+      await send('create_study_note',{title:'Study session',note:'An observation',source:'Page 1'});
+      await send('create_annotation',{title:'Probability',location:'pdf-page-1',note:'Consider the prior.'});
+      await send('create_mind_map',{title:'Concepts',nodes:[{id:'r',label:'Root'},{id:'a',label:'Branch',parent:'r'}]});
+      await send('create_reading_plan',{title:'Study week',goal:'Learn',steps:[{task:'Read page 5',minutes:15},{task:'Review'}]});
+      await click('Refresh');
+      await select('Invalid content');await click('Save');
+      await panel.getByText(/Send Markdown without HTML/).waitFor();await click('Decline');
+      assert.equal(await page.evaluate(()=>JSON.parse(localStorage['read.library']).length),1);
+      for(const title of ['New paper','Study session']){
+        await select(title);await click('Save');await panel.getByText(/^Saved /).waitFor();
+        assert.ok(await page.evaluate(t=>JSON.parse(localStorage['read.library']).some(b=>b.title===t),title));
+      }
+      await select('Concepts');await click('Collapse');
+      assert.equal(await panel.locator('svg g').count(),1);await click('Expand all');
+      assert.equal(await panel.locator('svg g').count(),2);await click('Save');
+      await panel.getByText('Saved mind map.').waitFor();
+      await click('Pending · 2');await select('Study week');await click('Save');
+      await panel.getByText('Saved reading plan.').waitFor();await select('Study week');
+      await panel.locator('.ci-task input').first().check();
+      await click('Close');await page.reload();await open();await click('My maps & plans');
+      await select('Study week');assert.ok(await panel.locator('.ci-task input').first().isChecked());
+      await click('‹ Back');await select('Concepts');await panel.locator('svg g').first().waitFor();
+      await click('Close');await open();await select('Probability');await click('Save');
+      await panel.getByText(/Open the original book/).waitFor();
+      await click('Close');
+      await page.locator('.book-card').filter({hasText:'Probability'}).first().click();
+      await page.waitForSelector('.rp-host .textLayer span');
+      await open();await select('Probability');await click('Save');
+      await panel.getByText('Saved annotation.').waitFor();await click('Close');
+      await page.locator('.rp-host').getByRole('button',{name:'Annotations',exact:true}).first().click();
+      await page.getByText('Consider the prior.',{exact:true}).first().waitFor();
+      assert.deepEqual(errors,[]);
+      console.log(hosted?'hosted web':web?'web':'desktop','inbox passed');
+    }catch(err){console.log((await page.locator('.ci-dialog').innerText().catch(()=>'' )).slice(0,400),errors);throw err;}
+    finally{await page.close();await client.close();server?.httpServer.close();}
+  }
+}finally{await browser.close();relay.close();}

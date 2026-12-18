@@ -13991,6 +13991,32 @@ function refreshFeedStatus(email: string): void {
   sync.feedStatus().then(showFeedStatus).catch(() => showFeedStatus(null));
 }
 
+async function saveConnectDocument(title:string,markdown:string){
+  const bytes = new TextEncoder().encode(markdown);
+  const contentKey = await sha256Key(bytes);
+  const existing = library.find(b => b.contentKey === contentKey && !b.newsTemp);
+  if (existing) return existing.id;
+  const id = safeUuid();
+  const now = Date.now();
+  const rel = `${BOOKS_DIR}/${id}.md`;
+  await ensureBooksDir();
+  await writeFile(rel, bytes, { baseDir: BaseDirectory.AppData });
+  const record: BookRecord = {
+    id, title, author: 'Read Connect', filePath: `connect:${id}`, storedRelPath: rel, contentKey,
+    coverDataUrl: null, lastCfi: null, progress: 0, addedAt: now, updatedAt: now, format: 'md',
+  };
+  library.push(record);
+  try { saveLibraryRecords(); }
+  catch {
+    library.splice(library.indexOf(record),1);
+    await remove(rel, {baseDir:BaseDirectory.AppData}).catch(() => {});
+    throw new Error('Could not save the document. Check local storage.');
+  }
+  sync?.noteChanged(4000);
+  if (el.html.dataset.screen === 'library') renderLibrary();
+  return id;
+}
+
 let checkLiveAccount:(()=>void)|undefined;
 function renderSyncSettings(): void {
   checkLiveAccount?.();
@@ -14034,6 +14060,27 @@ function wireSync(): void {
           epub:currentBook,rendition:currentRendition,viewer:el.viewer,root:currentTextElement,
           pdf:studyPdf?.access,pdfText:getPdfPageText
         };
+      },{
+        document:saveConnectDocument,
+        async annotate(record,location,note,quote,id){
+          if(!currentBookRecord||record!==currentBookRecord)throw Error('Open the matching book first.');
+          if(activeFormat==='pdf'){
+            if(!studyPdf||location!=='pdf-page-'+studyPdf.access.context().page)
+              throw Error('Open this page in the native PDF reader.');
+            if(!await studyPdf.addNote(studyPdf.access.context().page,note,quote,id))throw Error('Could not save this annotation.');
+            return;
+          }
+          const text=quote?quote+'\n\n'+note:note;
+          const old=currentMarks.bookmarks.find(b=>b.cfi===location);
+          if(old?.text===text)return;
+          if(old)throw Error('There is already a bookmark here. Choose another position to preserve it.');
+          const mark={cfi:location,text,chapter:currentChapterLabel,createdAt:Date.now()};
+          const next={...currentMarks,bookmarks:[...currentMarks.bookmarks,mark]};
+          save(KEY_MARKS(record.id),next);
+          currentMarks=next;
+          refreshBookmarkButton();
+          renderBookmarksList(); refreshPageStrip();
+        }
       });
     });
     const pdf = $<HTMLInputElement>('sync-pdf');
@@ -14304,31 +14351,7 @@ async function startReader() {
         return {...info,...(scope==='chapter'?{text:documentText(root),basis:'document'}:
           passage({root,x:0,y:0,bounds:root.getBoundingClientRect()},scope))};
       },
-      document: async (title, markdown) => {
-        const bytes = new TextEncoder().encode(markdown);
-        const contentKey = await sha256Key(bytes);
-        const existing = library.find(b => b.contentKey === contentKey && !b.newsTemp);
-        if (existing) return existing.id;
-        const id = safeUuid();
-        const now = Date.now();
-        const rel = `${BOOKS_DIR}/${id}.md`;
-        await ensureBooksDir();
-        await writeFile(rel, bytes, { baseDir: BaseDirectory.AppData });
-        const record: BookRecord = {
-          id, title, author: 'Read Connect', filePath: `connect:${id}`, storedRelPath: rel, contentKey,
-          coverDataUrl: null, lastCfi: null, progress: 0, addedAt: now, updatedAt: now, format: 'md',
-        };
-        library.push(record);
-        try { saveLibraryRecords(); }
-        catch {
-          library.splice(library.indexOf(record),1);
-          await remove(rel, {baseDir:BaseDirectory.AppData}).catch(() => {});
-          throw new Error('Could not save the document. Check local storage.');
-        }
-        sync?.noteChanged(4000);
-        if (el.html.dataset.screen === 'library') renderLibrary();
-        return id;
-      },
+      document: saveConnectDocument,
       visit: async source => {
         const book = library.find(b => b.id === source.bookId);
         if (!book) throw new Error('Book unavailable');

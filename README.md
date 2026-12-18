@@ -226,3 +226,7 @@ npm run tauri build
 ## 📄 License
 
 MIT
+
+## Read Connect Inbox
+
+Use **Settings → Sync → Read Connect Inbox** to enable receiving drafts. [Review AI documents, notes, maps and reading plans](cloud-mcp/README.md#read-connect-inbox) before saving.

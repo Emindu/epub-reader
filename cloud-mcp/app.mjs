@@ -1,3 +1,4 @@
+import {inbox} from './inbox.mjs';
 import {liveBridge} from './live.mjs';
 import express from 'express';
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -13,14 +14,16 @@ export function createApp(config){
   });
   app.get('/health',(_,res)=>res.json({ok:true}));
   const live=liveBridge(app,config);
-  app.use(express.json({limit:'32kb'}),express.urlencoded({extended:false,limit:'16kb'}));
+  const send=inbox(app,config.grants);
+  app.use(express.json({limit:'128kb'}),express.urlencoded({extended:false,limit:'16kb'}));
   const auth=installAuth(app,config);
   app.all('/mcp',(req,res,next)=>{
     if(req.get('origin')&&![config.issuer,'https://chatgpt.com','https://claude.ai'].includes(req.get('origin')))return res.sendStatus(403);
     next();
   },auth,async(req,res)=>{
     if(req.method!=='POST')return res.set('Allow','POST').sendStatus(405);
-    const server=tools(config.db,req.uid,(args,signal)=>live(req.uid,req.clientId,args,signal));
+    const server=tools(config.db,req.uid,(args,signal)=>live(req.uid,req.clientId,args,signal),
+      (kind,data)=>send(req.uid,req.clientId,kind,data));
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
     res.once('close',()=>{void server.close().catch(()=>{});});
     await server.connect(transport);

@@ -274,6 +274,6 @@ export function annotations(host:HTMLElement,viewer:HTMLElement,tools:HTMLElemen
     }
   }
   return {paint,list,reset:()=>select('Select'),items:()=>marks,
-    addNote:(page:number,note:string,text:string)=>save({id:crypto.randomUUID(),book:h.id,page,kind:'Note',color,
+    addNote:(page:number,note:string,text:string,id:string=crypto.randomUUID())=>save({id,book:h.id,page,kind:'Note',color,
       boxes:[[.5,.08,0,0]],text,note,created:Date.now()})};
 }
