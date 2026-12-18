@@ -297,7 +297,7 @@ export class Sync {
   }
 
   /** Use the signed-in account only with the fixed Read Connect origin. */
-  async liveRequest(path:'poll'|'reply'|'inbox',body:unknown,signal:AbortSignal) {
+  async liveRequest(path:'poll'|'reply'|'inbox'|'knowledge',body:unknown,signal:AbortSignal) {
     const uid=this.readerAccount;
     const token=await this.token();
     if(signal.aborted||!uid||uid!==this.readerAccount||load<Auth>(KEY_AUTH)?.uid!==uid)

@@ -38,3 +38,12 @@
 .ci-dialog .rc-plane g {cursor:pointer}
 .ci-dialog footer div {max-height:100px;overflow:auto}
 .ci-dialog button[hidden]{display:none}
+.ci-dialog input.ci-query,.ci-dialog .ci-editor textarea {
+  flex:1;min-width:140px;width:100%;height:auto;box-sizing:border-box;padding:10px 14px;
+  border-radius:12px;border:1px solid var(--border);background:var(--surface);color:inherit;font:inherit;
+}
+.ci-dialog .ci-evidence {padding:16px 0;border-top:1px solid var(--border)}
+.ci-dialog .ci-evidence small {display:block;margin:6px 0}
+.ci-dialog .ci-editor textarea {min-height:70px;resize:vertical}
+.ci-dialog .ci-answer {margin:12px 0 20px;padding:1px 16px;background:var(--surface);border-left:3px solid var(--accent)}
+.ci-dialog summary {cursor:pointer}

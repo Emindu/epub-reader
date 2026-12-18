@@ -53,3 +53,12 @@ Run `npm ci` and `npm test` in this directory with Node 24. The integration test
 The service requires ISSUER (canonical HTTPS origin), FIREBASE_API_KEY (public web config), ALLOWED_UIDS, BOOKS_BUCKET and GRANTS_BUCKET. Use a dedicated Cloud Run service account. Grant datastore.viewer on the sync project, storage.objectViewer restricted to the allowed user's book prefix, and storage.objectUser on the dedicated private grant bucket. Firestore IAM is project-wide. The application restricts queries to the authenticated UID. Existing book and sync data are read-only. No service account keys are required.
 
 The private grant bucket stores SHA-256 token identifiers and expiry records. Its lifecycle deletes objects after 31 days. Expiry is enforced on each request. Public invocation is required for discovery and sign-in. All MCP calls require a separate audience-bound bearer token. The endpoint is stateless across Cloud Run instances. Revert a bad rollout by routing traffic back to a previous revision of read-connect, without changing read-sync.
+
+## Knowledge and recall
+
+Use Connect Inbox → Knowledge or Review in either signed-in reader. Set REVIEWS_BUCKET to a separate private bucket with uniform access, public access prevention, and storage.objectUser for the Connect service account. Keep it separate from expiring grants. One generation-checked object per account holds up to 500 cards, including approved excerpts and review progress. Removing a source does not erase saved cards. Use Review → Manage saved cards to remove them.
+
+- search_reading_memory ranks direct terms and related terms using TF-IDF and relevance feedback. get_knowledge_graph and find_reading_connections group evidence by shared terms. No external embeddings or full book downloads are used.
+- Each batch scans up to 80 synced records, returns up to ten top passages, and calculates links within the batch. Follow nextCursor with the same query. Missing or expired passages and external PDF attachments cannot be searched.
+- create_recall_deck proposes up to 12 cards using source IDs from search. Enable drafts first, then inspect the citations and save in Pending. Saving makes due questions and optional answers available through get_review_queue. Answers are hidden by default.
+- Only the signed-in reader can save, grade or remove cards. Again schedules ten minutes. Other ratings adjust the interval across 1, 3, 7 and 30 elapsed days. Existing local journal decks stay separate.

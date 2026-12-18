@@ -1,3 +1,4 @@
+import {knowledgeRoutes,due} from './reviews.mjs';
 import {inbox} from './inbox.mjs';
 import {liveBridge} from './live.mjs';
 import express from 'express';
@@ -14,7 +15,8 @@ export function createApp(config){
   });
   app.get('/health',(_,res)=>res.json({ok:true}));
   const live=liveBridge(app,config);
-  const send=inbox(app,config.grants);
+  const send=inbox(app,config.grants,config.db);
+  knowledgeRoutes(app,config);
   app.use(express.json({limit:'128kb'}),express.urlencoded({extended:false,limit:'16kb'}));
   const auth=installAuth(app,config);
   app.all('/mcp',(req,res,next)=>{
@@ -23,7 +25,7 @@ export function createApp(config){
   },auth,async(req,res)=>{
     if(req.method!=='POST')return res.set('Allow','POST').sendStatus(405);
     const server=tools(config.db,req.uid,(args,signal)=>live(req.uid,req.clientId,args,signal),
-      (kind,data)=>send(req.uid,req.clientId,kind,data));
+      (kind,data)=>send(req.uid,req.clientId,kind,data),args=>due(config.reviews,req.uid,args));
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
     res.once('close',()=>{void server.close().catch(()=>{});});
     await server.connect(transport);

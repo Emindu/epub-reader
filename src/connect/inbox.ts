@@ -1,3 +1,4 @@
+import {node,button,knowledge,review,sharing,answer,type Recall} from './cloudKnowledge';
 import type {Sync} from '../sync';
 import {drawMap,type SavedMap} from './map';
 import {checkedMarkdown} from './markdown';
@@ -10,6 +11,7 @@ export type InboxHooks={
   annotate:(record:Book,location:string,note:string,quote:string,id:string)=>Promise<void>;
 };
 type Draft={id:string;markId:string;client:string;created:number;expires:number}&(
+  {kind:'create_recall_deck';data:{title:string;cards:Recall[]}}|
   {kind:'send_document';data:{title:string;markdown:string}}|
   {kind:'create_annotation';data:{title:string;book?:string;location:string;quote?:string;note:string}}|
   {kind:'create_study_note';data:{title:string;note:string;source?:string}}|
@@ -17,19 +19,8 @@ type Draft={id:string;markId:string;client:string;created:number;expires:number}
   {kind:'create_reading_plan';data:{title:string;goal:string;steps:{task:string;minutes?:number;date?:string}[]}}
 );
 type Saved={draft:Draft;done:number[]};
-const labels={send_document:'Document',create_annotation:'Annotation',create_study_note:'Study note',
+const labels={create_recall_deck:'Recall deck',send_document:'Document',create_annotation:'Annotation',create_study_note:'Study note',
   create_mind_map:'Mind map',create_reading_plan:'Reading plan'};
-
-function node<K extends keyof HTMLElementTagNameMap>(tag:K,text='',cls=''){
-  const n=document.createElement(tag);
-  n.textContent=text;n.className=cls;
-  return n;
-}
-function button(label:string,click:()=>void,cls=''){
-  const b=node('button',label,cls);
-  b.type='button';b.onclick=click;
-  return b;
-}
 
 export function installInbox(sync:Pick<Sync,'readerAccount'|'liveRequest'>,hooks:InboxHooks,current:()=>Promise<Position|undefined>){
   const launch=document.getElementById('connect-inbox')!;
@@ -47,7 +38,7 @@ export function installInbox(sync:Pick<Sync,'readerAccount'|'liveRequest'>,hooks
   const content=node('section');
   let account:string|undefined,controller:AbortController|undefined;
   let drafts:Draft[]=[],enabled=false,busy=false;
-  let tab:'pending'|'saved'='pending';
+  let tab:'pending'|'saved'|'knowledge'|'review'='pending';
   function valid(){return dialog.open&&account&&sync.readerAccount===account&&!controller?.signal.aborted;}
   function check(){
     launch.hidden=shortcut.hidden=!sync.readerAccount;
@@ -85,6 +76,17 @@ export function installInbox(sync:Pick<Sync,'readerAccount'|'liveRequest'>,hooks
     if(!valid()||controller!==session)throw Error('Session ended.');
     enabled=data.enabled;drafts=data.drafts;
   }
+  async function cloud<T>(body:unknown):Promise<T>{
+    const session=controller;
+    if(!valid()||!session)throw Error('Session ended.');
+    const res=await sync.liveRequest('knowledge',body,session.signal);
+    if(res.status===409)throw Error('This item changed. Refresh before trying again.');
+    if(res.status===413)throw Error('Review is limited to 500 cards. Remove some cards first.');
+    if(!res.ok)throw Error('Could not load or save. Check the source, sign-in and connection.');
+    const data=await res.json();
+    if(!valid()||controller!==session)throw Error('Session ended.');
+    return data;
+  }
   function open(){
     if(!sync.readerAccount||dialog.open)return;
     clear();
@@ -104,7 +106,10 @@ export function installInbox(sync:Pick<Sync,'readerAccount'|'liveRequest'>,hooks
       b.setAttribute('aria-pressed',String(t===tab));return b;
     };
     nav.append(choose('pending','Pending · '+drafts.length),choose('saved','My maps & plans'));
+    nav.append(choose('knowledge','Knowledge'),choose('review','Review'));
     content.append(nav);
+    if(tab==='knowledge')return knowledge(content,status,cloud,run);
+    if(tab==='review')return review(content,status,cloud,run);
     if(tab==='pending'){
       const controls=node('div','','ci-controls');
       const toggle=node('input');toggle.type='checkbox';toggle.checked=enabled;
@@ -144,6 +149,11 @@ export function installInbox(sync:Pick<Sync,'readerAccount'|'liveRequest'>,hooks
       return;
     }
     content.append(node('h3',d.data.title));
+    if(d.kind==='create_recall_deck'){
+      content.append(node('p',sharing));
+      for(const c of d.data.cards)content.append(node('strong',c.question),answer(c));
+      return;
+    }
     if(d.kind==='create_reading_plan'){
       content.append(node('p',d.data.goal));
       const progress=node('progress');progress.max=d.data.steps.length;
@@ -180,7 +190,9 @@ export function installInbox(sync:Pick<Sync,'readerAccount'|'liveRequest'>,hooks
     const session=controller;
     await request('list');
     if(!drafts.some(x=>x.id===d.id&&x.markId===d.markId))return list('This draft expired or was already reviewed.');
-    if(d.kind==='create_annotation'){
+    if(d.kind==='create_recall_deck'){
+      await cloud({action:'accept',id:d.id,markId:d.markId});
+    }else if(d.kind==='create_annotation'){
       const pos=await current();
       if(!valid()||session!==controller||!pos||pos.title!==d.data.title||pos.location!==d.data.location||
         (d.data.book&&pos.book!==d.data.book))throw Error('Open the original book at the requested position, then try again.');
@@ -193,7 +205,7 @@ export function installInbox(sync:Pick<Sync,'readerAccount'|'liveRequest'>,hooks
     }
     if(session!==controller||!valid())return;
     try{await request('remove',d.id);}
-    catch{throw Error('Saved locally. Refresh and decline the draft if it still appears.');}
+    catch{throw Error('Saved. Refresh and decline the draft if it still appears.');}
     tab=d.kind==='create_mind_map'||d.kind==='create_reading_plan'?'saved':'pending';
     list('Saved '+labels[d.kind].toLowerCase()+'.');
   }

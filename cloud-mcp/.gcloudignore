@@ -7,3 +7,5 @@
 !package-lock.json
 !live.mjs
 !inbox.mjs
+!knowledge.mjs
+!reviews.mjs

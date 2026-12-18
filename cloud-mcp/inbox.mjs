@@ -1,3 +1,4 @@
+import {card,cite} from './reviews.mjs';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {digest} from './auth.mjs';
@@ -6,6 +7,9 @@ const title=z.string().trim().min(1).max(180);
 const node=z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
 const text=z.string().trim().min(1).max(16000);
 const types={
+  create_recall_deck:['Propose study questions grounded in passages. Use source IDs from search_reading_memory and write answers supported by each excerpt.',{
+    title,cards:z.array(card).min(1).max(12)
+  }],
   send_document:['Send a Markdown or plain text document to Read. No HTML, scripts or images.',{title,markdown:text}],
   create_study_note:['Send a standalone study note to the library, optionally citing a source.',{title,note:text,source:title.optional()}],
   create_annotation:['Propose a note at the exact location returned by get_reading_context. Use the title and location verbatim. The reader must review it at that position.',{
@@ -53,7 +57,7 @@ export function registerInbox(server,send){
 
 // Dedicated prefix in the private grant bucket. No client chooses an object
 // path, target UID or filename. The sync database remains read-only.
-export function inbox(app,grants){
+export function inbox(app,grants,db){
   const root=uid=>'inbox/'+digest(uid)+'/';
   const permission=uid=>root(uid)+'permission';
   const prefix=uid=>root(uid)+'drafts/';
@@ -91,6 +95,7 @@ export function inbox(app,grants){
     const drafts=await list(uid);
     if(drafts.some(d=>d.id===id))return true;
     if(drafts.length>=12)throw Error('Full');
+    if(kind==='create_recall_deck')data={...data,cards:await Promise.all(data.cards.map(c=>cite(db,uid,c)))};
     const created=Date.now();
     await grants.put(prefix(uid)+id,{id,markId:randomUUID(),kind,client,data,created,expires:created+7*86400000});
     return true;

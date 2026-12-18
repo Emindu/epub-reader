@@ -1,3 +1,4 @@
+import {explore,resolveSource} from './knowledge.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -28,8 +29,22 @@ add('highlight',pdf+book,id,{asset:pdf+'asset:sha256:'+digest(bytes)});
 add('highlight',pdf+'collections','group:example',{name:'Research'});
 add('book','*','deleted',{title:'removed'});
 rows.at(-1).deleted=true;
+const evidenceRows=['Bayesian probability updates beliefs','Evidence changes probability'].map((text,i)=>({
+  id:digest('mark'+i),kind:'highlight',book:'book'+i,data:{text}
+}));
+const memory={
+  async evidence(){return evidenceRows;},
+  async titles(){return new Map(evidenceRows.map((r,i)=>[digest('book|*|'+r.book),{data:{title:'Methods '+i}}]));},
+  async get(user,key){return evidenceRows.find(r=>r.id===key)||(await this.titles()).get(key);}
+};
+let savedCards=[];
+const reviews={
+  async read(user){assert.equal(user,uid);return {generation:1,cards:structuredClone(savedCards)};},
+  async write(user,generation,cards){assert.equal(user,uid);assert.equal(generation,1);savedCards=cards;}
+};
 const db={
-  async get(user,id){assert.equal(user,uid);return rows.find(r=>r.id===id);},
+  ...memory,
+  async get(user,id){assert.equal(user,uid);return rows.find(r=>r.id===id)||memory.get(user,id);},
   async list(user,f,cursor,count){
     assert.equal(user,uid);
     const all=rows.filter(r=>f.day?r.key.startsWith(f.day):f.kind?r.kind===f.kind:r.book===f.book);
@@ -42,7 +57,7 @@ const db={
 test('authorization, PKCE, client isolation, read-only and draft tools and revocation',async t=>{
   const map=new Map();
   const grants={list:p=>[...map.keys()].filter(k=>k.startsWith(p)),get:k=>map.get(k),put:(k,v)=>map.set(k,v),remove:k=>map.delete(k)};
-  const app=createApp({issuer,liveTimeout:1400,apiKey:'fake',allowed:new Set([uid]),db,grants,
+  const app=createApp({issuer,liveTimeout:1400,apiKey:'fake',allowed:new Set([uid]),db,grants,reviews,
     verify:async token=>({uid:token,auth_time:Date.now()/1000})});
   const server=app.listen(0,'127.0.0.1');
   await new Promise(resolve=>server.once('listening',resolve));
@@ -75,8 +90,8 @@ test('authorization, PKCE, client isolation, read-only and draft tools and revoc
   }));
   t.after(()=>client.close());
   const {tools}=await client.listTools();
-  assert.equal(tools.length,14);
-  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,9);
+  assert.equal(tools.length,19);
+  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,13);
   const call=async(name,args={})=>{
     const r=await client.callTool({name,arguments:args});
     assert.ok(!r.isError,JSON.stringify(r.content));
@@ -118,6 +133,34 @@ test('authorization, PKCE, client isolation, read-only and draft tools and revoc
   assert.equal((await inbox('remove',pendingDrafts[0].id)).drafts.length,4);
   for(const [key,obj] of map)if(key.includes('/drafts/'))obj.expires=1;
   assert.deepEqual((await inbox('list')).drafts,[]);
+  const query={query:'Bayesian'};
+  const {hits}=await call('search_reading_memory',query);
+  assert.deepEqual(hits.map(h=>h.matched),['direct','related']);
+  assert.equal((await call('get_knowledge_graph')).topics[0].term,'probability');
+  assert.equal((await call('find_reading_connections',query)).passagesByBook.length,2);
+  const deck=source=>client.callTool({name:'create_recall_deck',arguments:{
+    title:'Recall',cards:[{question:'What changes?',answer:'Beliefs',source}]
+  }});
+  assert.ok((await deck(hits[0].source)).isError);
+  await inbox('enable');
+  assert.ok((await deck(digest('foreign')+hits[0].source.slice(64))).isError);
+  assert.ok(!(await deck(hits[0].source)).isError);
+  const [proposal]=(await inbox('disable')).drafts;
+  const accept={action:'accept',id:proposal.id,markId:proposal.markId};
+  assert.equal((await live('knowledge',accept,access_token)).status,401);
+  assert.equal((await call('get_review_queue')).total,0);
+  for(let i=0;i<2;i++)assert.equal((await live('knowledge',accept)).status,200);
+  const ready=await call('get_review_queue');
+  assert.equal(ready.total,1);
+  assert.ok(!ready.cards[0].answer);
+  assert.equal((await call('get_review_queue',{includeAnswers:true})).cards[0].citation.title,'Methods 0');
+  const grade={action:'grade',id:ready.cards[0].id,attempts:0,rating:'Good'};
+  assert.equal((await live('knowledge',grade)).status,200);
+  assert.equal((await live('knowledge',grade)).status,409);
+  assert.equal((await call('get_review_queue')).due,0);
+  assert.equal((await live('knowledge',{action:'remove',id:grade.id})).status,200);
+  assert.equal((await call('get_review_queue')).total,0);
+  await inbox('remove',proposal.id);
   const poll=async device=>(await (await live('poll',{device})).json()).requests;
   const pending=async device=>{
     for(let i=0;i<30;i++){
@@ -159,4 +202,26 @@ test('authorization, PKCE, client isolation, read-only and draft tools and revoc
   assert.equal((await post('/token',rotate)).status,400);
   await post('/revoke',{token:access_token});
   assert.equal((await post('/mcp',{},access_token)).status,401);
+});
+
+test('synced passages, attachment limits, deleted books, continuation and stale citations',async()=>{
+  const captured=rows.find(r=>r.kind==='readtext');
+  const fixture=[
+    {...captured,data:{sections:[{label:'Policy',parts:['AI changes markets.']}]}},
+    {id:digest('removed'),kind:'bookmark',book:'deleted',data:{text:'AI secrets'}},
+    ...Array(79).fill(rows.find(r=>r.data?.asset))
+  ];
+  const sourceDb={
+    evidence:async()=>fixture,titles:async()=>new Map(rows.map(r=>[r.id,r])),
+    get:async(user,id)=>fixture.find(r=>r.id===id)||db.get(user,id)
+  };
+  const result=await explore(sourceDb,uid,{query:'AI'});
+  assert.equal(result.nextCursor,fixture[79].id);
+  assert.equal(result.skippedAttachments,78);
+  assert.equal(result.hits.length,1);
+  const hit=result.hits[0];
+  assert.equal(hit.title,'Probability');
+  assert.equal((await resolveSource(sourceDb,uid,hit.source)).chapter,'Policy');
+  fixture[0].data.sections[0].parts=['changed'];
+  assert.equal(await resolveSource(sourceDb,uid,hit.source),undefined);
 });
