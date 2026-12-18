@@ -1,3 +1,4 @@
+import {semanticIndex} from './semantic';
 import {node,button,knowledge,review,sharing,answer,type Recall} from './cloudKnowledge';
 import type {Sync} from '../sync';
 import {drawMap,type SavedMap} from './map';
@@ -23,6 +24,7 @@ const labels={create_recall_deck:'Recall deck',send_document:'Document',create_a
   create_mind_map:'Mind map',create_reading_plan:'Reading plan'};
 
 export function installInbox(sync:Pick<Sync,'readerAccount'|'liveRequest'>,hooks:InboxHooks,current:()=>Promise<Position|undefined>){
+  const index=semanticIndex(sync);
   const launch=document.getElementById('connect-inbox')!;
   const shortcut=button('Connect Inbox',open,'sidebar-nav-item');
   shortcut.insertAdjacentHTML('afterbegin','<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 14 6 5h12l3 9v5H3zM3 14h5l2 3h4l2-3h5"/></svg>');
@@ -41,6 +43,7 @@ export function installInbox(sync:Pick<Sync,'readerAccount'|'liveRequest'>,hooks
   let tab:'pending'|'saved'|'knowledge'|'review'='pending';
   function valid(){return dialog.open&&account&&sync.readerAccount===account&&!controller?.signal.aborted;}
   function check(){
+    index.reset();
     launch.hidden=shortcut.hidden=!sync.readerAccount;
     if(dialog.open&&account!==sync.readerAccount)dialog.close();
   }
@@ -108,7 +111,7 @@ export function installInbox(sync:Pick<Sync,'readerAccount'|'liveRequest'>,hooks
     nav.append(choose('pending','Pending · '+drafts.length),choose('saved','My maps & plans'));
     nav.append(choose('knowledge','Knowledge'),choose('review','Review'));
     content.append(nav);
-    if(tab==='knowledge')return knowledge(content,status,cloud,run);
+    if(tab==='knowledge'){index.mount(content);return knowledge(content,status,cloud,run);}
     if(tab==='review')return review(content,status,cloud,run);
     if(tab==='pending'){
       const controls=node('div','','ci-controls');

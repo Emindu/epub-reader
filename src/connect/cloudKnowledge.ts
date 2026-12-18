@@ -1,8 +1,8 @@
 import {drawMap,type SavedMap} from './map';
 import {ratings,schedule} from './review';
 
-type Passage={source:string;title:string;chapter:string;text:string;matched?:string;via?:string[]};
-type Results={hits:Passage[];books:number;passages:number;skippedAttachments:number;nextCursor:string|null;
+type Passage={kind:string;source:string;title:string;chapter:string;text:string;matched?:string;via?:string[]};
+type Results={mode?:string;hits:Passage[];books:number;passages:number;skippedAttachments:number;nextCursor:string|null;
   topics:{term:string;count:number;sources:Passage[]}[]};
 export type Recall={question:string;answer:string;citation:Pick<Passage,'title'|'chapter'|'text'>};
 type Card=Recall & {id:string;deck:string;step:number;attempts:number;correct:number;due:number};
@@ -32,14 +32,16 @@ export function knowledge(host:HTMLElement,status:HTMLElement,request:Request,ru
   input.type='search';input.maxLength=300;input.placeholder='Search a concept across books';
   input.setAttribute('aria-label','Search reading memory');
   const submit=node('button','Search','ci-primary');
-  controls.append(input,submit);
+  const mode=node('select');mode.setAttribute('aria-label','Search mode');
+  mode.append(new Option('Automatic','auto'),new Option('Classic','classic'));
+  controls.append(input,mode,submit);
   controls.onsubmit=e=>{e.preventDefault();search(input.value.trim());};
   host.append(controls,node('p','Explore synced passages, notes, highlights and vocabulary. Related results share terms with direct matches.'),results);
   function search(query:string,cursor?:string){
     void run(async()=>{
-      const data=await request<Results>({action:'search',query:query||undefined,cursor});
+      const data=await request<Results>({action:'search',mode:mode.value,query:query||undefined,cursor});
       status.textContent='';
-      results.replaceChildren(node('small',data.books+' books · '+data.passages+' passages in this batch'+
+      results.replaceChildren(node('small',(data.mode==='hybrid'?'Semantic + keyword · ':data.mode==='fallback'?'Classic fallback · ':'Classic · ')+data.books+' books · '+data.passages+' passages in reading history batch'+
         (data.skippedAttachments?' · '+data.skippedAttachments+' PDF attachments skipped':'')));
       if(data.topics.length){
         const topics=node('div','','ci-controls');
@@ -57,7 +59,7 @@ export function knowledge(host:HTMLElement,status:HTMLElement,request:Request,ru
           });
           canvas.querySelector('[data-back]')!.textContent='‹ Results';
         }));
-        for(const t of data.topics)topics.append(button(t.term+' · '+t.count,()=>{
+        for(const t of data.topics.filter(t=>!t.term.startsWith('Similarity ')))topics.append(button(t.term+' · '+t.count,()=>{
           input.value=t.term;search(t.term,cursor);
         }));
         results.append(topics);
@@ -65,7 +67,7 @@ export function knowledge(host:HTMLElement,status:HTMLElement,request:Request,ru
       if(!data.hits.length)results.append(node('p','No matches in this batch. Try another term or clear the search.'));
       for(const p of data.hits){
         const row=node('article','','ci-evidence');
-        row.append(node('strong',p.title),node('small',[p.chapter,query&&p.matched==='related'?'Related via '+p.via?.join(', '):''].filter(Boolean).join(' · ')),node('p',p.text));
+        row.append(node('strong',p.title),node('small',[p.chapter,p.kind==='library'?'Library text · reading unconfirmed':query&&p.matched==='related'?'Related via '+p.via?.join(', '):''].filter(Boolean).join(' · ')),node('p',p.text));
         const add=button('Make card',()=>{
           const form=node('form','','ci-editor');
           const question=node('textarea'),response=node('textarea');

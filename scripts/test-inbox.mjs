@@ -19,10 +19,19 @@ const grants={
 const evidenceRows=['Bayesian probability updates beliefs','Evidence changes probability'].map((text,i)=>({
   id:digest('mark'+i),kind:'highlight',book:'book'+i,data:{text}
 }));
+let snapshot={};
+const file={kind:'book',id:digest('book|*|cars'),key:'cars',updatedAt:1,data:{title:'Manual',format:'txt'}};
 const memory={
+  semantic:{
+    async read(){return structuredClone(snapshot);},
+    async write(_,generation,index){snapshot={generation:1,index};},
+    async erase(){snapshot={};}
+  },
+  async catalog(){return [file];},
+  async file(){return Buffer.from('Automobile servicing and engine maintenance');},
   async evidence(){return evidenceRows;},
-  async titles(){return new Map(evidenceRows.map((r,i)=>[digest('book|*|'+r.book),{data:{title:'Methods '+i}}]));},
-  async get(user,key){return evidenceRows.find(r=>r.id===key)||(await this.titles()).get(key);}
+  async titles(){return new Map([[file.id,file],...evidenceRows.map((r,i)=>[digest('book|*|'+r.book),{data:{title:'Methods '+i}}])]);},
+  async get(user,key){return key===file.id?file:evidenceRows.find(r=>r.id===key)||(await this.titles()).get(key);}
 };
 let savedCards=[];
 const reviews={
@@ -54,7 +63,7 @@ try{
         const req=route.request();
         if(req.url().startsWith(origin+'/'))return route.continue();
         const path=new URL(req.url()).pathname;
-        if(!['/live/inbox','/live/knowledge'].includes(path))return route.abort();
+        if(!['/live/inbox','/live/knowledge','/live/semantic'].includes(path))return route.abort();
         const headers={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'Content-Type, Authorization'};
         if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
         const res=await fetch(base+path,{method:'POST',headers:{origin:web?cloud:'http://tauri.localhost',
@@ -106,7 +115,17 @@ try{
       await panel.getByText('Saved recall deck.').waitFor();
       await click('Review');await click('Show answer');await click('Good · 1 day');
       await panel.getByText('0 due · 1 saved').waitFor();
+      if(web)await page.setViewportSize({width:375,height:812});
       await click('Knowledge');
+      await click('Enable indexing');
+      await panel.getByText(/1 book · 1 passage/).waitFor();
+      await panel.getByLabel('Search reading memory').fill('car mechanic');await click('Search');
+      await panel.getByText('Manual',{exact:true}).waitFor();
+      const matches=await client.callTool({name:'search_reading_memory',arguments:{query:'car mechanic'}});
+      assert.equal(JSON.parse(matches.content[0].text).mode,'hybrid');
+      page.once('dialog',d=>d.accept());
+      await click('Erase index');await panel.getByText('Enable indexing').waitFor();
+      await panel.getByLabel('Search mode').selectOption('classic');
       await panel.getByLabel('Search reading memory').fill('Bayesian');await click('Search');
       await panel.getByText('Related via probability').waitFor();
       await click('Open graph');await panel.locator('svg g').first().waitFor();await click('‹ Results');
@@ -115,6 +134,10 @@ try{
       await panel.getByLabel('Answer',{exact:true}).fill('Evidence');
       await click('Save card');await panel.getByText(/Card saved/).waitFor();
       await click('Review');await panel.getByText('1 due · 2 saved').waitFor();
+      if(web){
+        assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+2));
+        await page.setViewportSize({width:1300,height:900});
+      }
       await click('Pending · 0');
       await send('send_document',{title:'New paper',markdown:'# Evidence\n\nA **new** paper.'});
       await send('send_document',{title:'Invalid content',markdown:'<img src="https://example.invalid/leak">'});

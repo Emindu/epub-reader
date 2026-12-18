@@ -1,3 +1,4 @@
+import {gzipSync,gunzipSync} from 'node:zlib';
 import {initializeApp} from 'firebase-admin/app';
 import {getAuth} from 'firebase-admin/auth';
 import {getFirestore,FieldPath} from 'firebase-admin/firestore';
@@ -34,7 +35,39 @@ const reviews={
       resumable:false,preconditionOpts:{ifGenerationMatch:generation}});
   }
 };
+const name=process.env.SEMANTIC_BUCKET;
+const indexBucket=name&&![GRANTS_BUCKET,BOOKS_BUCKET,process.env.REVIEWS_BUCKET].includes(name)?getStorage().bucket(name):null;
+const indexFile=uid=>indexBucket.file('minilm-v1/'+digest(uid)+'.gz');
 const db={
+  semantic:indexBucket&&{
+    probe:()=>indexBucket.file('health/probe').exists(),
+    async read(uid){
+      const file=indexFile(uid);
+      let meta;
+      try{[meta]=await file.getMetadata();}
+      catch(e){if(e.code===404)return {generation:0};throw e;}
+      const [bytes]=await indexBucket.file(file.name,{generation:meta.generation}).download();
+      return {generation:meta.generation,index:JSON.parse(gunzipSync(bytes,{maxOutputLength:192*1024*1024}).toString())};
+    },
+    async write(uid,generation,index){
+      const data=gzipSync(JSON.stringify(index),{level:1});
+      await indexFile(uid).save(data,{resumable:false,preconditionOpts:{ifGenerationMatch:generation}});
+    },
+    async erase(uid,generation){
+      await indexFile(uid).delete({ifGenerationMatch:generation,ignoreNotFound:true});
+    }
+  },
+  async catalog(uid){
+    const result=await items(uid).where('kind','in',['book','highlight','bookmark','vocab','readtext'])
+      .select('kind','updatedAt','deleted').limit(10000).get();
+    return result.docs.map(d=>({...d.data(),id:d.id}));
+  },
+  async file(uid,key){
+    const file=books.file('users/'+uid+'/books/'+digest(key));
+    const [meta]=await file.getMetadata();
+    if(Number(meta.size)>64*1024*1024)throw Error('Book too large');
+    return (await books.file(file.name,{generation:meta.generation}).download())[0];
+  },
   async evidence(uid,cursor,count){
     let query=items(uid).where('kind','in',['readtext','highlight','bookmark','vocab']).orderBy(FieldPath.documentId());
     if(cursor)query=query.startAfter(cursor);
@@ -43,7 +76,7 @@ const db={
   async titles(uid,ids){
     const titles=new Map();
     for(let i=0;i<ids.length;i+=100){
-      const docs=await store.getAll(...ids.slice(i,i+100).map(id=>items(uid).doc(id)),{fieldMask:['deleted','data.title']});
+      const docs=await store.getAll(...ids.slice(i,i+100).map(id=>items(uid).doc(id)),{fieldMask:['deleted','data.title','updatedAt']});
       for(const d of docs)titles.set(d.id,d.data());
     }
     return titles;

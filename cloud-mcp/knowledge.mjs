@@ -1,9 +1,10 @@
+import {hybrid,librarySource} from './semantic.mjs';
 import {z} from 'zod';
 import {digest} from './auth.mjs';
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
 const query=z.string().trim().min(1).max(300);
-const page={cursor:id.optional()};
+const page={cursor:id.optional(),mode:z.enum(['auto','classic']).optional()};
 export const search=z.strictObject({...page,query:query.optional()});
 const batch=80;
 const prefix='read:pdf-study:v1:';
@@ -39,7 +40,7 @@ function* extract(r){
     yield {book:r.book,chapter:d.chapter,text:[d.text,d.note,d.word,d.context,str(d.definition).replace(/<[^>]*>/g,' ')].map(str).join(' ')};
   }
 }
-function* passages(row){
+export function* passages(row){
   let n=0;
   for(const part of extract(row)){
     const text=shorten(part.text);
@@ -51,8 +52,9 @@ function* passages(row){
     }
   }
 }
-export const reference=z.string().regex(/^[a-f0-9]{64}\.\d{1,6}\.[a-f0-9]{20}$/);
+export const reference=z.string().regex(/^(?:lib\.)?[a-f0-9]{64}\.\d{1,6}\.[a-f0-9]{20}$/);
 export async function resolveSource(db,uid,ref){
+  if(ref.startsWith('lib.'))return librarySource(db,uid,ref);
   const row=await db.get(uid,ref.split('.')[0]);
   if(!row)return;
   for(const p of passages({...row,id:ref.split('.')[0]}))if(p.source===ref){
@@ -66,7 +68,13 @@ const byScore=(a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]);
 
 // Sparse TF-IDF with one relevance-feedback pass. The second pass can
 // retrieve related passages even when none of the query terms occur in them.
-export async function explore(db,uid,{query='',cursor}){
+export async function explore(db,uid,{query='',cursor,mode}){
+  const base=await classic(db,uid,{query,cursor});
+  if(!db.semantic||cursor||mode==='classic')return base;
+  try{return await hybrid(db,uid,query,base);}
+  catch{return {...base,mode:'fallback'};}
+}
+async function classic(db,uid,{query,cursor}){
   const rows=await db.evidence(uid,cursor,batch+1);
   const docs=[],seen=new Set(),titles=new Map(),freq=new Map();
   let skipped=0,processed=0;
@@ -143,11 +151,11 @@ export function registerKnowledge(server,db,uid,queue){
       catch{return {isError:true,content:[{type:'text',text:'Knowledge unavailable. Check the source, cursor or account and retry.'}]};}
     });
   }
-  const paging=' Based on synced passages, notes and marks only. Follow nextCursor for more batches. Use source IDs for recall cards. Similarity is not proof of a relationship.';
-  tool('search_reading_memory','Search across books using term weights and related concepts.'+paging,z.strictObject({...page,query}),async args=>{
+  const paging=' Includes indexed library text (even unread) when opted in. Library hits do not show reading history. mode classic and subsequent cursors search only synced reading evidence. Follow nextCursor for more evidence. Use source IDs for recall cards. Similarity is not proof of a relationship.';
+  tool('search_reading_memory','Search across books using semantic and keyword similarity.'+paging,z.strictObject({...page,query}),async args=>{
     const {topics,...result}=await explore(db,uid,args);return result;
   });
-  tool('get_knowledge_graph','Discover shared concepts and book connections with supporting excerpts. Optionally focus on a query.'+paging,search,async args=>{
+  tool('get_knowledge_graph','Discover shared concepts and book connections with supporting excerpts and optional semantic links. Optionally focus on a query.'+paging,search,async args=>{
     const {hits,topics,...rest}=await explore(db,uid,args);
     return {...rest,topics:topics.slice(0,6).map(t=>({...t,sources:t.sources.slice(0,3)}))};
   });
