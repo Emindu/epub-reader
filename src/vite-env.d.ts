@@ -11,3 +11,8 @@ interface ImportMetaEnv {
   /** "1": `tauri dev` downloads the voice files like a release build instead of using public/voca/. */
   readonly VITE_VOCA_DOWNLOAD?: string;
 }
+
+declare module '*.wasm?no-inline&url' {
+  const src: string;
+  export default src;
+}

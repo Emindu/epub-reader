@@ -1201,6 +1201,15 @@
               <div id="sync-signed-in" class="byok-form" hidden>
                 <p class="byok-field"><span>Signed in as <strong id="sync-account"></strong></span></p>
                 <small id="sync-status" class="byok-hint"></small>
+                <label id="sync-pdf-option" hidden><input type="checkbox" id="sync-pdf"> Sync PDF annotations, drawings, captured images, research collections and linked notes on this device</label>
+                <fieldset id="live-sharing" hidden style="border:1px solid currentColor;border-radius:12px;padding:12px 16px;min-width:0">
+                  <legend>Read Connect Cloud · Live sharing</legend>
+                  <label style="display:block"><input type="checkbox" id="live-enabled" autocomplete="off"> Share title, author, chapter and progress with connected AI clients this session</label>
+                  <label style="display:block"><input type="checkbox" id="live-page" disabled autocomplete="off"> Allow requests for visible page text</label>
+                  <label style="display:block"><input type="checkbox" id="live-selection" disabled autocomplete="off"> Allow requests for selected text</label>
+                  <small class="byok-hint" role="status"></small>
+                  <p class="byok-hint">While a book is open, connected clients can request this information even in the background. Share individual figures from Study figure.</p>
+                </fieldset>
                 <div class="piper-actions">
                   <button id="sync-now" class="pill-btn" type="button">Sync now</button>
                   <button id="sync-signout" class="pill-btn ghost" type="button">Sign out</button>

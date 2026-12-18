@@ -8,6 +8,13 @@
 
     /* Bundler mode */
     "moduleResolution": "bundler",
+    "paths": {
+      "pdfjs-dist": ["./node_modules/pdfjs-dist"],
+      "pdfjs-dist/*": ["./node_modules/pdfjs-dist/*"],
+      "lucide": ["./node_modules/lucide"],
+      "tesseract.js": ["./node_modules/tesseract.js"],
+      "onnxruntime-web/wasm": ["./node_modules/onnxruntime-web/types.d.ts"]
+    },
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "isolatedModules": true,

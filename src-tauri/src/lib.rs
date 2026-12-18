@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
+#[cfg(desktop)]
+mod connect;
+
 #[cfg(embedded_llm)]
 mod llm_embedded;
 
@@ -1549,6 +1552,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .invoke_handler(tauri::generate_handler![
+            #[cfg(desktop)]
+            connect::connect_start,
+            #[cfg(desktop)]
+            connect::connect_reply,
             greet,
             host_arch,
             take_opened_files,
@@ -1584,6 +1591,8 @@ pub fn run() {
             tauri::async_runtime::spawn_blocking(move || responder.respond(serve_voca(&app, &path)));
         })
         .setup(|_app| {
+            #[cfg(desktop)]
+            _app.manage(connect::Connect::default());
             #[cfg(target_os = "ios")]
             {
                 enable_background_audio();
@@ -1594,6 +1603,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
+            #[cfg(desktop)]
+            if let tauri::RunEvent::Exit = _event {
+                connect::stop(_app);
+            }
             // A file shared from another app: queue it and tell the page.
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             if let tauri::RunEvent::Opened { urls } = &_event {

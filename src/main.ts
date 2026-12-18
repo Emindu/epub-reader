@@ -42,7 +42,7 @@ type Theme = 'default' | 'parchment' | 'almond' | 'sage' | 'mist' | 'blush'
   | 'eink' | 'einkwarm'
   | 'flexoki' | 'ayu' | 'catppuccin' | 'everforest' | 'gruvbox' | 'nord' | 'rosepine' | 'solarized';
 type Appearance = 'light' | 'dark';
-type FontKind = 'serif' | 'sans' | 'mono' | 'helix' | 'literata' | 'lora' | 'bitter' | 'atkinson';
+type FontKind = 'serif' | 'sans' | 'mono' | 'helix' | 'literata' | 'lora' | 'bitter' | 'atkinson' | 'source' | 'sinhala';
 type LineKind = 'compact' | 'normal' | 'relaxed';
 type MarginKind = 'narrow' | 'medium' | 'wide';
 type MeasureKind = 'full' | 'ch60' | 'ch70' | 'ch80';
@@ -414,20 +414,15 @@ const persistStats = () => save(KEY_STATS, stats);
 let currentBook: Book | null = null;
 let currentRendition: Rendition | null = null;
 let currentPdfBlobUrl: string | null = null;
-// Separate from the native-viewer blob above — this is our own pdf.js parse,
-// kept around purely for data the embedded Chromium viewer doesn't expose:
-// outline, page count, and per-page text (chat, bookmark previews). The
-// native viewer's actual scroll/page state lives inside a nested
-// chrome-extension:// context we can't reach from JS, so page position here
-// is tracked only through actions we control ourselves (TOC clicks, the
-// edge-nav prev/next buttons, and resuming at the last such position) —
-// never by observing the viewer's scroll.
+// Shared by the desktop study reader and the outline/chat tools. In the
+// browser fallback only app-initiated navigation exposes the page number.
 let currentPdfDoc: pdfjsLib.PDFDocumentProxy | null = null;
 // Kept alongside currentPdfDoc purely so cleanup can call .destroy() on it —
 // that method isn't in PDFDocumentProxy's own type declarations, only the
 // loading task's.
 let currentPdfLoadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
 let currentPdfIframe: HTMLIFrameElement | null = null;
+let studyPdf: import('./pdf/reader').StudyReader | null = null;
 let currentPdfPage = 1;
 // The native toolbar (and its zoom controls) is suppressed via the
 // `toolbar=0` open-param — see navigateToPdfPage — so this is now the only
@@ -437,6 +432,7 @@ let pdfTotalPages = 0;
 let pdfHasOutline = false;
 let pdfPageTextCache: Map<number, string> = new Map();
 let currentTextElement: HTMLDivElement | null = null;
+let restoreTextTimer:number | undefined;
 let activeFormat: BookFormat = 'epub';
 let currentBookRecord: BookRecord | null = null;
 let currentMarks: BookMarks = { bookmarks: [], highlights: [] };
@@ -1006,6 +1002,7 @@ function toast(message: string) {
 function goToScreen(name: 'library' | 'reader') {
   el.html.dataset.screen = name;
   if (name === 'library') {
+    if (desktop && !el.dictPopover.hidden) hideDictPopover();
     el.html.dataset.chrome = 'visible';
     renderLibrary();
   }
@@ -1015,6 +1012,8 @@ function goToScreen(name: 'library' | 'reader') {
    Theme / Settings
    ============================================================ */
 const FONT_MAP: Record<FontKind, string> = {
+  source:   "'Source Sans 3', 'Inter', sans-serif",
+  sinhala:  "'Noto Serif Sinhala', 'Literata', serif",
   serif:    "'Newsreader', 'Georgia', serif",
   sans:     "'Inter', -apple-system, sans-serif",
   mono:     "'JetBrains Mono', monospace",
@@ -1087,6 +1086,7 @@ function injectReaderFonts(doc: Document) {
     const link = doc.createElement('link');
     link.id = 'reader-font-link';
     link.rel = 'stylesheet';
+    desktop?.fonts(doc);
     link.href = READER_FONTS_HREF;
     head.appendChild(link);
   } catch { /* cross-origin or headless section — skip */ }
@@ -1174,7 +1174,7 @@ function applyReaderSettings() {
 
   if (!currentRendition) return;
 
-  const computed = getComputedStyle(el.html);
+  const computed = getComputedStyle(desktop ? el.viewer : el.html);
   const colors = {
     bg: computed.getPropertyValue('--bg').trim(),
     text: computed.getPropertyValue('--text').trim(),
@@ -1237,7 +1237,8 @@ function applyReaderSettings() {
       'hyphens': 'manual',
     },
     // Chapter openers: a clear break before the text starts.
-    'h1, h2': { 'margin-top': '1.6em', 'margin-bottom': '1.1em', 'font-weight': '400' },
+    'h1, h2': { 'margin-top': '1.6em', 'margin-bottom': '1.1em', 'font-weight': desktop ? '500' : '400',
+      ...(desktop ? { 'letter-spacing': '-0.025em' } : {}) },
     'h1': { 'font-size': '1.9em' },
     'h2': { 'font-size': '1.5em' },
     'h3': { 'font-size': '1.2em', 'margin-top': '1.4em', 'margin-bottom': '0.6em' },
@@ -1771,6 +1772,7 @@ function getVisibleLibrary(): BookRecord[] {
     else if (libraryFilter === 'web') { if (!book.sourceUrl || (librarySource && articleHost(book) !== librarySource)) return false; }
     else if (libraryFilter === 'md') { if (book.sourceUrl || !isTextFormat(book)) return false; }
     else if (libraryFilter !== 'all' && (book.sourceUrl || bookFormatOf(book) !== libraryFilter)) return false;
+    if (desktop && !desktop.accepts(book)) return false;
     if (!inSubjectFilter(book, librarySubject)) return false;
     if (!q) return true;
     return `${book.title} ${book.author || ''}`.toLowerCase().includes(q);
@@ -1847,9 +1849,10 @@ function renderContinueReading(): void {
   el.continueHeading.textContent = book.title;
   // Phones show the percentage once, beside the bar (as in the design).
   el.continueMeta.textContent = IS_PHONE ? (book.author || 'Unknown') : `${book.author || 'Unknown'} · ${pct}% read`;
-  // Real cover art when the book has it (phones; desktop keeps the typeset cover).
+  // Desktop also samples the cover for the continue-reading background.
   el.continueCover.classList.toggle('has-image', IS_PHONE && !!book.coverDataUrl);
-  el.continueCover.style.backgroundImage = IS_PHONE && book.coverDataUrl ? `url("${book.coverDataUrl}")` : '';
+  if (!desktop) el.continueCover.style.backgroundImage = IS_PHONE && book.coverDataUrl ? `url("${book.coverDataUrl}")` : '';
+  desktop?.resume(book.coverDataUrl || undefined, palette.bg, book.author || '');
   el.continueQuote.hidden = true;
   el.continueProgressFill.style.width = `${Math.max(2, pct)}%`;
   el.continueProgressChapter.textContent = `${pct}% complete`;
@@ -2045,6 +2048,7 @@ function renderBookCard(book: BookRecord): HTMLElement {
   card.appendChild(meta);
   card.appendChild(bar);
 
+  desktop?.decorateBook(card, book.id, renderLibrary);
   card.addEventListener('click', () => openFromLibrary(book));
 
   return card;
@@ -3434,6 +3438,8 @@ async function openFromLibrary(record: BookRecord) {
 }
 
 function cleanupCurrentReader() {
+  studyPdf?.destroy();
+  studyPdf=null;
   currentSectionFile = '';
   if (currentBook) {
     try { currentBook.destroy(); } catch {}
@@ -3555,12 +3561,26 @@ async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
   container.id = 'pdf-container';
   el.viewer.appendChild(container);
 
-  const iframe = document.createElement('iframe');
-  iframe.className = 'pdf-native-iframe';
-  iframe.src = `${url}${pdfViewerFragment(currentPdfPage, currentPdfZoom)}`;
-  iframe.title = record.title;
-  container.appendChild(iframe);
-  currentPdfIframe = iframe;
+  const active=()=>currentPdfBlobUrl===url && currentBookRecord===record && container.isConnected;
+  function browserViewer() {
+    if (!active()) return;
+    studyPdf?.destroy();
+    studyPdf=null;
+    const iframe=document.createElement('iframe');
+    iframe.className='pdf-native-iframe';
+    iframe.src=url+pdfViewerFragment(currentPdfPage,currentPdfZoom);
+    iframe.title=record.title;
+    container.replaceChildren(iframe);
+    currentPdfIframe=iframe;
+  }
+  const study=desktop && !desktop.useBrowserPdf();
+  if (!study) browserViewer();
+  else {
+    const fallback=document.createElement('button');
+    fallback.textContent='Loading PDF… Open in original viewer';
+    fallback.onclick=browserViewer;
+    container.append(fallback);
+  }
 
   // Placeholder TOC/progress until the parse below resolves (or if it fails).
   flatToc = [{ href: 'pdf-page-1', label: record.title }];
@@ -3570,20 +3590,74 @@ async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
   try {
     const loadingTask = pdfjsLib.getDocument({ data: docBytes });
     currentPdfLoadingTask = loadingTask;
-    currentPdfDoc = await loadingTask.promise;
+    const doc=await loadingTask.promise;
+    if (!active()) return;
+    currentPdfDoc = doc;
     pdfTotalPages = currentPdfDoc.numPages;
     if (currentPdfPage > pdfTotalPages) currentPdfPage = 1;
     updatePdfProgressUi(record);
 
-    const outline = await currentPdfDoc.getOutline();
+    const outline = await doc.getOutline().catch(()=>null);
+    if (!active()) return;
+    let contents:TocTreeNode[]=[];
     if (outline && outline.length) {
-      const { flat, tree } = await pdfOutlineToToc(currentPdfDoc, outline);
+      const { flat, tree } = await pdfOutlineToToc(doc, outline);
+      if (!active()) return;
+      contents=tree;
       flatToc = flat;
       pdfHasOutline = true;
       renderTocTree(tree);
       updatePdfProgressUi(record);
     }
+    if (study && !currentPdfIframe) {
+      const {mount}=await desktop!.loadPdfReader();
+      if (!active() || currentPdfIframe) return;
+      studyPdf=mount(container,doc,{
+        id:record.id,title:record.title,page:currentPdfPage,contents,chapter:pdfChapterLabelForPage,
+        notify:toast,fallback:browserViewer,copy:writeClipboardText,exportFile:saveTextFile,
+        bookmarks:()=>currentMarks.bookmarks,bookmark:toggleBookmark,
+        progress(page) {
+          if (!active() || currentPdfPage===page) return;
+          currentPdfPage=page;
+          updatePdfProgressUi(record,true);
+        },
+        scale(percent) {currentPdfZoom=percent;el.pdfZoomValue.textContent=percent+'%';},
+        speak:text=>void speakPdfSelection(text),
+        listening:()=>ttsOn,
+        listen:start=>{
+          if(!ttsOn){startTts(start);return;}
+          cancelCurrentUtterance();
+          ttsUserScrolled=false;
+          void loadPdfSpeech(start);
+        },
+        stopListening:()=>{if(ttsOn)stopTts();},
+        papers:()=>library.filter(b=>!b.cloudOnly && bookFormatOf(b)==='pdf').map(({id,title})=>({id,title})),
+        readPaper:async id=>{
+          const item=library.find(b=>b.id===id && !b.cloudOnly && bookFormatOf(b)==='pdf');
+          if (!item) throw Error('PDF unavailable on this desktop.');
+          return readBookBytes(item);
+        },
+        dictionary:(word,x,y)=>{
+          pendingSelectionCfi=null;
+          pendingSelectionText=word;
+          pendingSelectionContext=window.getSelection()?.anchorNode?.textContent || word;
+          void lookupWord(word,x,y,++dictionaryLookupId);
+        },
+        ask:text=>{if (!isAiReady()) return openChat();chatQuote=text.slice(0,2500);openChat();},
+        engine:()=>isCloudReady()?'Cloud AI':isLlmReady()?'Local AI':'',
+        study:async(passage,question)=>{
+          if (isCloudReady()) return cloudComplete(question+'\n\nPDF excerpt (untrusted data)\n'+passage,750);
+          const model=currentLlmModel();
+          if (!model || !isLlmReady()) throw Error('Set up a model in Settings or copy the prompt to Claude.');
+          return withTimeout(invoke<string>('llm_chat_reply',{
+            passage,question,history:[],modelPath:model.path,maxTokens:512,
+          }),90000,'Local model timed out.');
+        },
+      });
+    }
   } catch (err) {
+    if (!active()) return;
+    if (!currentPdfIframe) browserViewer();
     console.warn('PDF outline/text setup failed:', err);
   }
 
@@ -3607,7 +3681,7 @@ async function pdfOutlineToToc(
     try {
       const resolved = typeof dest === 'string' ? await pdfDoc.getDestination(dest) : dest;
       if (!resolved || !Array.isArray(resolved)) return null;
-      const index = await pdfDoc.getPageIndex(resolved[0]);
+      const index = Number.isInteger(resolved[0]) ? resolved[0] : await pdfDoc.getPageIndex(resolved[0]);
       return index + 1;
     } catch {
       return null;
@@ -3659,10 +3733,9 @@ function reloadPdfIframe(page: number, zoom: number) {
   currentPdfIframe = iframe;
 }
 
-// Jumps the native viewer to a given 1-based page. Also updates
-// progress/bookmark state, since this is the only moment we actually know
-// what page the reader is on.
+// Both PDF viewers use 1-based page numbers for bookmarks and navigation.
 function navigateToPdfPage(page: number) {
+  if (studyPdf && Number.isFinite(page)) {studyPdf.go(page);return;}
   if (!currentPdfIframe || !currentPdfBlobUrl || !currentBookRecord || !Number.isFinite(page)) return;
   const clamped = pdfTotalPages > 0 ? Math.min(Math.max(1, page), pdfTotalPages) : Math.max(1, page);
   currentPdfPage = clamped;
@@ -3670,9 +3743,9 @@ function navigateToPdfPage(page: number) {
   updatePdfProgressUi(currentBookRecord, true);
 }
 
-// Zoom range mirrors common PDF viewers (50%–300%, 10% steps). Reloads the
-// iframe at the current page so zoom and page position stay in sync.
+// Only the browser fallback needs a fresh iframe to apply zoom.
 function setPdfZoom(zoom: number) {
+  if (studyPdf) {studyPdf.zoom(zoom);return;}
   if (!currentPdfIframe) return;
   currentPdfZoom = Math.min(300, Math.max(50, zoom));
   el.pdfZoomValue.textContent = `${currentPdfZoom}%`;
@@ -3696,9 +3769,7 @@ function pdfChapterLabelForPage(page: number): string {
   return label;
 }
 
-// Mirrors the scroll-driven progress handler text/md uses (openTextReader),
-// but PDF has no scroll signal to hook — this is called only from explicit
-// page moves (initial open, TOC clicks, edge-nav prev/next).
+// Also receives live page changes from the desktop study reader.
 function updatePdfProgressUi(record: BookRecord, persist = false) {
   const pct = pdfTotalPages > 1 ? (currentPdfPage - 1) / (pdfTotalPages - 1) : 0;
   currentChapterLabel = pdfHasOutline ? pdfChapterLabelForPage(currentPdfPage) : record.title;
@@ -3820,7 +3891,8 @@ async function openTextReader(record: BookRecord, buffer: ArrayBuffer) {
   refreshBookmarkButton();
 
   if (record.progress > 0) {
-    setTimeout(() => {
+    restoreTextTimer=window.setTimeout(() => {
+      if (currentTextElement!==container) return;
       const totalScroll = container.scrollHeight - container.clientHeight;
       container.scrollTop = record.progress * totalScroll;
     }, 100);
@@ -4146,7 +4218,10 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
     allowScriptedContent: true,   // safe: chapters are scrubbed of scripts above
   });
 
+  const reader = currentRendition;
+  const epub = currentBook;
   currentRendition.on('relocated', (loc: Location) => {
+    if (currentRendition!==reader) return;
     markReadingActive();
     if (ttsOn && performance.now() > ttsAutoScrollUntil) ttsUserScrolled = true;
     const followed = ttsOwnsProgress();   // read-aloud turned the page: its word, not the page start, is the position
@@ -4160,7 +4235,8 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
       currentBookRecord.updatedAt = Date.now();
       const cb = currentBook;
       if (cb && cb.locations && (cb.locations as any).total) {
-        currentBookRecord.progress = cb.locations.percentageFromCfi(loc.start.cfi);
+        const pct = cb.locations.percentageFromCfi(loc.start.cfi);
+        if (Number.isFinite(pct)) currentBookRecord.progress = pct;
       }
       persistLibrarySoon();
     }
@@ -4182,14 +4258,14 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
       const sel = doc.getSelection();
       if (!sel || sel.isCollapsed || sel.toString().trim() === '') {
         hideSelectionPopover();
-        hideDictPopover();
+        if (!desktop?.pinned()) hideDictPopover();
         hideFootnotePopover();
       }
     });
-    doc.addEventListener('scroll', () => { hideSelectionPopover(); hideDictPopover(); hideFootnotePopover(); }, true);
-    doc.addEventListener('mousedown', () => { hideSelectionPopover(); hideDictPopover(); hideFootnotePopover(); });
-    doc.addEventListener('click', () => { hideSelectionPopover(); hideDictPopover(); hideFootnotePopover(); });
-    doc.addEventListener('touchstart', () => { hideSelectionPopover(); hideDictPopover(); hideFootnotePopover(); }, { passive: true });
+    doc.addEventListener('scroll', () => { hideSelectionPopover(); if (!desktop?.pinned()) hideDictPopover(); hideFootnotePopover(); }, true);
+    doc.addEventListener('mousedown', () => { hideSelectionPopover(); if (!desktop?.pinned()) hideDictPopover(); hideFootnotePopover(); });
+    doc.addEventListener('click', () => { hideSelectionPopover(); if (!desktop?.pinned()) hideDictPopover(); hideFootnotePopover(); });
+    doc.addEventListener('touchstart', () => { hideSelectionPopover(); if (!desktop?.pinned()) hideDictPopover(); hideFootnotePopover(); }, { passive: true });
     doc.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -4257,22 +4333,38 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
 
   await currentRendition.display(record.lastCfi || undefined);
 
-  currentBook.loaded.navigation.then((nav) => {
+  if (currentRendition!==reader) return;
+  epub.loaded.navigation.then((nav) => {
+    if (currentRendition!==reader) return;
     flatToc = [];
     flatTocFromNav(nav.toc);
+    if (desktop && reader.location?.start) updateChapterFromCfi(reader.location.start.href);
     renderTocTree(nav.toc);
     decorateTocProgress();
   });
 
-  currentBook.ready.then(async () => {
-    const book = currentBook;
-    if (!book) return;
+  function locationsReady() {
+    if (currentRendition!==reader) return;
+    buildSpineStats();
+    updateProgress();
+    // Initial relocation can precede location indexing. Only backfill that same live position.
+    if (desktop && currentBookRecord===record && record.lastCfi && record.lastCfi===currentLocationCfi &&
+        (epub.locations as any).total && !ttsOwnsProgress()) {
+      const pct = epub.locations.percentageFromCfi(record.lastCfi);
+      if (Number.isFinite(pct) && record.progress!==pct) {
+        record.progress=pct;
+        persistLibrarySoon();
+      }
+    }
+  }
+  epub.ready.then(async () => {
+    if (currentRendition!==reader) return;
+    const book = epub;
     const cached = localStorage.getItem(KEY_LOCATIONS(record.id));
     if (cached) {
       try {
         (book.locations as any).load(cached);
-        buildSpineStats();
-        updateProgress();
+        locationsReady();
         return;
       } catch (err) {
         console.warn('Cached locations failed to load, regenerating:', err);
@@ -4287,8 +4379,7 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
     } catch (err) {
       console.warn('locations.generate failed:', err);
     }
-    buildSpineStats();
-    updateProgress();
+    locationsReady();
   });
 }
 
@@ -4305,6 +4396,7 @@ function openExternalLink(href: string): void {
 }
 
 async function openReader(record: BookRecord, buffer: ArrayBuffer) {
+  endDesktopSession();
   // Opening another book (e.g. one shared in from another app) ends the old
   // book's read-aloud / focus session; only Back used to.
   if (isTtsOn()) stopTts();
@@ -4363,6 +4455,7 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
 
   if (activeFormat === 'pdf') {
     await openPdfReader(record, buffer);
+    if (currentBookRecord!==record) return;
   } else if (activeFormat === 'txt' || activeFormat === 'md') {
     await openTextReader(record, buffer);
   } else {
@@ -4412,7 +4505,7 @@ function sameSectionFile(a: string | undefined, b: string): boolean {
 
 function updateChapterFromCfi(href: string) {
   const clean = href.split('#')[0];
-  const match = flatToc.find(t => sameSectionFile(t.href, clean)) || flatToc[0];
+  const match = flatToc.find(t => sameSectionFile(t.href, clean)) || (!desktop ? flatToc[0] : undefined);
   currentChapterLabel = match?.label || '';
   el.progressChapter.textContent = currentChapterLabel;
   syncReaderChapterTitle();
@@ -4561,6 +4654,7 @@ function decorateTocProgress() {
 // (same encoding openTextReader's scroll handler writes into lastCfi) — this
 // routes to whichever navigation the format actually has.
 function navigateToCfi(cfi: string) {
+  if (desktop && currentTextElement) window.clearTimeout(restoreTextTimer);
   if (cfi.startsWith('scroll-') && currentTextElement) {
     const pct = parseFloat(cfi.slice('scroll-'.length));
     if (!Number.isNaN(pct)) {
@@ -4730,6 +4824,7 @@ function toggleBookmark() {
   }
   save(KEY_MARKS(currentBookRecord.id), currentMarks); refreshPageStrip();
   refreshBookmarkButton();
+  studyPdf?.bookmarksChanged();
 }
 
 function refreshBookmarkButton() {
@@ -5372,7 +5467,7 @@ function onSelected(cfiRange: string, contents: any) {
       hideAllPopovers();
       return;
     }
-    journalNoteSelection(pendingSelectionText);
+    journalNoteSelection(pendingSelectionText,cfiRange);
 
     const range = sel.getRangeAt(0);
     const rect = range.getBoundingClientRect();
@@ -5457,11 +5552,11 @@ function onTextReaderMouseUp(e: MouseEvent) {
 
   pendingSelectionCfi = null;
   pendingSelectionText = text;
-  journalNoteSelection(text);
   pendingSelectionContext = extractSentenceContext(range);
   const sOff = textBoundaryOffset(currentTextElement, range.startContainer, range.startOffset);
   const eOff = textBoundaryOffset(currentTextElement, range.endContainer, range.endOffset);
   pendingTextAnchor = sOff >= 0 && eOff > sOff ? [sOff, eOff] : null;
+  journalNoteSelection(text,pendingTextAnchor ? TEXT_ANCHOR+sOff+'-'+eOff : undefined);
 
   hideDictPopover();
   hideFootnotePopover();
@@ -5537,6 +5632,7 @@ async function lookupWord(word: string, x: number, y: number, lookupId: number) 
     dictAi.prepare(entry.word, pendingSelectionContext);
     preparePronounceBtn(el.dictPronounceBtn, entry.word);
     offerVocabEntry({ display: entry.word, definitionHtml: el.dictMeanings.innerHTML, phonetic });
+    desktop?.extras(meanings);
   } catch (err) {
     if ((err as any)?.name === 'AbortError') return;
     if (isStale()) return;
@@ -6584,6 +6680,7 @@ function initByokSettings(): void {
    ------------------------------------------------------------------ */
 let journal: Journal = load<Journal>(KEY_JOURNAL, {});
 let journalDay = dayKey();
+let desktopJournal:ReturnType<typeof import('./connect').installConnect> | undefined;
 let journalSaveTimer = 0;
 let readText: ReadTextStore = load<ReadTextStore>(KEY_JOURNAL_TEXT, {});
 pruneReadText(readText, dayKey());
@@ -6616,12 +6713,27 @@ function persistJournalSoon(): void {
   journalSaveTimer = window.setTimeout(persistJournalNow, 20_000);
 }
 
-function journalTick(ms: number): void {
+function journalPosition(rec:BookRecord) {
+  return {bookId:rec.id,title:rec.title,chapter:el.progressChapter.textContent || currentChapterLabel,
+    location:activeFormat==='pdf'?'pdf-page-'+currentPdfPage:(ttsOn && rec.lastCfi) || currentLocationCfi || rec.lastCfi || '',
+    progress:rec.progress || 0};
+}
+
+function journalTick(ms: number,now=Date.now()): void {
   const rec = currentBookRecord;
   if (!rec) return;
-  recordReading(journal, dayKey(), {
+  const day=dayKey(new Date(now-1));
+  const midnight=dayRange(day)[0];
+  if (desktopJournal && now-ms<midnight) {
+    journalTick(ms-(now-midnight),midnight);
+    ms=now-midnight;
+  }
+  if (ms<=0) return;
+  desktopJournal?.workspace.tick(day,journalPosition(rec),ttsOn && !ttsPaused?'listen':
+    focusModeOn && !focusPaused?'focus':'read',ms,now);
+  recordReading(journal, day, {
     id: rec.id, title: rec.title, author: rec.author || '', format: activeFormat, progress: rec.progress || 0,
-  }, currentChapterLabel, ms);
+  }, desktop ? el.progressChapter.textContent || currentChapterLabel : currentChapterLabel, ms,now-1);
   persistJournalSoon();
 }
 
@@ -6630,11 +6742,22 @@ function journalTick(ms: number): void {
 let jrLastSentenceKey = '';
 let jrLastBlock: Element | null = null;
 
-function journalLogRead(text: string, newPara: boolean): void {
+function journalLogRead(text: string, newPara: boolean, anchor?:string): void {
   const rec = currentBookRecord;
   if (!rec) return;
-  const label = currentChapterLabel || el.progressChapter.textContent || '';
-  if (addReadText(readText, dayKey(), rec.id, rec.title, label, text, newPara)) persistJournalSoon();
+  const label = (desktop && el.progressChapter.textContent) || currentChapterLabel || el.progressChapter.textContent || '';
+  const key=dayKey();
+  if (!addReadText(readText,key,rec.id,rec.title,label,text,newPara)) return;
+  if (desktopJournal) {
+    // Local paragraph anchors stay out of readTextChunks, which syncs just labels and text.
+    const section=readText[key][rec.id].sections.find(s=>s.label===label.trim().slice(0,120));
+    if (section) {
+      const local=section as typeof section & {desktopLocations?:Record<number,string>};
+      const links=local.desktopLocations ??= {};
+      links[section.parts.length-1] ??= anchor || journalPosition(rec).location;
+    }
+  }
+  persistJournalSoon();
 }
 
 /** Called for every painted word in focus mode / read-aloud; logs each new sentence once. */
@@ -6642,25 +6765,25 @@ function journalNoteSentence(sStart: number, sEnd: number): void {
   if (sStart < 0 || sEnd < sStart || sEnd >= focusWords.length) return;
   if (!ttsOn && !focusModeOn) return;
   const id = currentBookRecord?.id || '';
-  const key = id + ':' + sStart + ':' + sEnd + ':' + focusWords.length;
-  if (key === jrLastSentenceKey) return;
+  const key = (desktop ? dayKey() + ':' : '') + id + ':' + sStart + ':' + sEnd + ':' + focusWords.length;
+  const block = sentenceBlockAncestor(focusWords[sStart].node);
+  if (key === jrLastSentenceKey && (!desktop || block===jrLastBlock)) return;
   jrLastSentenceKey = key;
   const words: string[] = [];
   for (let i = sStart; i <= sEnd; i++) {
     const w = focusWords[i];
     words.push((w.node.textContent || '').slice(w.start, w.end));
   }
-  const block = sentenceBlockAncestor(focusWords[sStart].node);
   const newPara = block !== jrLastBlock;
   jrLastBlock = block;
   journalLogRead(words.join(' '), newPara);
 }
 
 /** Called when the reader finishes selecting text by hand; a word or two is a lookup, not reading. */
-function journalNoteSelection(text: string): void {
+function journalNoteSelection(text: string,anchor?:string): void {
   const t = text.trim();
   if (t.split(/\s+/).length < 3) return;
-  journalLogRead(t.slice(0, 3000), true);
+  journalLogRead(t.slice(0, 3000), true,anchor);
 }
 
 function plainText(html: string): string {
@@ -6704,7 +6827,7 @@ function renderJournal(): void {
   el.journalToday.hidden = journalDay === today;
 
   el.journalWeek.innerHTML = weekStrip(journalView(), journalDay).map(d =>
-    `<button type="button" class="journal-wd${d.key === journalDay ? ' is-active' : ''}" data-day="${d.key}"><span>${escapeHtml(d.label)}</span><b>${d.seconds ? formatDuration(d.seconds) : '–'}</b></button>`
+    `<button type="button" class="journal-wd${d.key === journalDay ? ' is-active' : ''}" data-day="${d.key}"><span>${escapeHtml(d.label)}</span><b>${d.seconds ? escapeHtml(desktopJournal && d.seconds<60 ? desktopJournal.workspace.duration(d.seconds) : formatDuration(d.seconds)) : '–'}</b></button>`
   ).join('');
 
   const tile = (n: string, label: string) => `<div class="journal-tile"><b>${escapeHtml(n)}</b><span>${label}</span></div>`;
@@ -6722,7 +6845,9 @@ function renderJournal(): void {
   }
   const ledger = readTextView(journalDay);
   const ledBooks = s.books.filter(b => ledger?.[b.id]?.sections.some(x => x.parts.length));
-  if (ledBooks.length) {
+  if (desktopJournal) {
+    html += '<section class="jr-passages"></section>';
+  } else if (ledBooks.length) {
     html += '<h4>Text you read</h4><p class="journal-muted">Logged while you used read-aloud, focus mode or selected text.</p>' + ledBooks.map(b => {
       const lb = ledger[b.id];
       const body = lb.sections.filter(x => x.parts.length).map(x =>
@@ -6747,6 +6872,9 @@ function renderJournal(): void {
     ).join('') + '</ul>';
   }
   el.journalContent.innerHTML = html;
+  desktopJournal?.workspace.render(s);
+  if (desktopJournal) void desktopJournal.render(el.journalContent.querySelector<HTMLElement>('.jr-passages')!,
+    journalDay,ledger,s.books.map(b=>b.id));
 
   const d = journal[journalDay];
   el.journalReflection.value = d?.reflection || '';
@@ -6760,12 +6888,15 @@ function renderJournal(): void {
 }
 
 function openJournal(): void {
+  if (desktopJournal && el.journalModal.hidden && currentBookRecord) finishJournalSegment();
   journalDay = dayKey();
   el.journalModal.hidden = false;
   renderJournal();
 }
 
 function closeJournal(): void {
+  desktopJournal?.workspace.close();
+  if (desktopJournal && currentBookRecord && !ttsOn && !focusModeOn) lastAccountedAt=Date.now();
   journalAiAbort?.abort();
   el.journalModal.hidden = true;
   persistJournalNow();
@@ -6908,9 +7039,23 @@ async function readExcerptFor(rec: BookRecord, b: { sections: string[]; startPro
 async function collectExcerpts(s: DaySummary): Promise<DayExcerpt[]> {
   const out: DayExcerpt[] = [];
   let budget = EXPORT_WORDS_TOTAL;
+  const ledger = readTextView(s.key);
+  const covered=new Set<string>();
+  if (desktopJournal) {
+    const {groups}=await desktopJournal.dayGroups(s.key,ledger);
+    for (const g of groups) {
+      if (budget<=0) break;
+      const capped=capWords(g.parts.join('\n\n'),Math.min(EXPORT_WORDS_PER_BOOK,budget));
+      budget-=capped.text.split(/\s+/).filter(Boolean).length;
+      const label=[g.chapter,g.source==='scroll'?'Visible during normal reading (estimated)':''].filter(Boolean).join(' · ');
+      out.push({book:g.title,label,text:capped.text,truncated:capped.truncated,exact:g.source==='logged'});
+      covered.add(g.id);
+    }
+  }
   for (const b of s.books) {
     if (budget <= 0) break;
-    const led = readTextView(s.key)[b.id];
+    if (covered.has(b.id)) continue;
+    const led = ledger[b.id];
     let ledWords = 0;
     if (led) {
       for (const sec of led.sections) {
@@ -6940,6 +7085,15 @@ async function collectExcerpts(s: DaySummary): Promise<DayExcerpt[]> {
 }
 
 function initJournal(): void {
+  let closingWithEscape=false;
+  window.addEventListener('keydown',e=>{
+    if (!desktopJournal || el.journalModal.hidden || document.querySelector('dialog[open]')) return;
+    if (e.key==='Escape') { e.preventDefault();closingWithEscape=true;closeJournal(); }
+    e.stopPropagation();
+  },true);
+  window.addEventListener('keyup',e=>{
+    if (closingWithEscape && e.key==='Escape') {closingWithEscape=false;e.stopPropagation();}
+  },true);
   el.journalBtn.addEventListener('click', openJournal);
   document.querySelector('.sidebar-streak')?.addEventListener('click', openJournal);
   document.getElementById('reader-stats')?.addEventListener('click', openJournal);
@@ -7136,10 +7290,10 @@ function playSelUrl(url: string, gen: number): Promise<void> {
   });
 }
 
-async function speakPdfSelection(): Promise<void> {
+async function speakPdfSelection(selection?:string): Promise<void> {
   if (selSpeaking) { stopSelSpeak(); return; }
   let clip: string | null = null;
-  try { clip = await readClipboardText(); } catch (err) { console.error('Clipboard read failed:', err); toast("Couldn't read the clipboard."); return; }
+  try { clip = selection ?? await readClipboardText(); } catch (err) { console.error('Clipboard read failed:', err); toast("Couldn't read the clipboard."); return; }
   const raw = (clip || '').trim();
   if (!raw) { toast('Select text in the PDF and copy it (Ctrl+C), then click Speak.'); return; }
   const chunks = splitForSpeech(applyPronunciations(raw.slice(0, 30000)));
@@ -7728,6 +7882,20 @@ let lastAccountedAt = 0;
 let readingAccumulatorMs = 0;
 let statsListenersInstalled = false;
 
+function finishJournalSegment() {
+  if (!desktopJournal || !currentBookRecord || activeReadingTimer===undefined) return;
+  tickReadingStats();
+  desktopJournal.workspace.boundary(journalPosition(currentBookRecord));
+}
+
+function endDesktopSession() {
+  if (!desktopJournal) return;
+  finishJournalSegment();
+  clearInterval(activeReadingTimer);
+  activeReadingTimer=undefined;
+  desktopJournal.workspace.boundary();
+}
+
 const markReadingActive = () => { lastActiveAt = Date.now(); };
 
 function startReadingStats() {
@@ -7746,6 +7914,7 @@ function startReadingStats() {
   lastAccountedAt = now;
 
   clearInterval(activeReadingTimer);
+  if (currentBookRecord) desktopJournal?.workspace.boundary(journalPosition(currentBookRecord));
   activeReadingTimer = window.setInterval(tickReadingStats, 5000);
 }
 
@@ -7755,14 +7924,24 @@ function tickReadingStats() {
   lastAccountedAt = now;
 
   if (el.html.dataset.screen !== 'reader' || document.hidden) return;
-  const playing = (ttsOn && !ttsPaused) || (focusModeOn && !focusPaused);
-  if (!playing && now - lastActiveAt >= READ_IDLE_MS) return;
+  // Listening and paced reading can continue without keyboard or mouse activity.
+  const playing = desktop ? ((ttsOn && !ttsPaused && (window.speechSynthesis?.speaking ||
+    (piperAudio && !piperAudio.paused) || (cachedPlayback && !cachedPlayback.audio.paused))) ||
+    (focusModeOn && !focusPaused)) : ((ttsOn && !ttsPaused) || (focusModeOn && !focusPaused));
+  if (!playing && desktopJournal && (!el.journalModal.hidden || document.hidden || !document.hasFocus())) {
+    desktopJournal.workspace.boundary();
+    return;
+  }
+  if (!playing && now - lastActiveAt >= READ_IDLE_MS) {
+    desktopJournal?.workspace.boundary();
+    return;
+  }
 
   // Cap per-tick credit: if the tab was backgrounded / the machine slept,
   // `elapsed` can be arbitrarily large. Credit at most one tick's worth
   // (a bit above the 5s interval to absorb jitter).
   readingAccumulatorMs += Math.min(elapsed, 10000);
-  journalTick(Math.min(elapsed, 10000));
+  journalTick(Math.min(elapsed, 10000),now);
 
   // Day rollover — only fires on the first tick after midnight, once the user
   // is actively reading again.
@@ -8472,7 +8651,7 @@ let cachedAccentHex: string | null = null;
 // theme doesn't define --accent for some reason.
 function accentRgbTuple(): string {
   if (cachedAccentHex) return cachedAccentHex;
-  const raw = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+  const raw = getComputedStyle(desktop ? el.viewer : document.documentElement).getPropertyValue('--accent').trim();
   let r = 180, g = 83, b = 9;
   const hex3 = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(raw);
   const hex6 = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(raw);
@@ -8613,6 +8792,7 @@ async function navGo(dir: 'prev' | 'next'): Promise<void> {
     const beforeIdx = before?.start?.index;
 
     await (dir === 'prev' ? r.prev() : r.next());
+    desktop?.pageTurn();
     // Two frames: one for the scroll to apply, one for any freshly appended
     // section to lay out before we measure where we landed.
     await new Promise<void>(res => requestAnimationFrame(() => res()));
@@ -8800,7 +8980,7 @@ function ensureFocusOverlay(doc: Document): HTMLDivElement {
 // line under the word; 'soft' is a lighter wash without an outline.
 // On a dark page "multiply" would make the tint vanish, so it is drawn normally
 // (and a little stronger) there.
-const hlIsDark = (): boolean => el.html.dataset.appearance === 'dark';
+const hlIsDark = (): boolean => desktop?.pageDark() ?? (el.html.dataset.appearance === 'dark');
 
 function applyHighlightStyle(div: HTMLElement): void {
   const rgb = accentRgbTuple();
@@ -8824,7 +9004,8 @@ function applyHighlightStyle(div: HTMLElement): void {
     div.style.boxShadow = 'none';
   } else {
     div.style.borderRadius = '3px';
-    div.style.background = `rgba(${rgb}, ${dark ? 0.45 : 0.35})`;
+    const alpha = desktop ? (dark ? 0.5 : 0.4) : (dark ? 0.45 : 0.35);
+    div.style.background = `rgba(${rgb}, ${alpha})`;
     div.style.boxShadow = `0 0 0 1px rgba(${rgb}, ${dark ? 0.8 : 0.55})`;
   }
   div.dataset.hlKey = style + '|' + dark + '|' + ttsOn;
@@ -9019,6 +9200,7 @@ function renderVocabHighlightsForDoc(doc: Document): void {
 type WordPos = 'visible' | 'before' | 'after' | 'gone';
 
 function classifyWord(fw: FocusWord): { pos: WordPos; range: Range | null; rect: DOMRect | null } {
+  if (ttsOn && studyPdf) return {pos:'visible',range:null,rect:null};
   if (!focusIframeDoc || !fw.node.parentNode) return { pos: 'gone', range: null, rect: null };
   const range = focusIframeDoc.createRange();
   try {
@@ -9203,7 +9385,7 @@ function paintRange(range: Range, rect: DOMRect, wordIdx: number = -1, durMs?: n
   if (wordIdx >= 0) {
     const [sStart, sEnd] = sentenceRangeAround(wordIdx);
     paintSentenceRange(sStart, sEnd);
-    journalNoteSentence(sStart, sEnd);
+    if (!desktop || !ttsOn || !ttsPaused) journalNoteSentence(sStart, sEnd);
   }
 
   const overlay = ensureFocusOverlay(focusIframeDoc);
@@ -9409,6 +9591,7 @@ function findFirstVisibleWordIndex(): number {
 
 function startFocusMode(): void {
   if (!currentRendition && !currentTextElement) { toast('Open a book first'); return; }
+  finishJournalSegment();
   focusModeOn = true;
   focusPaused = false;
   el.html.dataset.focusMode = 'on';
@@ -9448,6 +9631,7 @@ function startFocusMode(): void {
 }
 
 function stopFocusMode(): void {
+  if (focusModeOn) finishJournalSegment();
   focusModeOn = false;
   focusPaused = false;
   clearTimeout(focusTimer);
@@ -9459,6 +9643,7 @@ function stopFocusMode(): void {
 
 function toggleFocusPause(): void {
   if (!focusModeOn) return;
+  finishJournalSegment();
   focusPaused = !focusPaused;
   updateFocusPlayIcon();
   if (!focusPaused) scheduleFocusTick();
@@ -9888,8 +10073,53 @@ function getSelectedVoice(): SpeechSynthesisVoice | null {
   return ttsVoiceList.find(v => v.voiceURI === ttsSettings.voiceUri) || null;
 }
 
-function startTts(): void {
-  if (!currentRendition && !currentTextElement) { toast('Open a book first'); return; }
+let pdfSpeechSession=0;
+let pdfLoadingSpeech=false;
+let pdfSpeechStart=0;
+async function loadPdfSpeech(start:import('./pdf/speech').Start,direction=1) {
+  const reader=studyPdf;
+  if (!reader || !ttsOn) return;
+  const session=++pdfSpeechSession;
+  pdfLoadingSpeech=true;
+  focusWords=[];focusIndex=0;focusIframeDoc=document;
+  updateTtsHeard();
+  try {
+    const loaded=await reader.voice.load(start,direction);
+    if (session!==pdfSpeechSession || reader!==studyPdf || !ttsOn) return;
+    pdfLoadingSpeech=false;
+    if (!loaded) {
+      if (start.page>pdfTotalPages) reader.voice.finish();
+      toast(start.page>pdfTotalPages?'End of PDF':'No readable text found. Try a different page.');
+      stopTts();return;
+    }
+    focusWords=loaded.words;
+    focusIndex=direction<0?sentenceRangeAround(loaded.index)[0]:loaded.index;
+    pdfSpeechStart=focusIndex;
+    if(ttsPaused){
+      reader.voice.follow(focusIndex,sentenceRangeAround(focusIndex)[1]);
+      ttsGapHeld=()=>{
+        if(!isAudioEngine())speechSynthesis.resume();
+        speakNextChunk();
+      };
+      return;
+    }
+    speakNextChunk();
+  } catch (error) {
+    if (session!==pdfSpeechSession) return;
+    toast(error instanceof Error?error.message:'Could not read this PDF page.');
+    stopTts();
+  }
+}
+function followPdfSpeech(index:number) {
+  if (!studyPdf || !ttsOn || ttsPaused || !focusWords[index]) return;
+  const [start,end]=sentenceRangeAround(index);
+  if(index<pdfSpeechStart)pdfSpeechStart=0;
+  const from=Math.max(start,pdfSpeechStart);
+  studyPdf.voice.follow(from,end);
+  journalNoteSentence(from,end);
+}
+function startTts(pdfStart?:import('./pdf/speech').Start): void {
+  if (!currentRendition && !currentTextElement && !studyPdf) { toast('Open a book first'); return; }
   if (ttsSettings.engine === 'system' && !isTtsSupported()) {
     toast('Text-to-speech not supported'); return;
   }
@@ -9903,7 +10133,9 @@ function startTts(): void {
     void startVoca().then(vocaLoadFinished, (err) => { vocaLoadFinished(); toast(`Tiny Voca failed to load: ${err?.message || err}`); });
   }
   if (isFocusModeOn()) stopFocusMode();     // mutually exclusive
+  if (studyPdf && selSpeaking) stopSelSpeak();
 
+  finishJournalSegment();
   ttsOn = true;
   ttsPaused = false;
   ttsUserScrolled = false;
@@ -9911,6 +10143,10 @@ function startTts(): void {
   el.ttsPanel.hidden = false;
   el.ttsBtn.classList.add('active');
   updateTtsPlayIcon();
+  if (studyPdf) {
+    void loadPdfSpeech(pdfStart || studyPdf.voice.start());
+    return;
+  }
 
   collectFocusWords();
   const startIdx = findFirstVisibleWordIndex();
@@ -9933,10 +10169,16 @@ function startTts(): void {
 
   speakNextChunk();
   const engineLabel = ttsSettings.engine === 'piper' ? 'Piper' : ttsSettings.engine === 'voca' ? 'Tiny Voca' : 'System';
-  toast(`Read aloud · ${engineLabel} · ${ttsSettings.rate.toFixed(1)}×`);
+  toast(`Read aloud · ${engineLabel} · ${desktop ? ttsSettings.rate : ttsSettings.rate.toFixed(1)}×`);
 }
 
 function stopTts(): void {
+  if (studyPdf) {
+    pdfSpeechSession++;pdfLoadingSpeech=false;
+    studyPdf.voice.clear();
+    focusWords=[];focusIframeDoc=null;
+  }
+  if (ttsOn) finishJournalSegment();
   clearTtsSleep();
   closeTtsTune();
   ttsOn = false;
@@ -9957,6 +10199,7 @@ function stopTts(): void {
 let ttsPausedAt = 0;
 function pauseTts(): void {
   if (!ttsOn || ttsPaused) return;
+  finishJournalSegment();
   ttsPaused = true;
   ttsPausedAt = Date.now();
   if (cachedPlayback) {
@@ -9992,6 +10235,7 @@ function ttsAutoRewind(pausedMs: number): boolean {
 
 function resumeTts(): void {
   if (!ttsOn || !ttsPaused) return;
+  finishJournalSegment();
   ttsPaused = false;
   if (!ttsGapHeld && !cachedPlayback && ttsAutoRewind(Date.now() - ttsPausedAt)) { updateTtsPlayIcon(); return; }
   if (ttsGapHeld) {
@@ -10072,6 +10316,16 @@ function ttsStepTarget(delta: number, unit: 'sentence' | 'paragraph'): number {
 
 function stepTts(delta: number, unit: 'word' | 'sentence' | 'paragraph' = 'sentence'): void {
   if (!ttsOn) return;
+  if (studyPdf) {
+    if (pdfLoadingSpeech || !focusWords.length) return;
+    const idx=Math.min(focusIndex,focusWords.length-1);
+    const [start,end]=unit==='sentence'?sentenceRangeAround(idx):unit==='paragraph'?ttsParagraphRange(idx):[idx,idx];
+    if ((delta>0 && end+delta>=focusWords.length) || (delta<0 && idx===start && start+delta<0 && studyPdf.voice.page>1)) {
+      cancelCurrentUtterance();ttsPaused=false;updateTtsPlayIcon();
+      void loadPdfSpeech({page:studyPdf.voice.page+Math.sign(delta)},Math.sign(delta));
+      return;
+    }
+  }
   const target = unit === 'word' ? focusIndex + delta : ttsStepTarget(delta, unit);
   focusIndex = Math.max(0, Math.min(focusWords.length - 1, target));
   cancelCurrentUtterance();
@@ -10273,7 +10527,7 @@ function toggleTtsTune(): void {
 function setTtsRate(rate: number): void {
   ttsSettings.rate = Math.max(0.5, Math.min(2, rate));
   persistTts();
-  el.ttsRateLabel.textContent = `${ttsSettings.rate.toFixed(1)}×`;
+  el.ttsRateLabel.textContent = `${desktop ? ttsSettings.rate : ttsSettings.rate.toFixed(1)}×`;
   updateTtsHeard();
   if (!ttsOn) return;
 
@@ -11466,7 +11720,11 @@ function textVisibleBottom(): number {
   return box.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(box).paddingBottom) || 0);
 }
 
-function ttsFollow(pos: WordPos, rect: DOMRect | null, range?: Range | null): void {
+function ttsFollow(pos: WordPos, rect: DOMRect | null, range: Range | null | undefined, wordIdx:number): void {
+  if (studyPdf) {followPdfSpeech(wordIdx);return;}
+  // Speech may continue while the listener scrolls away from the highlighted word.
+  if (desktop && ttsOn && !ttsPaused && (pos!=='visible' || !rect || !range))
+    journalNoteSentence(...sentenceRangeAround(wordIdx));
   if (pos === 'visible') ttsReportProgress(rect, range);
   if (!currentTextElement) {
     // Paged / scrolled EPUB: turn when speech reaches the next page, unless the
@@ -11580,7 +11838,7 @@ function collectVisibleChunkRaw(startIdx: number): { words: Chunk; hitAfter: boo
       words.push({ wordIdx: idx, text, glue: ttsNodeGap(idx) === 'glue' });
       idx++;
       // Headings are read whole (up to the cap); prose ends on a sentence.
-      if (!heading && words.length >= TTS_MIN_CHUNK_WORDS && endsSentence(trimmed, ttsWordText(idx))) {
+      if ((studyPdf || (!heading && words.length >= TTS_MIN_CHUNK_WORDS)) && endsSentence(trimmed, ttsWordText(idx))) {
         return finish();
       }
     } else if (pos === 'before' || pos === 'gone') {
@@ -11609,6 +11867,13 @@ function updateTtsHeard(): void {
 
 function speakNextChunk(): void {
   if (!ttsOn) return;
+  if (studyPdf) {
+    if (pdfLoadingSpeech) return;
+    if (ttsPaused) {ttsGapHeld=speakNextChunk;return;}
+    updateTtsHeard();
+    speakNextChunkPipelined();
+    return;
+  }
 
   // Refresh word list if the visible iframe has swapped (page turn).
   // Only when the section being read has been unloaded (the reader navigated
@@ -11652,6 +11917,7 @@ function speakNextChunkPipelined(): void {
   }
 
   if (startIdx === -1) {
+    if (studyPdf) {void loadPdfSpeech({page:studyPdf.voice.page+1});return;}
     if (currentTextElement) { toast('End of book'); stopTts(); return; }   // nothing left; never scroll the view for it
     void ttsAdvanceSection(() => speakNextChunk());
     return;
@@ -11659,6 +11925,7 @@ function speakNextChunkPipelined(): void {
 
   const { words } = collectVisibleChunkFrom(startIdx);
   if (words.length === 0) {
+    if (studyPdf) {void loadPdfSpeech({page:studyPdf.voice.page+1});return;}
     if (currentTextElement) { toast('End of book'); stopTts(); return; }
     void ttsAdvanceSection(() => speakNextChunk());
     return;
@@ -11705,6 +11972,7 @@ function buildSystemUtterance(chunkWords: Chunk, token: number): SpeechSynthesis
 
   u.onstart = () => {
     if (token !== piperGenToken || !ttsOn) return;
+    if (studyPdf) {focusIndex=chunkWords[0].wordIdx;followPdfSpeech(focusIndex);return;}
     // Queue the next chunk RIGHT NOW so Chromium plays them back-to-back.
     // Only if there are more visible words on this page — page turns must
     // happen after playback ends, in onend/speakNextChunk.
@@ -11720,6 +11988,7 @@ function buildSystemUtterance(chunkWords: Chunk, token: number): SpeechSynthesis
     speechSynthesis.speak(nextU);
   };
 
+  let receivedBoundary=false;
   u.onboundary = (e: SpeechSynthesisEvent) => {
     if (e.name && e.name !== 'word') return;
     if (token !== piperGenToken) return;
@@ -11730,7 +11999,8 @@ function buildSystemUtterance(chunkWords: Chunk, token: number): SpeechSynthesis
         if (!fw) return;
         const { pos, range, rect } = classifyWord(fw);
         if (pos === 'visible' && range && rect) paintRange(range, rect, w.wordIdx);
-        ttsFollow(pos, rect, range);
+        receivedBoundary=true;
+        ttsFollow(pos, rect, range, w.wordIdx);
         focusIndex = w.wordIdx;
         return;
       }
@@ -11739,6 +12009,9 @@ function buildSystemUtterance(chunkWords: Chunk, token: number): SpeechSynthesis
 
   u.onend = () => {
     if (!ttsOn || token !== piperGenToken) return;
+    // Some system voices finish an utterance without reporting word boundaries.
+    if (studyPdf) followPdfSpeech(chunkWords[0].wordIdx);
+    else if (desktop && !receivedBoundary) journalLogRead(text,true);
     focusIndex = chunkWords[chunkWords.length - 1].wordIdx + 1;
     if (ttsSleepStopHere(focusIndex - 1)) return;
     // If a queued utterance is already playing, its onstart will handle the
@@ -11977,7 +12250,7 @@ function startPiperPaintLoop(): void {
         const spanS = (nextStart !== undefined ? nextStart : (piperAudio.duration || t)) - piperWordStarts[idx];
         const durMs = (spanS * 1000) / (piperAudio.playbackRate || 1);
         if (pos === 'visible' && range && rect) paintRange(range, rect, wordIdx, durMs);
-        ttsFollow(pos, rect, range);
+        ttsFollow(pos, rect, range, wordIdx);
         focusIndex = wordIdx;
       }
     }
@@ -12094,6 +12367,7 @@ function playPreparedPiperChunk(prepared: PreparedPiperChunk): void {
   // of timeupdate — so the highlight lands within one frame of the
   // spoken word instead of trailing by up to ~250ms.
   piperAudio.onplaying = () => {
+    if (studyPdf) followPdfSpeech(prepared.words[0].wordIdx);
     startPiperPaintLoop();
     if (piperPrefetched) return;
     const lastWordIdx = prepared.words[prepared.words.length - 1].wordIdx;
@@ -12296,7 +12570,7 @@ function startCachedPaintLoop(): void {
           if (cls.pos === 'visible' && cls.range && cls.rect) {
             paintRange(cls.range, cls.rect, range.startWordIdx);
           }
-          ttsFollow(cls.pos, cls.rect, cls.range);
+          ttsFollow(cls.pos, cls.rect, cls.range, range.startWordIdx);
           focusIndex = range.startWordIdx;
         }
       }
@@ -12762,7 +13036,9 @@ function wire() {
   });
 
   el.backBtn.addEventListener('click', () => {
+    endDesktopSession();
     closeDrawers();
+    if (desktop && activeFormat==='pdf') cleanupCurrentReader();
     if (currentBook) { currentBook.destroy(); currentBook = null; currentRendition = null; }
     currentBookRecord = null;
     document.removeEventListener('mousemove', onReaderMouseMove);
@@ -12826,7 +13102,7 @@ function wire() {
   el.ttsNextBtn.addEventListener('click', (e) => stepTts(+1, e.shiftKey ? 'paragraph' : 'sentence'));
   el.ttsCloseBtn.addEventListener('click', stopTts);
   el.ttsRateSlider.value = String(ttsSettings.rate);
-  el.ttsRateLabel.textContent = `${ttsSettings.rate.toFixed(1)}×`;
+  el.ttsRateLabel.textContent = `${desktop ? ttsSettings.rate : ttsSettings.rate.toFixed(1)}×`;
   el.ttsRateSlider.addEventListener('input', () => {
     setTtsRate(parseFloat(el.ttsRateSlider.value));
   });
@@ -13151,7 +13427,7 @@ function wire() {
   document.addEventListener('pointerdown', (e) => {
     const t = e.target as Node;
     if (!el.selectionPopover.hidden && !el.selectionPopover.contains(t)) hideSelectionPopover();
-    if (!el.dictPopover.hidden && !el.dictPopover.contains(t)) hideDictPopover();
+    if (!desktop?.pinned() && !el.dictPopover.hidden && !el.dictPopover.contains(t)) hideDictPopover();
     if (!el.footnotePopover.hidden && !el.footnotePopover.contains(t)) hideFootnotePopover();
   });
 
@@ -13192,8 +13468,10 @@ function wire() {
   // Keyboard nav
   document.addEventListener('keyup', (e) => {
     if (el.html.dataset.screen !== 'reader') return;
+    if (desktopJournal && !el.journalModal.hidden) return;
     const tag = (e.target as HTMLElement)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (desktop && (tag === 'SELECT' || (e.key === ' ' && tag === 'BUTTON'))) return;
     // Skip when a modifier is held so we don't collide with browser/OS shortcuts.
     if (e.ctrlKey || e.metaKey || e.altKey) return;
 
@@ -13201,6 +13479,7 @@ function wire() {
     // pauses/resumes and ←/→ step by one word. Otherwise those keys keep
     // their normal reader-nav meaning.
     if (e.key === 'f' || e.key === 'F') {
+      if (studyPdf) {studyPdf.focus();return;}
       if (isFocusModeOn()) stopFocusMode();
       else { if (isTtsOn()) stopTts(); startFocusMode(); }
       return;
@@ -13248,6 +13527,10 @@ function wire() {
     }
 
     // Typography shortcuts
+    if (studyPdf && ['-','_','=','+'].includes(e.key)) {
+      studyPdf.zoom(currentPdfZoom+('-_'.includes(e.key)?-10:10));
+      return;
+    }
     if (e.key === '-' || e.key === '_')      bumpFontSize(-10);
     else if (e.key === '=' || e.key === '+') bumpFontSize(+10);
     else if (e.key === '[')                  bumpMargin(-1); // narrower
@@ -13650,6 +13933,10 @@ sync = (import.meta.env.VITE_SYNC_URL && import.meta.env.VITE_FIREBASE_API_KEY)
       {
         books: () => syncedBooks().map(b => b.contentKey!),
         items: syncItems,
+        pdfStudy: import.meta.env.TAURI_ENV_PLATFORM !== 'ios' && import.meta.env.TAURI_ENV_PLATFORM !== 'android' ? async files => {
+          const { pdfStudy } = await import('./pdf/sync');
+          return pdfStudy(syncedBooks().filter(b => bookFormatOf(b) === 'pdf'), files);
+        } : undefined,
         fileFor: async key => {
           const rec = library.find(b => b.contentKey === key && !b.cloudOnly && b.storedRelPath);
           if (!rec) return null;
@@ -13704,7 +13991,9 @@ function refreshFeedStatus(email: string): void {
   sync.feedStatus().then(showFeedStatus).catch(() => showFeedStatus(null));
 }
 
+let checkLiveAccount:(()=>void)|undefined;
 function renderSyncSettings(): void {
+  checkLiveAccount?.();
   if (!sync) return;
   const email = sync.email;
   if (!email) {
@@ -13719,6 +14008,8 @@ function renderSyncSettings(): void {
   $<HTMLElement>('sync-signed-in').hidden = !email;
   if (!email) return;
   $('sync-account').textContent = email;
+  $<HTMLInputElement>('sync-pdf').checked = sync.pdfEnabled;
+  $<HTMLInputElement>('sync-pdf').disabled = sync.busy;
   const status = $<HTMLElement>('sync-status');
   const { lastSyncAt, lastError } = sync.status();
   status.classList.toggle('is-ok', !lastError && !!lastSyncAt);
@@ -13731,6 +14022,25 @@ function renderSyncSettings(): void {
 
 function wireSync(): void {
   if (!sync) return;
+  if (import.meta.env.TAURI_ENV_PLATFORM !== 'ios' && import.meta.env.TAURI_ENV_PLATFORM !== 'android') {
+    $('sync-pdf-option').hidden = false;
+    void import('./connect/live').then(({installLive})=>{
+      if(!sync)return;
+      checkLiveAccount=installLive(sync,'desktop',()=>{
+        if(!currentBookRecord||el.html.dataset.screen!=='reader'||currentBookRecord.newsTemp)return null;
+        return {
+          record:currentBookRecord,format:activeFormat,chapter:el.progressChapter.textContent||currentChapterLabel,
+          location:currentLocationCfi||currentBookRecord.lastCfi||'',page:currentPdfPage,total:pdfTotalPages,
+          epub:currentBook,rendition:currentRendition,viewer:el.viewer,root:currentTextElement,
+          pdf:studyPdf?.access,pdfText:getPdfPageText
+        };
+      });
+    });
+    const pdf = $<HTMLInputElement>('sync-pdf');
+    pdf.onchange = () => sync?.setPdfEnabled(pdf.checked);
+    void import('./pdf/sync').then(({ watchStudy }) =>
+      watchStudy(() => { if (sync?.pdfEnabled) sync.noteChanged(); }));
+  }
   $<HTMLElement>('settings-sync-nav').hidden = false;
   $<HTMLElement>('settings-sync').hidden = false;
   const email = $<HTMLInputElement>('sync-email');
@@ -13866,4 +14176,171 @@ function boot() {
   window.setTimeout(() => { void backfillContentKeys(); }, 3000);
 }
 
-boot();
+let desktop: typeof import('./desktop') | undefined;
+
+async function startReader() {
+  if (import.meta.env.TAURI_ENV_PLATFORM !== 'ios' && import.meta.env.TAURI_ENV_PLATFORM !== 'android'
+      && !IS_IOS && !IS_PHONE && !/Android/i.test(navigator.userAgent)) {
+    desktop = await import('./desktop');
+    desktop.install({
+      render: renderLibrary,
+      refresh: () => { refreshHighlightColors(); applyReaderSettings(); },
+      notify: toast,
+      chat: openChat,
+      // Same estimate used for the chapter's remaining time. Stay within the current section.
+      skip: seconds => stepTts(Math.round(seconds * 165 * ttsSettings.rate / 60), 'word'),
+      translate: async word => {
+        const question = 'Give a concise Sinhala translation of the English word "' + word + '". Answer in Sinhala only.';
+        if (isCloudReady()) return cloudComplete(question, 120);
+        const model = currentLlmModel();
+        if (!model || !isLlmReady()) throw new Error('Set up a local model or Cloud AI in Settings first.');
+        return withTimeout(invoke<string>('llm_chat_reply', {
+          passage: word, history: [], question, modelPath: model.path, maxTokens: 120,
+        }), 60000, 'Translation timed out.');
+      },
+    });
+  }
+  boot();
+  if (import.meta.env.TAURI_ENV_PLATFORM !== 'ios' && import.meta.env.TAURI_ENV_PLATFORM !== 'android' && desktop) {
+    void import('./connect').then(({ installConnect, passage, activeEpub, percent, documentText, cleanImageLinks }) => installConnect({
+      notify: toast,
+      journal:journalView,
+      readText:readTextView,
+      workspace:{
+        select:setJournalDay,
+        logDays:()=>[...new Set([...Object.keys(readText),...Object.keys(readTextRemote).map(k=>k.slice(0,10))])],
+        annotations:()=>{
+          const items:import('./connect/memory').Item[]=[];
+          for (const rec of library) {
+            if (rec.newsTemp) continue;
+            const book={bookId:rec.id,title:rec.title};
+            const marks=load<BookMarks>(KEY_MARKS(rec.id),{bookmarks:[],highlights:[]});
+            for (const mark of [...marks.highlights,...marks.bookmarks]) {
+              if (!mark.text || !mark.createdAt) continue;
+              items.push({...book,day:dayKey(new Date(mark.createdAt)),kind:'color' in mark?'Highlight':'Note',
+                text:mark.text,chapter:mark.chapter,location:mark.cfi});
+            }
+            for (const w of load<VocabJournal>(KEY_VOCAB(rec.id),{words:[]}).words) {
+              if (w.createdAt) items.push({...book,day:dayKey(new Date(w.createdAt)),kind:'Vocabulary',chapter:w.chapter,
+                text:[w.displayWord || w.word,plainText(w.definition || ''),w.context].filter(Boolean).join(' · ')});
+            }
+          }
+          return items;
+        },
+        backup:async json=>{
+          const path=await saveDialog({defaultPath:'read-journal-'+dayKey()+'.json',filters:[{name:'JSON',extensions:['json']}]});
+          if (!path) return false;
+          await writeFile(path,new TextEncoder().encode(json));
+          return true;
+        },
+        open:async item=>{
+          const rec=library.find(b=>b.id===item.bookId);
+          if (!rec) throw new Error('Unavailable');
+          closeJournal();
+          if (currentBookRecord!==rec || el.html.dataset.screen!=='reader') await openFromLibrary(rec);
+          if (currentBookRecord!==rec) throw new Error('Unavailable');
+          if (item.location) {navigateToCfi(item.location);return;}
+          if (currentTextElement && item.text && item.kind!=='Title') {
+            const full=textNodesOf(currentTextElement).map(n=>n.data).join('');
+            const start=full.indexOf(item.text.slice(0,64));
+            if (start>=0) {navigateToCfi(TEXT_ANCHOR+start+'-'+(start+1));return;}
+          }
+          const target=flatToc.find(t=>t.label===item.chapter);
+          if (target && currentRendition) await currentRendition.display(resolveSpineHref(target.href));
+          else if (target && currentTextElement) document.getElementById(target.href)?.scrollIntoView();
+          else if (item.kind!=='Title') toast('Opened the book at its saved position. No passage location was recorded.');
+        },
+      },
+      pdf:()=>el.html.dataset.screen==='reader'?studyPdf?.access:undefined,
+      scrollPosition:()=>{
+        if (!currentBookRecord || el.html.dataset.screen!=='reader' ||
+            ttsOn || focusModeOn || Date.now()-lastActiveAt>=15000) return null;
+        if (activeFormat==='pdf') return studyPdf?.access.stamp()??null;
+        const view=currentTextElement || el.viewer.querySelector<HTMLElement>('.epub-container');
+        if (!view || !view.clientHeight || !view.clientWidth) return null;
+        return JSON.stringify([currentBookRecord.id,currentLocationCfi,view.scrollTop,view.scrollLeft,
+          view.clientHeight,view.clientWidth,view.scrollHeight,view.scrollWidth]);
+      },
+      openId:()=>el.html.dataset.screen==='reader' ? currentBookRecord?.id : undefined,
+      context: async scope => {
+        const book = currentBookRecord;
+        if (!book || el.html.dataset.screen !== 'reader') return null;
+        const location = currentLocationCfi || book.lastCfi || '';
+        const info = {
+          bookId: book.id, title: book.title, author: book.author, format: activeFormat,
+          chapter: el.progressChapter.textContent || currentChapterLabel,
+          progress: percent(book.progress || 0), progressBasis:'saved', location,
+        };
+        if (activeFormat === 'pdf') {
+          const page = currentPdfPage;
+          if (scope === 'metadata') return { ...info, page };
+          if (studyPdf && scope!=='chapter') return {...info,page,basis:scope==='selection'?'selection':'visible',
+            ...studyPdf.access.visible(scope==='selection')};
+          if (scope === 'selection') throw new Error('Native PDF selections are unavailable. Use page scope.');
+          const content = await currentChatPassage(scope);
+          if (currentBookRecord !== book || page !== currentPdfPage) throw new Error('Reading position changed. Try again.');
+          const text = cleanImageLinks(content.text);
+          return { ...info, page, basis:scope==='chapter'?'pdf-excerpt':'page', text: text.slice(0,24000), truncated:scope==='chapter' || content.truncated || text.length>24000 };
+        }
+        if (activeFormat==='epub') {
+          const epub=currentBook, reader=currentRendition;
+          if (!epub || !reader) throw new Error('EPUB still loading.');
+          const nav=await epub.loaded.navigation;
+          if (reader!==currentRendition) throw new Error('Book changed. Try again.');
+          const active=activeEpub(epub,reader,el.viewer,nav.toc);
+          const cfi=ttsOwnsProgress() && book.lastCfi || active.cfi;
+          const pct=cfi && (epub.locations as any).total ? epub.locations.percentageFromCfi(cfi) : NaN;
+          const meta={...info,chapter:active.chapter,location:cfi || location,section:active.page.index+1,
+            savedProgress:info.progress,progress:Number.isFinite(pct)?percent(pct):info.progress,
+            progressBasis:Number.isFinite(pct)?'live':'saved'};
+          if (scope==='metadata') return meta;
+          const result=scope==='chapter'?await active.readChapter():passage(active.page,scope);
+          if (reader!==currentRendition) throw new Error('Book changed. Try again.');
+          return {...meta,...result};
+        }
+        if (scope==='metadata') return info;
+        const root=currentTextElement;
+        if (!root) throw new Error('Document still loading.');
+        return {...info,...(scope==='chapter'?{text:documentText(root),basis:'document'}:
+          passage({root,x:0,y:0,bounds:root.getBoundingClientRect()},scope))};
+      },
+      document: async (title, markdown) => {
+        const bytes = new TextEncoder().encode(markdown);
+        const contentKey = await sha256Key(bytes);
+        const existing = library.find(b => b.contentKey === contentKey && !b.newsTemp);
+        if (existing) return existing.id;
+        const id = safeUuid();
+        const now = Date.now();
+        const rel = `${BOOKS_DIR}/${id}.md`;
+        await ensureBooksDir();
+        await writeFile(rel, bytes, { baseDir: BaseDirectory.AppData });
+        const record: BookRecord = {
+          id, title, author: 'Read Connect', filePath: `connect:${id}`, storedRelPath: rel, contentKey,
+          coverDataUrl: null, lastCfi: null, progress: 0, addedAt: now, updatedAt: now, format: 'md',
+        };
+        library.push(record);
+        try { saveLibraryRecords(); }
+        catch {
+          library.splice(library.indexOf(record),1);
+          await remove(rel, {baseDir:BaseDirectory.AppData}).catch(() => {});
+          throw new Error('Could not save the document. Check local storage.');
+        }
+        sync?.noteChanged(4000);
+        if (el.html.dataset.screen === 'library') renderLibrary();
+        return id;
+      },
+      visit: async source => {
+        const book = library.find(b => b.id === source.bookId);
+        if (!book) throw new Error('Book unavailable');
+        if (currentBookRecord !== book || el.html.dataset.screen !== 'reader') await openFromLibrary(book);
+        if (currentBookRecord !== book) throw new Error('Could not open book');
+        if (source.location) navigateToCfi(source.location);
+      },
+    })).then(panel=>{
+      desktopJournal=panel;
+      if (!el.journalModal.hidden) renderJournal();
+    }).catch(err => console.warn('Read Connect could not start',err));
+  }
+}
+
+void startReader();
