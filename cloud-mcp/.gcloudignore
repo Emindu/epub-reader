@@ -9,3 +9,10 @@
 !inbox.mjs
 !knowledge.mjs
 !reviews.mjs
+!semantic.mjs
+!extract.mjs
+!encoder.mjs
+!model/
+!model/model_quantized.onnx
+!model/tokenizer.json
+!model/tokenizer_config.json

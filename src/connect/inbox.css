@@ -47,3 +47,7 @@
 .ci-dialog .ci-editor textarea {min-height:70px;resize:vertical}
 .ci-dialog .ci-answer {margin:12px 0 20px;padding:1px 16px;background:var(--surface);border-left:3px solid var(--accent)}
 .ci-dialog summary {cursor:pointer}
+.ci-dialog .ci-index {background:var(--surface);border:1px solid var(--border);border-radius:14px;margin-top:15px;padding:14px}
+.ci-dialog .ci-index p {font-size:14px;margin:5px 0}
+.ci-dialog .ci-index .ci-controls {margin:8px 0 0}
+.ci-dialog select {color:inherit;background:var(--surface);border:1px solid var(--border);padding:10px;border-radius:10px}

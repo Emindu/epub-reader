@@ -9772,3 +9772,26 @@ function boot() {
 }
 
 boot();
+
+// Reuse the reader's existing controls and keyboard handlers at narrow widths.
+const mobileTools=document.getElementById('mobile-tools')!;
+const toolsPanel=document.getElementById('reader-tools')!;
+const compactReader=matchMedia('(max-width: 900px)');
+function closeMobileTools(){
+  mobileTools.setAttribute('aria-expanded','false');
+}
+mobileTools.onclick=()=>{
+  mobileTools.setAttribute('aria-expanded',String(mobileTools.getAttribute('aria-expanded')!=='true'));
+};
+document.addEventListener('click',event=>{
+  if(!mobileTools.contains(event.target as Node))closeMobileTools();
+});
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&mobileTools.getAttribute('aria-expanded')==='true'){
+    closeMobileTools();mobileTools.focus();
+  }
+});
+compactReader.addEventListener('change',closeMobileTools);
+for(const control of toolsPanel.querySelectorAll('button')){
+  if(control.title)control.dataset.mobileLabel=control.title.split(' — ')[0].replace(/ \(.*$/,'');
+}

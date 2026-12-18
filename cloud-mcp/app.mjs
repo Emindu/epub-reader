@@ -1,3 +1,6 @@
+import {checkEncoder} from './encoder.mjs';
+import {semanticRoutes} from './semantic.mjs';
+import {passages} from './knowledge.mjs';
 import {knowledgeRoutes,due} from './reviews.mjs';
 import {inbox} from './inbox.mjs';
 import {liveBridge} from './live.mjs';
@@ -14,9 +17,18 @@ export function createApp(config){
     next();
   });
   app.get('/health',(_,res)=>res.json({ok:true}));
+  let ready;
+  app.get('/health/semantic',async(_,res)=>{
+    if(!config.db.semantic)return res.sendStatus(503);
+    ready??=Promise.all([checkEncoder(),config.db.semantic.probe(),import('./extract.mjs')])
+      .then(()=>true).catch(()=>false);
+    const ok=await ready;
+    res.status(ok?200:503).json({ok});
+  });
   const live=liveBridge(app,config);
   const send=inbox(app,config.grants,config.db);
   knowledgeRoutes(app,config);
+  semanticRoutes(app,config,passages);
   app.use(express.json({limit:'128kb'}),express.urlencoded({extended:false,limit:'16kb'}));
   const auth=installAuth(app,config);
   app.all('/mcp',(req,res,next)=>{
