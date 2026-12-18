@@ -1,0 +1,84 @@
+/* Only URL imports receive the editorial layout. The scroller occupies the
+   full stage while the copy and illustrations share a centered reading column. */
+.reader-stage:has(.web-article) .viewer {
+  max-width:none;
+  width:100%;
+  padding:0;
+  position:relative;
+}
+.reader-stage:has(.web-article) .edge-nav:not(:hover):not(:focus-visible) {opacity:0}
+.viewer:has(> .web-article)::after {
+  content:"";
+  position:absolute;
+  inset:0 0 auto;
+  height:3px;
+  background:var(--accent);
+  transform-origin:left;
+  transform:scaleX(var(--article-progress,0));
+  pointer-events:none;
+}
+.text-reader-container.web-article {
+  max-width:none;
+  --copy-width:min(46rem,calc(var(--reader-measure) - 2 * var(--reader-margin)));
+  --gutter:clamp(18px,min(var(--reader-margin),6vw),8rem);
+  padding:clamp(5.5rem,10vh,8rem) max(var(--gutter),calc((100% - var(--copy-width)) / 2)) max(6rem,var(--reader-bottom-pad,4rem));
+  scrollbar-gutter:stable both-edges;
+  overflow-wrap:anywhere;
+  scroll-padding-top:5rem;
+}
+.web-article .article-headline {
+  font:600 2.65em/1.08 var(--font-display);
+  letter-spacing:-.035em;
+  text-wrap:balance;
+  margin-block:0 .38em;
+}
+.web-article .article-headline::before {
+  content:'Article  /  ' attr(data-read-time);
+  display:block;
+  color:var(--text-muted);
+  font:600 12px/1.3 var(--font-ui);
+  text-transform:uppercase;
+  letter-spacing:.13em;
+  white-space:pre;
+  padding-inline-start:44px;
+  margin-bottom:20px;
+  background:linear-gradient(var(--accent),var(--accent)) no-repeat left center / 32px 2px;
+}
+.web-article .article-byline {
+  font:500 15px/1.65 var(--font-ui);
+  color:var(--text-muted);
+  padding-bottom:22px;
+  border-bottom:1px solid var(--border);
+  margin-block:0 26px;
+}
+.web-article .article-byline em {font-style:normal}
+.web-article .article-byline a {color:var(--text);text-decoration:none}
+.web-article .article-byline a::after {content:' ↗';font-size:.85em}
+.web-article .article-repeated-author {display:none}
+.web-article p {margin-block:0 1.12em; text-wrap:pretty}
+.web-article .article-hero {margin-block:0 1.5em;line-height:0}
+.web-article img {display:block;margin:1.4em auto;border-radius:10px;height:auto;max-width:100%}
+.web-article .article-hero img {margin-block:0}
+.web-article .article-lead {font-size:1.08em}
+.web-article a {
+  color:inherit;
+  text-decoration:underline;
+  text-decoration-color:color-mix(in srgb,var(--accent) 45%,transparent);
+  text-decoration-thickness:1px;
+  text-underline-offset:.18em;
+}
+.web-article a:is(:hover,:focus-visible) {color:var(--accent);text-decoration-color:currentColor}
+.web-article :is(h2,h3,h4) {line-height:1.2;text-wrap:balance;letter-spacing:-.02em;margin-block:1.65em .55em}
+.web-article h2 {font-size:1.55em}
+.web-article blockquote {padding-inline-start:1.1em;border-left:3px solid var(--accent);color:inherit;font-style:italic}
+.web-article :is(ul,ol) {padding-inline-start:1.35em;margin-block:1em}
+.web-article li {margin-bottom:.45em}
+.web-article table {display:block;overflow-x:auto}
+.web-article hr {border:0;border-top:1px solid var(--border);margin-block:2.3em}
+@media (max-width:700px) {
+  .text-reader-container.web-article {scrollbar-gutter:auto;padding-block-start:5rem}
+  .web-article .article-headline {font-size:2em;line-height:1.12}
+  .web-article .article-headline::before {font-size:11px;margin-bottom:15px}
+  .web-article .article-byline {font-size:14px;padding-bottom:15px;margin-bottom:20px}
+  .web-article .article-lead {font-size:1.03em}
+}
