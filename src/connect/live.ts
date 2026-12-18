@@ -1,3 +1,4 @@
+import {installInbox,type InboxHooks} from './inbox';
 import type {Book,Rendition} from 'epubjs';
 import type {Sync} from '../sync';
 import {activeEpub} from './epub';
@@ -51,7 +52,13 @@ async function capture(r:Reader,scope:Scope){
 }
 
 // Permissions are deliberately in memory and scoped to this app window/account.
-export function installLive(sync:Pick<Sync,'readerAccount'|'liveRequest'>,device:'desktop'|'web',read:()=>Reader|null){
+export function installLive(sync:Pick<Sync,'readerAccount'|'liveRequest'>,device:'desktop'|'web',read:()=>Reader|null,hooks:InboxHooks){
+  const checkInbox=installInbox(sync,hooks,async()=>{
+    const reader=read();
+    if(!reader)return;
+    const context=await capture(reader,'metadata');
+    if(context&&reader.record===read()?.record)return {...context,record:reader.record};
+  });
   const field=document.getElementById('live-sharing')!;
   const enabled=field.querySelector<HTMLInputElement>('#live-enabled')!;
   const page=field.querySelector<HTMLInputElement>('#live-page')!;
@@ -140,5 +147,5 @@ export function installLive(sync:Pick<Sync,'readerAccount'|'liveRequest'>,device
   enabled.onchange=page.onchange=selection.onchange=start;
   window.addEventListener('pagehide',reset);
   window.addEventListener('storage',event=>{if(event.key==='read.sync.auth'&&(!event.newValue||JSON.parse(event.newValue).uid!==account))reset();});
-  return ()=>{if(account!==sync.readerAccount)reset();};
+  return ()=>{checkInbox();if(account!==sync.readerAccount)reset();};
 }
