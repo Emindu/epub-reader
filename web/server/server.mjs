@@ -97,7 +97,7 @@ const server = http.createServer(async(req, res) => {
   let pathname;
   try{pathname=new URL(req.url,'http://local').pathname;decodeURIComponent(pathname);}
   catch{res.statusCode=400;return res.end('Invalid URL');}
-  if(process.env.K_SERVICE&&pathname==='/api/article'){
+  if(process.env.K_SERVICE&&(pathname==='/api/article'||pathname==='/api/feed')){
     if(!await allowedImporter(req).catch(()=>false)){
       res.statusCode=401;
       return res.end('Sign in to Read in Settings → Sync before importing articles.');
