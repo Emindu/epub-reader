@@ -37,7 +37,10 @@ function* extract(r){
       yield {book:r.book.slice(prefix.length),chapter:'Page '+m.page,text:[str(m.text),str(m.note)].join(' ')};
     }catch{return;}
   }else if(['highlight','bookmark','vocab'].includes(r.kind)&&r.book!=='*'){
-    yield {book:r.book,chapter:d.chapter,text:[d.text,d.note,d.word,d.context,str(d.definition).replace(/<[^>]*>/g,' ')].map(str).join(' ')};
+      // Dictionary definitions are reference material, not evidence read from
+      // the book. They also introduce unrelated locations and filler topics.
+      yield {book:r.book,chapter:r.kind==='vocab'?'Vocabulary':d.chapter,
+        text:[d.text,d.note,d.word,d.context].map(str).join(' ')};
   }
 }
 export function* passages(row){

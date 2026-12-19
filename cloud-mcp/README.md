@@ -73,6 +73,8 @@ Use Node 24 and set ONNXRUNTIME_NODE_INSTALL=skip during npm ci and Cloud Build 
 
 Limits per account are 10,000 source records, 30,000 indexed passages and 1,000 graph books. Files must be synced, at most 64 MiB and extractable as EPUB, Markdown, TXT or text PDF. No OCR or DRM handling. PDF extraction supports up to 2,500 pages, EPUB text resources up to 32 MiB expanded, and each book up to 12,000 chunks. Skipped files retry after an hour. MiniLM is English-oriented, with a 256-token input window. Search similarity and graph links are suggestions to verify against citations.
 
+Cloud MCP also exposes get_document_text, get_book_outline and search_in_book for indexed library files, with numeric passage cursors. Indexing must be enabled and complete for the requested book. get_status describes cloud sync and index state. liveReader is reported as unknown because the cloud service cannot see an open desktop window. get_index_status reports index progress directly.
+
 ## Cost controls
 
 - Index scans bootstrap the existing snapshot once, then follow the per-user Firestore sync sequence. Changes are processed in pages of 1,000, including deletions. Idle scans do not rewrite the snapshot.
