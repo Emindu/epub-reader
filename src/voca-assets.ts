@@ -20,7 +20,10 @@ const FILES = (manifest as { files: AssetFile[] }).files;
 /** Progress while a pack downloads: bytes so far of the pack's missing files. */
 export type DownloadProgress = (done: number, total: number) => void;
 
-const useBundled = import.meta.env.DEV && !import.meta.env.VITE_VOCA_DOWNLOAD;
+// The browser web app serves the voice files from its own `/voca/` path.
+// Only a real Tauri runtime can use the device-side downloader and `vocafs`.
+const isTauriRuntime = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+const useBundled = !isTauriRuntime || (import.meta.env.DEV && !import.meta.env.VITE_VOCA_DOWNLOAD);
 
 /** Bytes a pack needs in all (for "download 58 MB?" style messages). */
 export const vocaPackSize = (pack: VocaPack): number =>
