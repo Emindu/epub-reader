@@ -51,3 +51,9 @@
 .ci-dialog .ci-index p {font-size:14px;margin:5px 0}
 .ci-dialog .ci-index .ci-controls {margin:8px 0 0}
 .ci-dialog select {color:inherit;background:var(--surface);border:1px solid var(--border);padding:10px;border-radius:10px}
+.ci-dialog .ci-usage {margin-top:20px}
+.ci-dialog .ci-usage h4 {margin:20px 0 8px;color:var(--accent)}
+.ci-dialog .ci-usage .ci-controls {justify-content:space-between;margin:9px 0 0;font-size:14px;font-variant-numeric:tabular-nums}
+.ci-dialog .ci-usage progress {height:10px;display:block}
+.ci-dialog .ci-usage details {margin-top:14px}
+.ci-dialog .ci-usage p {font-size:13px}

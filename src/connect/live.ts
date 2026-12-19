@@ -117,6 +117,8 @@ export function installLive(sync:Pick<Sync,'readerAccount'|'liveRequest'>,device
       if(result.ok&&valid())status.textContent='Last shared '+request.scope+' with '+
         (request.client==='read-claude'?'Claude':'ChatGPT')+' at '+new Date().toLocaleTimeString();
     }
+    // Stay comfortably below the relay's 12-second request lifetime.
+    let empty=0,failures=0;
     async function poll(){
       if(!valid())return;
       let delay=3000;
@@ -127,14 +129,17 @@ export function installLive(sync:Pick<Sync,'readerAccount'|'liveRequest'>,device
           const {requests}=await response.json();
           if(!valid())return;
           if(!status.textContent?.startsWith('Last shared'))status.textContent='Listening for requests from connected clients.';
+          failures=0;
+          empty=requests.length?0:Math.min(empty+1,8);
+          delay=requests.length?1500:Math.min(7000,3000+Math.floor(empty/2)*1000);
           for(const request of requests as Request[])await answer(request);
         }else{
           status.textContent='Sharing enabled. Open a book to respond to requests.';
-          delay=1000;
+          empty=0;delay=1000;
         }
       }catch{
         if(valid())status.textContent='Live connection unavailable. Retrying…';
-        delay=5000;
+        delay=Math.min(30000,5000*2**Math.min(3,failures++));
       }finally{
         if(valid())window.setTimeout(poll,delay);
       }

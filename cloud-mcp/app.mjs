@@ -1,3 +1,4 @@
+import {usageRoutes} from './usage.mjs';
 import {checkEncoder} from './encoder.mjs';
 import {semanticRoutes} from './semantic.mjs';
 import {passages} from './knowledge.mjs';
@@ -27,6 +28,7 @@ export function createApp(config){
   });
   const live=liveBridge(app,config);
   const send=inbox(app,config.grants,config.db);
+  usageRoutes(app,config);
   knowledgeRoutes(app,config);
   semanticRoutes(app,config,passages);
   app.use(express.json({limit:'128kb'}),express.urlencoded({extended:false,limit:'16kb'}));

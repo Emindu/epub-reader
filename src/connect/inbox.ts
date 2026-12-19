@@ -40,7 +40,7 @@ export function installInbox(sync:Pick<Sync,'readerAccount'|'liveRequest'>,hooks
   const content=node('section');
   let account:string|undefined,controller:AbortController|undefined;
   let drafts:Draft[]=[],enabled=false,busy=false;
-  let tab:'pending'|'saved'|'knowledge'|'review'='pending';
+  let tab:'pending'|'saved'|'knowledge'|'review'|'usage'='pending';
   function valid(){return dialog.open&&account&&sync.readerAccount===account&&!controller?.signal.aborted;}
   function check(){
     index.reset();
@@ -90,6 +90,37 @@ export function installInbox(sync:Pick<Sync,'readerAccount'|'liveRequest'>,hooks
     if(!valid()||controller!==session)throw Error('Session ended.');
     return data;
   }
+  async function showUsage(){
+    const session=controller;
+    if(!valid()||!session)return;
+    const response=await sync.liveRequest('usage',{},session.signal);
+    if(!response.ok)throw Error('Cloud usage is unavailable. Reading and sync are unaffected.');
+    const data:{asOf:number;metrics:Record<string,Record<string,number>>}=await response.json();
+    if(!valid()||session!==controller||tab!=='usage')return;
+    const fmt=new Intl.NumberFormat(undefined,{maximumFractionDigits:1});
+    const report=node('div','','ci-usage');
+    const when=new Date(data.asOf).toLocaleString(undefined,{timeZone:'America/Los_Angeles',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+    report.append(node('h3','Cloud usage'),node('p','Read project · '+when+' Pacific · Updates every 15 minutes on request'));
+    function meter(key:string,label:string,limit:number){
+      const number=Object.values(data.metrics[key]).reduce((a,b)=>a+b,0);
+      const row=node('div','','ci-controls');
+      row.append(node('strong',label),node('span',fmt.format(number)+' / '+fmt.format(limit)));
+      const bar=node('progress');bar.setAttribute('aria-label',label);
+      bar.max=limit;bar.value=number;
+      report.append(row,bar);
+    }
+    report.append(node('h4','Cloud Run this month'));
+    meter('requests','Requests',2000000);
+    meter('cpu','vCPU seconds',180000);
+    meter('memory','GiB seconds',360000);
+    const services=node('details');services.append(node('summary','Requests by service'));
+    for(const [name,n] of Object.entries(data.metrics.requests))services.append(node('p',name+' · '+fmt.format(n)));
+    report.append(services,node('h4','Firestore today'));
+    meter('reads','Document reads',50000);
+    meter('writes','Document writes',20000);
+    report.append(node('p','Approximate usage against free allowances. Cloud Run allowances are shared across the billing account. Metrics may lag. Storage, network and other charges are excluded. The $5 monthly budget sends alerts and does not stop spending.'));
+    content.append(report);status.textContent='';
+  }
   function open(){
     if(!sync.readerAccount||dialog.open)return;
     clear();
@@ -109,8 +140,9 @@ export function installInbox(sync:Pick<Sync,'readerAccount'|'liveRequest'>,hooks
       b.setAttribute('aria-pressed',String(t===tab));return b;
     };
     nav.append(choose('pending','Pending · '+drafts.length),choose('saved','My maps & plans'));
-    nav.append(choose('knowledge','Knowledge'),choose('review','Review'));
+    nav.append(choose('knowledge','Knowledge'),choose('review','Review'),choose('usage','Usage'));
     content.append(nav);
+    if(tab==='usage')return void run(showUsage);
     if(tab==='knowledge'){index.mount(content);return knowledge(content,status,cloud,run);}
     if(tab==='review')return review(content,status,cloud,run);
     if(tab==='pending'){

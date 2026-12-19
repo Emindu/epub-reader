@@ -39,6 +39,7 @@ const reviews={
   async write(user,generation,cards){assert.equal(user,uid);assert.equal(generation,1);savedCards=cards;}
 };
 const relay=createApp({issuer,apiKey:'fake',allowed:new Set([uid]),db:memory,reviews,grants,
+  usage:async()=>({asOf:Date.now(),metrics:{requests:{'read-web':420},cpu:{all:13},memory:{all:27},reads:{all:601},writes:{all:3}}}),
   verify:async t=>({uid:t==='fake'?uid:'denied'})}).listen(0,'127.0.0.1');
 await new Promise(r=>relay.once('listening',r));
 const base='http://127.0.0.1:'+relay.address().port;
@@ -63,7 +64,7 @@ try{
         const req=route.request();
         if(req.url().startsWith(origin+'/'))return route.continue();
         const path=new URL(req.url()).pathname;
-        if(!['/live/inbox','/live/knowledge','/live/semantic'].includes(path))return route.abort();
+        if(!['/live/inbox','/live/knowledge','/live/semantic','/live/usage'].includes(path))return route.abort();
         const headers={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'Content-Type, Authorization'};
         if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
         const res=await fetch(base+path,{method:'POST',headers:{origin:web?cloud:'http://tauri.localhost',
@@ -116,6 +117,11 @@ try{
       await click('Review');await click('Show answer');await click('Good · 1 day');
       await panel.getByText('0 due · 1 saved').waitFor();
       if(web)await page.setViewportSize({width:375,height:812});
+      await click('Usage');
+      await panel.getByText('Cloud usage').waitFor();
+      assert.equal(await panel.locator('progress').count(),5);
+      assert.equal(await panel.locator('progress').first().evaluate(p=>p.value),420);
+      assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+2));
       await click('Knowledge');
       await click('Enable indexing');
       await panel.getByText(/1 book · 1 passage/).waitFor();

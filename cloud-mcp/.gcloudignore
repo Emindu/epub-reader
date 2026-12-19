@@ -16,3 +16,4 @@
 !model/model_quantized.onnx
 !model/tokenizer.json
 !model/tokenizer_config.json
+!usage.mjs

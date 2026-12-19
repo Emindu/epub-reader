@@ -1,3 +1,4 @@
+import {measure} from './usage.mjs';
 import {gzipSync,gunzipSync} from 'node:zlib';
 import {initializeApp} from 'firebase-admin/app';
 import {getAuth} from 'firebase-admin/auth';
@@ -11,7 +12,7 @@ if(!ISSUER||new URL(ISSUER).origin!==ISSUER||!ISSUER.startsWith('https://')||
    !GRANTS_BUCKET||!BOOKS_BUCKET||GRANTS_BUCKET===BOOKS_BUCKET||!FIREBASE_API_KEY)throw Error('Missing service configuration');
 const allowed=new Set((ALLOWED_UIDS||'').split(',').map(x=>x.trim()).filter(Boolean));
 if(!allowed.size)throw Error('Missing account allowlist');
-initializeApp();
+const firebase=initializeApp();
 const store=getFirestore();
 const items=uid=>store.collection('users').doc(uid).collection('items');
 const bucket=getStorage().bucket(GRANTS_BUCKET);
@@ -40,6 +41,10 @@ const indexBucket=name&&![GRANTS_BUCKET,BOOKS_BUCKET,process.env.REVIEWS_BUCKET]
 const indexFile=uid=>indexBucket.file('minilm-v1/'+digest(uid)+'.gz');
 const db={
   semantic:indexBucket&&{
+    async generation(uid){
+      try{return (await indexFile(uid).getMetadata())[0].generation;}
+      catch(e){if(e.code===404)return 0;throw e;}
+    },
     probe:()=>indexBucket.file('health/probe').exists(),
     async read(uid){
       const file=indexFile(uid);
@@ -56,6 +61,14 @@ const db={
     async erase(uid,generation){
       await indexFile(uid).delete({ifGenerationMatch:generation,ignoreNotFound:true});
     }
+  },
+  async revision(uid){
+    return (await store.collection('users').doc(uid).get()).get('seq')??0;
+  },
+  async changes(uid,since){
+    const rows=await items(uid).where('seq','>',since).orderBy('seq')
+      .select('kind','updatedAt','deleted','seq').limit(1001).get();
+    return rows.docs.map(d=>({...d.data(),id:d.id}));
   },
   async catalog(uid){
     const result=await items(uid).where('kind','in',['book','highlight','bookmark','vocab','readtext'])
@@ -125,4 +138,6 @@ const grants={
   }
 };
 createApp({issuer:ISSUER,apiKey:FIREBASE_API_KEY,allowed,db,grants,reviews,
+  usage:process.env.USAGE_PROJECT?async()=>measure(process.env.USAGE_PROJECT,
+    (await firebase.options.credential.getAccessToken()).access_token):undefined,
   verify:token=>getAuth().verifyIdToken(token)}).listen(Number(PORT)||8080);

@@ -1,0 +1,31 @@
+[
+  {
+    "name": "read-old-untagged",
+    "action": {
+      "type": "Delete"
+    },
+    "condition": {
+      "tagState": "untagged",
+      "packageNamePrefixes": [
+        "read-connect",
+        "read-sync",
+        "read-web"
+      ],
+      "olderThan": "7d"
+    }
+  },
+  {
+    "name": "read-retain-three",
+    "action": {
+      "type": "Keep"
+    },
+    "mostRecentVersions": {
+      "packageNamePrefixes": [
+        "read-connect",
+        "read-sync",
+        "read-web"
+      ],
+      "keepCount": 3
+    }
+  }
+]
