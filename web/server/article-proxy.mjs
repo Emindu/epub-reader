@@ -380,7 +380,7 @@ export function articleMiddleware(req, res, next) {
       res.statusCode = 200;
       res.setHeader('Content-Type', feed ? 'application/xml; charset=utf-8' : 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.end(html);
+      res.end(body);
     })
     .catch(err => send(422, err instanceof Error ? err.message : String(err)));
 }
