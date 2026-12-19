@@ -12,6 +12,30 @@ function status(index){
     remaining:index.todo.length+(index.more?1:0),skipped:records.filter(r=>r.skipped).length,
     links:index.links.length,limited:index.limited,updated:index.updated};
 }
+export async function indexStatus(db,uid){
+  if(!db.semantic)return {enabled:false,available:false};
+  const {index}=await db.semantic.read(uid);
+  return {available:true,...status(index),sourceRecords:index?Object.keys(index.records).length:0};
+}
+export async function document(db,uid,book,{cursor=0,query}={}){
+  const {index}=await db.semantic.read(uid);
+  if(!index)return {indexed:false,enabled:false,passages:[],nextCursor:null};
+  const found=[];
+  for(const [id,record] of Object.entries(index.records)){
+    if(record.kind!=='book')continue;
+    const row=await db.get(uid,id);
+    if(!fresh(row,record)||row.key!==book)continue;
+    for(let n=0;n<record.parts.length;n++){
+      const p=record.parts[n];
+      if(query&&!p.text.toLocaleLowerCase().includes(query.toLocaleLowerCase()))continue;
+      found.push({chapter:p.chapter,source:p.source,text:p.text});
+    }
+    break;
+  }
+  const passages=found.slice(cursor,cursor+12);
+  return {indexed:true,enabled:true,total:found.length,passages,
+    nextCursor:cursor+passages.length<found.length?cursor+passages.length:null};
+}
 
 // Connect each book to its nearest earlier neighbor. Keep representative
 // references, not generated assertions about what the books say.

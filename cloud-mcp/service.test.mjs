@@ -91,8 +91,8 @@ test('authorization, PKCE, client isolation, read-only and draft tools and revoc
   }));
   t.after(()=>client.close());
   const {tools}=await client.listTools();
-  assert.equal(tools.length,19);
-  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,13);
+  assert.equal(tools.length,24);
+  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,18);
   const call=async(name,args={})=>{
     const r=await client.callTool({name,arguments:args});
     assert.ok(!r.isError,JSON.stringify(r.content));

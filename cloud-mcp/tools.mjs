@@ -1,4 +1,5 @@
 import {registerKnowledge} from './knowledge.mjs';
+import {document,indexStatus} from './semantic.mjs';
 import {registerInbox} from './inbox.mjs';
 import {registerLive} from './live.mjs';
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -109,5 +110,33 @@ export function tools(db,uid,ask,send,queue){
   registerLive(server,ask);
   registerInbox(server,send);
   registerKnowledge(server,db,uid,queue);
+  const indexed=z.object({book, cursor:z.number().int().min(0).optional()}).strict();
+  const textResult=async args=>document(db,uid,args.book,{cursor:args.cursor});
+  server.registerTool('get_document_text',{
+    description:'Read full extracted text from a saved, indexed EPUB, PDF, text or Markdown document. Enable semantic indexing in Read first. Continue with the numeric nextCursor. This is stored document text, not proof the reader read it.',
+    inputSchema:indexed,annotations
+  },async args=>({content:[text(await textResult(args))]}));
+  server.registerTool('get_book_outline',{
+    description:'Return section and page headings from an indexed saved document.',
+    inputSchema:z.object({book}).strict(),annotations
+  },async ({book})=>{
+    const result=await document(db,uid,book);
+    return {content:[text({...result,passages:undefined,outline:[...new Set(result.passages.map(p=>p.chapter).filter(Boolean))]})]};
+  });
+  server.registerTool('search_in_book',{
+    description:'Search exact terms inside one indexed saved document. Enable semantic indexing first. Results include source passages.',
+    inputSchema:z.object({book,query:z.string().trim().min(1).max(240),cursor:z.number().int().min(0).optional()}).strict(),annotations
+  },async ({book,query,cursor})=>({content:[text(await document(db,uid,book,{cursor,query}))]}));
+  server.registerTool('get_index_status',{
+    description:'Check whether semantic indexing is enabled and how many books, passages and records are indexed or waiting.',
+    inputSchema:z.object({}).strict(),annotations
+  },async()=>({content:[text(await indexStatus(db,uid))]}));
+  server.registerTool('get_status',{
+    description:'Check cloud sync and semantic index availability. Cloud MCP cannot observe whether a desktop reader is currently open.',
+    inputSchema:z.object({}).strict(),annotations
+  },async()=>{
+    const [rows,index]=await Promise.all([db.list(uid,{kind:'book'},undefined,1),indexStatus(db,uid)]);
+    return {content:[text({service:'Read Connect Cloud',syncAvailable:true,liveReader:'unknown',libraryHasBooks:rows.length>0,index})]};
+  });
   return server;
 }
