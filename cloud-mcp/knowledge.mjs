@@ -68,7 +68,29 @@ const byScore=(a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]);
 
 // Sparse TF-IDF with one relevance-feedback pass. The second pass can
 // retrieve related passages even when none of the query terms occur in them.
-export async function explore(db,uid,{query='',cursor,mode}){
+// A cache hit still checks both durable versions. A sync change or erasure
+// invalidates responses on every Cloud Run instance, even during the TTL.
+const searches=new WeakMap();
+export async function explore(db,uid,args){
+  const {query='',mode,cursor}=args;
+  if(!query||cursor||mode==='classic'||!db.revision||!db.semantic?.generation)return compute(db,uid,args);
+  let key;
+  try{
+    const [seq,generation]=await Promise.all([db.revision(uid),db.semantic.generation(uid)]);
+    key=digest(JSON.stringify([uid,query,seq,generation]));
+  }catch{return compute(db,uid,args);}
+  if(!searches.has(db))searches.set(db,new Map());
+  const cache=searches.get(db);
+  for(const [id,entry] of cache)if(entry.until<=Date.now())cache.delete(id);
+  if(cache.has(key))return cache.get(key).result;
+  const result=await compute(db,uid,args);
+  if(result.mode==='hybrid'){
+    if(cache.size>=64)cache.delete(cache.keys().next().value);
+    cache.set(key,{result,until:Date.now()+300000});
+  }
+  return result;
+}
+async function compute(db,uid,{query='',cursor,mode}){
   const base=await classic(db,uid,{query,cursor});
   if(!db.semantic||cursor||mode==='classic')return base;
   try{return await hybrid(db,uid,query,base);}

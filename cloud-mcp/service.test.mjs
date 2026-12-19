@@ -57,7 +57,8 @@ const db={
 test('authorization, PKCE, client isolation, read-only and draft tools and revocation',async t=>{
   const map=new Map();
   const grants={list:p=>[...map.keys()].filter(k=>k.startsWith(p)),get:k=>map.get(k),put:(k,v)=>map.set(k,v),remove:k=>map.delete(k)};
-  const app=createApp({issuer,liveTimeout:1400,apiKey:'fake',allowed:new Set([uid]),db,grants,reviews,
+  let reports=0;
+  const app=createApp({usage:async()=>({reports:++reports}),issuer,liveTimeout:1400,apiKey:'fake',allowed:new Set([uid]),db,grants,reviews,
     verify:async token=>({uid:token,auth_time:Date.now()/1000})});
   const server=app.listen(0,'127.0.0.1');
   await new Promise(resolve=>server.once('listening',resolve));
@@ -109,6 +110,9 @@ test('authorization, PKCE, client isolation, read-only and draft tools and revoc
   assert.equal((await call('get_pdf_annotation',{book,id})).page,2);
   const live=(path,body,token=uid,origin='https://read-web-82386277894.asia-south1.run.app')=>
     fetch(base+'/live/'+path,{method:'POST',headers:{origin,authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify(body)});
+  assert.equal((await live('usage',{},access_token)).status,401);
+  assert.equal((await live('usage',{},'other')).status,401);
+  for(let n=0;n<2;n++)assert.equal((await (await live('usage',{})).json()).reports,1);
   const inbox=async(action,id)=>(await live('inbox',{action,id})).json();
   const draft={title:'Learn statistics',markdown:'# Start here'};
   const send=()=>client.callTool({name:'send_document',arguments:draft});

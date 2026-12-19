@@ -9,7 +9,7 @@ function status(index){
   if(!index)return {enabled:false};
   const records=Object.values(index.records);
   return {enabled:true,passages:count(index),books:records.filter(r=>r.kind==='book'&&r.parts.length).length,
-    remaining:index.todo.length,skipped:records.filter(r=>r.skipped).length,
+    remaining:index.todo.length+(index.more?1:0),skipped:records.filter(r=>r.skipped).length,
     links:index.links.length,limited:index.limited,updated:index.updated};
 }
 
@@ -46,16 +46,40 @@ function graph(index){
   index.links=links.sort((a,b)=>b.score-a.score);
 }
 
-async function scan(db,uid,index){
-  const rows=await db.catalog(uid);
-  const active=new Map(rows.filter(r=>!r.deleted).map(r=>[r.id,r]));
-  for(const [id,r] of Object.entries(index.records)){
-    if(!fresh(active.get(id),r)||(r.skipped&&Date.now()-r.failedAt>3600000))delete index.records[id];
+const searchable=new Set(['book','highlight','bookmark','vocab','readtext']);
+// Existing snapshots bootstrap once. Capture the sync sequence BEFORE the
+// initial catalog so a concurrent write can only be replayed, never missed.
+export async function scan(db,uid,index){
+  const incremental=db.changes&&Number.isSafeInteger(index.since);
+  let rows;
+  if(incremental){
+    rows=await db.changes(uid,index.since);
+    index.more=rows.length>1000;
+    rows=rows.slice(0,1000);
+    if(rows.length)index.since=rows.at(-1).seq;
+  }else{
+    if(db.revision)index.since=await db.revision(uid);
+    rows=await db.catalog(uid);
+    index.limited=rows.length>=10000;
   }
-  index.limited=rows.length>=10000;
-  index.todo=rows.filter(r=>!r.deleted&&!index.records[r.id]).sort((a,b)=>
+  const changed=new Map(rows.map(r=>[r.id,r]));
+  const retry=[];
+  let removed=false;
+  for(const [id,r] of Object.entries(index.records)){
+    const row=changed.get(id);
+    const expired=r.skipped&&Date.now()-r.failedAt>3600000;
+    if(expired||((row||!incremental)&&(!fresh(row,r)||!searchable.has(row.kind)))){
+      delete index.records[id];removed=true;
+      if(expired&&!row&&incremental)retry.push(id);
+    }
+  }
+  const todo=rows.filter(r=>searchable.has(r.kind)&&!r.deleted&&!index.records[r.id]).sort((a,b)=>
     Number(a.kind==='book')-Number(b.kind==='book')||b.updatedAt-a.updatedAt).map(r=>r.id);
-  if(!index.todo.length)graph(index);
+  const slots=Math.max(0,10000-Object.keys(index.records).length);
+  if(todo.length+retry.length>slots)index.limited=true;
+  index.todo=[...retry,...todo].slice(0,slots);
+  if(removed)graph(index);
+  return !incremental||rows.length>0||removed;
 }
 async function batch(db,uid,index,passages){
   let capacity=Math.min(96,limit-count(index));
@@ -108,11 +132,12 @@ export function semanticRoutes(app,{db},passages){
       }
       const state=index||{records:{},links:[],todo:[]};
       if(action==='step'){
-        if(!state.todo.length)return res.json(status(state));
-        await batch(db,uid,state,passages);
+        if(state.todo.length)await batch(db,uid,state,passages);
+        else if(state.more)await scan(db,uid,state);
+        else return res.json(status(state));
       }else if(!state.todo.length){
         if(action==='scan'&&Date.now()-state.scanned<60000)return res.json(status(state));
-        await scan(db,uid,state);
+        if(!await scan(db,uid,state))return res.json(status(state));
         state.scanned=Date.now();
       }else return res.json(status(state));
       state.updated=Date.now();

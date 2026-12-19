@@ -4,6 +4,7 @@
 //   npm run build && npm start        (PORT defaults to 8080)
 
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -30,6 +31,17 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
+// dist is immutable in a Cloud Run revision. Share in-flight hashes across
+// simultaneous requests without holding model files in the Node heap.
+const tags=new Map();
+async function validator(file){
+  if(!tags.has(file))tags.set(file,(async()=>{
+    const hash=createHash('sha256');
+    for await(const chunk of createReadStream(file))hash.update(chunk);
+    return 'W/"'+hash.digest('base64url')+'"';
+  })().catch(error=>{tags.delete(file);throw error;}));
+  return tags.get(file);
+}
 async function serveStatic(req, res) {
   const pathname = decodeURIComponent(new URL(req.url, 'http://local').pathname);
   let file = path.join(distDir, pathname);
@@ -48,11 +60,17 @@ async function serveStatic(req, res) {
 
   const ext = path.extname(file).toLowerCase();
   res.setHeader('Content-Type', MIME[ext] || 'application/octet-stream');
-  // Hashed build assets can be cached forever; the shell must revalidate.
-  res.setHeader(
-    'Cache-Control',
-    file.includes(`${path.sep}assets${path.sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache'
-  );
+  const hashed=file.includes(path.sep+'assets'+path.sep);
+  const ttl=hashed?'max-age=31536000, immutable':ext==='.html'||ext==='.webmanifest'?'no-cache':'max-age=86400, must-revalidate';
+  res.setHeader('Cache-Control','public, '+ttl);
+  if(!hashed){
+    const tag=await validator(file);
+    res.setHeader('ETag',tag);
+    if(req.headers['if-none-match']?.split(',').some(v=>v.trim()===tag||v.trim()==='*')){
+      res.statusCode=304;return res.end();
+    }
+  }
+  if(req.method==='HEAD')return res.end();
   createReadStream(file)
     .on('error', () => { if (!res.headersSent) res.statusCode = 500; res.end(); })
     .pipe(res);
@@ -96,5 +114,5 @@ const server = http.createServer(async(req, res) => {
 });
 
 server.listen(port, () => {
-  console.log(`Read web app running at http://localhost:${port}`);
+  console.log(`Read web app running at http://localhost:${server.address().port}`);
 });
