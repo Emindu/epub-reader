@@ -16,6 +16,8 @@ import {
   ReadTextChunk, readTextChunks, mergeReadText, parseReadTextKey, LegacyReadChunk, convertLegacyReadChunk,
 } from './platform/journal';
 import { fetchArticleHtml } from './platform/article';
+import { fetchNewsFeedXml } from './platform/news-feed';
+import { initNewsView } from './news-view';
 import { piperStored, piperDownload, piperRemove, piperSynthesize, piperCacheLookup, piperCacheDeleteBook, piperBatchSynthesize, type CachedChapter } from './platform/piper';
 import { WEBLLM_CATALOG, webgpuAvailable, webllmInstall, webllmRemove, normalizeServerUrl, serverListModels, complete, type LlmTarget, type WebLlmModel } from './platform/llm';
 import { explainMessages, examplesMessages, chatMessages } from './platform/prompts';
@@ -8857,6 +8859,20 @@ function wire() {
   });
   el.libraryVocabReviewBtn.addEventListener('click', () => openVocabReview('all'));
 
+  initNewsView({
+    fetchFeed: async url => {
+      const hosted = location.hostname.endsWith('.run.app');
+      const token = hosted && sync?.email ? await sync.articleToken() : undefined;
+      return fetchNewsFeedXml(url, token);
+    },
+    openArticle: async url => {
+      el.urlImportInput.value = url;
+      openUrlImportModal();
+      el.urlImportInput.value = url;
+      await saveArticleFromUrl(url);
+    },
+  });
+
   // --- Library redesign: search, format filter, sort -----------------------
   el.librarySearch?.addEventListener('input', () => {
     libraryQuery = el.librarySearch.value;
@@ -8896,6 +8912,8 @@ function wire() {
     item.addEventListener('click', () => {
       const nav = item.dataset.libraryNav;
       if (nav === 'library') {
+        const main = document.querySelector<HTMLElement>('.library-main');
+        if (main?.dataset.view === 'news') delete main.dataset.view;
         el.librarySearch.value = '';
         libraryQuery = '';
         libraryFilter = 'all';
@@ -8906,7 +8924,7 @@ function wire() {
         });
         renderLibrary();
         document.querySelector('.library-main')?.scrollTo({ top: 0, behavior: 'smooth' });
-      } else {
+      } else if (nav !== 'news') {
         toast(nav === 'highlights'
           ? 'Open a book to browse its highlights'
           : 'Open a book to browse its bookmarks');

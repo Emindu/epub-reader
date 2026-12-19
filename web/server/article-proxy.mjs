@@ -18,6 +18,7 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 
 export const ARTICLE_PATH = '/api/article';
+export const FEED_PATH = '/api/feed';
 export const DICTIONARY_PATH = '/api/dictionary';
 const DICTIONARY_API = 'https://api.dictionaryapi.dev/api/v2/entries/en/';
 const REQUIRED_HEADER = 'x-read-client';
@@ -293,6 +294,50 @@ export async function fetchArticleHtml(rawUrl) {
   throw new Error('Too many redirects.');
 }
 
+// RSS/Atom sources normally omit CORS headers. Keep feed retrieval behind the
+// same SSRF protections as article import, but accept only small text feeds.
+export async function fetchFeedXml(rawUrl) {
+  let url = parseTarget(rawUrl);
+  const maxBytes = 4 * 1024 * 1024;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    await assertPublicHost(url.hostname);
+    const res = await fetch(url, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      headers: {
+        'User-Agent': USER_AGENT,
+        'Accept': 'application/atom+xml,application/rss+xml,application/xml,text/xml,text/plain;q=0.9,*/*;q=0.2',
+      },
+    });
+    if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+      url = parseTarget(new URL(res.headers.get('location'), url).toString());
+      continue;
+    }
+    if (!res.ok) throw new Error(`The feed responded with HTTP ${res.status}.`);
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType && !/xml|rss|atom|text\/plain|octet-stream/i.test(contentType)) {
+      throw new Error('That URL did not return an RSS or Atom feed.');
+    }
+    if (Number(res.headers.get('content-length') || 0) > maxBytes) throw new Error('That feed is too large.');
+    const reader = res.body.getReader();
+    const chunks = [];
+    let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > maxBytes) {
+        await reader.cancel();
+        throw new Error('That feed is too large.');
+      }
+      chunks.push(value);
+    }
+    if (!received) throw new Error('The feed returned no content.');
+    return decodeBody(Buffer.concat(chunks.map(c => Buffer.from(c))), contentType);
+  }
+  throw new Error('Too many redirects.');
+}
+
 /**
  * Connect-style middleware: `(req, res, next)`. Works in both the Vite dev
  * server and the plain Node production server.
@@ -316,7 +361,7 @@ export async function fetchDictionaryEntry(word) {
 export function articleMiddleware(req, res, next) {
   const pathname = new URL(req.url, 'http://local').pathname;
   if (pathname === DICTIONARY_PATH) return dictionaryMiddleware(req, res);
-  if (pathname !== ARTICLE_PATH) return next();
+  if (pathname !== ARTICLE_PATH && pathname !== FEED_PATH) return next();
 
   const send = (status, text) => {
     res.statusCode = status;
@@ -329,10 +374,11 @@ export function articleMiddleware(req, res, next) {
   if (!req.headers[REQUIRED_HEADER]) return send(403, 'Missing client header');
 
   const target = new URL(req.url, 'http://local').searchParams.get('url') || '';
-  fetchArticleHtml(target)
-    .then(html => {
+  const feed = pathname === FEED_PATH;
+  (feed ? fetchFeedXml(target) : fetchArticleHtml(target))
+    .then(body => {
       res.statusCode = 200;
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Type', feed ? 'application/xml; charset=utf-8' : 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       res.end(html);
     })
