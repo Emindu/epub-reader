@@ -2544,6 +2544,10 @@ html[data-appearance="dark"] .pdf-native-iframe {
 
 .text-reader-container a { color: var(--accent); text-decoration: underline; }
 .text-reader-container ::selection { background: rgba(180, 83, 9, 0.25); }
+.text-reader-container ::highlight(read-yellow) { background: rgba(253,230,138,.55); }
+.text-reader-container ::highlight(read-green) { background: rgba(187,247,208,.55); }
+.text-reader-container ::highlight(read-blue) { background: rgba(191,219,254,.55); }
+.text-reader-container ::highlight(read-pink) { background: rgba(251,207,232,.55); }
 
 
 
