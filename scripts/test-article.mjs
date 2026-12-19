@@ -49,6 +49,21 @@ try{
   assert.equal(await page.locator('.article-repeated-author').isVisible(),false);
   assert.equal(await page.locator('.article-byline a').getAttribute('href'),'https://example.org/story');
   assert.equal(await page.locator('h2#heading-1').textContent(),'Taking root');
+  const target='quieter side of the city';
+  await page.locator('.article-lead').evaluate((p,needle)=>{
+    const walker=document.createTreeWalker(p,NodeFilter.SHOW_TEXT);
+    let n;while((n=walker.nextNode())){
+      const at=n.textContent.indexOf(needle);
+      if(at<0)continue;
+      const range=document.createRange();range.setStart(n,at);range.setEnd(n,at+needle.length);
+      const sel=getSelection();sel.removeAllRanges();sel.addRange(range);
+      n.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));
+      return;
+    }
+    throw Error('selection text missing');
+  },target);
+  await page.locator('#selection-popover [data-color="yellow"]').click();
+  assert.equal(await page.evaluate(()=>[...CSS.highlights.get('read-yellow')][0]?.toString()),target);
   for(const width of [1520,375,320,768]){
     await page.setViewportSize({width,height:width>900?980:812});
     await page.screenshot({path:join(tmpdir(),'read-article-'+width+'.png')});
@@ -64,6 +79,7 @@ try{
   const back=()=>page.locator('#back-to-library-btn').evaluate(b=>b.click());
   await back();await open();
   await page.waitForFunction(()=>{const el=document.querySelector('.web-article');return el&&Math.abs(el.scrollTop/(el.scrollHeight-el.clientHeight)-0.44)<0.02;});
+  assert.equal(await page.evaluate(()=>[...CSS.highlights.get('read-yellow')][0]?.toString()),target);
   await back();await page.locator('.book-card').filter({hasText:'Plain Markdown'}).first().click();
   await page.waitForSelector('#text-container h1');
   assert.equal(await root.count(),0);

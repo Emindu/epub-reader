@@ -2193,6 +2193,7 @@ async function openTextReader(record: BookRecord, buffer: ArrayBuffer) {
   }
 
   container.innerHTML = renderedHtml;
+  paintTextHighlights();
   const article=!!record.sourceUrl&&fmt==='md';
   if(article){
     styleArticle(container,record.author);
@@ -3137,6 +3138,7 @@ function onTextReaderMouseUp(e: MouseEvent) {
   pendingSelectionText = text;
   journalNoteSelection(text);
   pendingSelectionContext = extractSentenceContext(range);
+  pendingSelectionCfi = textRangeKey(currentTextElement, range);
 
   hideDictPopover();
   hideFootnotePopover();
@@ -3144,6 +3146,48 @@ function onTextReaderMouseUp(e: MouseEvent) {
 
   if (!text.includes(' ') && text.length > 1) {
     lookupWord(text, pageX, pageY, currentId);
+  }
+  showSelectionPopover(pageX, pageY);
+}
+
+function textRangeKey(root:HTMLElement,range:Range):string {
+  const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+  let node:Node|null,total=0,start=-1,end=-1;
+  while((node=walker.nextNode())){
+    const length=node.textContent?.length||0;
+    if(node===range.startContainer)start=total+range.startOffset;
+    if(node===range.endContainer)end=total+range.endOffset;
+    total+=length;
+  }
+  return start>=0&&end>start?'dom:'+start+':'+end:'';
+}
+
+function rangeFromTextKey(root:HTMLElement,key:string):Range|null {
+  const m=/^dom:(\d+):(\d+)$/.exec(key);
+  if(!m)return null;
+  const start=Number(m[1]),end=Number(m[2]);
+  const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+  let node:Node|null,offset=0,a:Node|null=null,b:Node|null=null,as=0,bs=0;
+  while((node=walker.nextNode())){
+    const length=node.textContent?.length||0,next=offset+length;
+    if(!a&&start>=offset&&start<=next){a=node;as=start-offset;}
+    if(!b&&end>=offset&&end<=next){b=node;bs=end-offset;break;}
+    offset=next;
+  }
+  if(!a||!b)return null;
+  const range=document.createRange();
+  range.setStart(a,as);range.setEnd(b,bs);
+  return range;
+}
+
+function paintTextHighlights(){
+  if(!currentTextElement||!('highlights' in CSS))return;
+  const colors:Record<string,string>={yellow:'rgba(253,230,138,.55)',green:'rgba(187,247,208,.55)',
+    blue:'rgba(191,219,254,.55)',pink:'rgba(251,207,232,.55)'};
+  for(const color of Object.keys(colors)){
+    const ranges=currentMarks.highlights.filter(h=>h.cfi.startsWith('dom:')&&h.color===color)
+      .map(h=>rangeFromTextKey(currentTextElement!,h.cfi)).filter((r):r is Range=>!!r);
+    try{(CSS as any).highlights.set('read-'+color,new (window as any).Highlight(...ranges));}catch{}
   }
 }
 
@@ -4768,6 +4812,15 @@ function hideSelectionPopover() {
 }
 
 function addHighlight(color: HighlightColor) {
+  if (currentTextElement && currentBookRecord && pendingSelectionCfi?.startsWith('dom:')) {
+    const cfi=pendingSelectionCfi,text=pendingSelectionText;
+    const existing=currentMarks.highlights.findIndex(h=>h.cfi===cfi);
+    if(existing>=0)currentMarks.highlights[existing]={...currentMarks.highlights[existing],color};
+    else currentMarks.highlights.push({cfi,color,text,chapter:currentChapterLabel,createdAt:Date.now()});
+    if(settings.lastHighlightColor!==color){settings.lastHighlightColor=color;persistSettings();}
+    save(KEY_MARKS(currentBookRecord.id),currentMarks);
+    paintTextHighlights();hideSelectionPopover();window.getSelection()?.removeAllRanges();toast('Highlighted');return;
+  }
   if (!currentRendition || !currentBookRecord || !pendingSelectionCfi) return;
   const cfi = pendingSelectionCfi;
   const text = pendingSelectionText;
@@ -4801,6 +4854,11 @@ function addHighlight(color: HighlightColor) {
 }
 
 function removePendingHighlight() {
+  if(currentTextElement&&currentBookRecord&&pendingSelectionCfi?.startsWith('dom:')){
+    currentMarks.highlights=currentMarks.highlights.filter(h=>h.cfi!==pendingSelectionCfi);
+    save(KEY_MARKS(currentBookRecord.id),currentMarks);paintTextHighlights();
+    hideSelectionPopover();toast('Highlight removed');return;
+  }
   if (!currentRendition || !currentBookRecord || !pendingSelectionCfi) return;
   try { currentRendition.annotations.remove(pendingSelectionCfi, 'highlight'); } catch {}
   currentMarks.highlights = currentMarks.highlights.filter(h => h.cfi !== pendingSelectionCfi);
@@ -4810,6 +4868,7 @@ function removePendingHighlight() {
 }
 
 function reapplyHighlights() {
+  if(currentTextElement){paintTextHighlights();return;}
   if (!currentRendition) return;
   const hex: Record<HighlightColor, string> = {
     yellow: 'rgba(253, 230, 138, 0.55)',
@@ -9182,6 +9241,8 @@ function wire() {
   // and unifies mouse/touch/pen, so this catches every "click outside" intent.
   document.addEventListener('pointerdown', (e) => {
     const t = e.target as Node;
+    // Keep the pending Range alive while choosing a highlight swatch. Clearing
+    // it on pointerdown used to run before click and made web highlights vanish.
     if (!el.selectionPopover.hidden && !el.selectionPopover.contains(t)) hideSelectionPopover();
     if (!el.dictPopover.hidden && !el.dictPopover.contains(t)) hideDictPopover();
     if (!el.footnotePopover.hidden && !el.footnotePopover.contains(t)) hideFootnotePopover();
