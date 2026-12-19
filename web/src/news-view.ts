@@ -16,7 +16,7 @@ function load<T>(key: string, fallback: T): T {
 
 export function initNewsView(options: {
   fetchFeed: (url: string) => Promise<string>;
-  openArticle: (url: string) => Promise<void>;
+  openArticle: (item: NewsItem) => Promise<void>;
 }): void {
   let items = load<NewsItem[]>(ITEMS_KEY, []);
   const read = new Set(load<string[]>(READ_KEY, []));
@@ -150,7 +150,7 @@ export function initNewsView(options: {
       button.addEventListener('click', () => {
         read.add(item.id); persist(); render();
         if (item.feedId === 'elakiri') { window.open(item.link, '_blank', 'noopener'); return; }
-        void options.openArticle(item.link);
+        void options.openArticle(item);
       });
       list.append(button);
     }

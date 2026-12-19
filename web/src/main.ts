@@ -18,6 +18,7 @@ import {
 import { fetchArticleHtml } from './platform/article';
 import { fetchNewsFeedXml } from './platform/news-feed';
 import { initNewsView } from './news-view';
+import type { NewsItem } from '../../src/news';
 import { piperStored, piperDownload, piperRemove, piperSynthesize, piperCacheLookup, piperCacheDeleteBook, piperBatchSynthesize, type CachedChapter } from './platform/piper';
 import { WEBLLM_CATALOG, webgpuAvailable, webllmInstall, webllmRemove, normalizeServerUrl, serverListModels, complete, type LlmTarget, type WebLlmModel } from './platform/llm';
 import { explainMessages, examplesMessages, chatMessages } from './platform/prompts';
@@ -1408,26 +1409,6 @@ async function readBookBytes(record: BookRecord): Promise<Uint8Array> {
   throw new Error(`No stored copy of "${record.title}"`);
 }
 
-// Prompt the user to re-add a book whose stored copy has gone missing (e.g.
-// the browser's site data was cleared). Reuses the record's id so bookmarks,
-// highlights and vocab survive the re-pointing.
-async function relocateBook(record: BookRecord): Promise<Uint8Array | null> {
-  const file = await pickFile(BOOK_ACCEPT);
-  if (!file) return null;
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const fmt = getBookFormat(file.name);
-  await blobPut(bookStorageKey(record.id, fmt), bytes);
-  record.filePath = file.name;
-  record.fileSize = file.size;
-  record.format = fmt;
-  record.storedRelPath = bookStorageKey(record.id, fmt);
-  // Could be a different edition; the key must describe the bytes we now hold.
-  record.contentKey = await sha256Key(bytes);
-  record.updatedAt = Date.now();
-  persistLibrary();
-  return bytes;
-}
-
 async function importBook() {
   try {
     const file = await pickFile(BOOK_ACCEPT);
@@ -1438,32 +1419,24 @@ async function importBook() {
     // Fast path: same file name and size as a book already in the library —
     // open that copy instead of importing a duplicate.
     const existingByFile = library.find(b => !b.sourceUrl && b.filePath === filePath && b.fileSize === file.size);
-    if (existingByFile) {
-      openFromLibrary(existingByFile);
-      return;
-    }
-
     const fileData = new Uint8Array(await file.arrayBuffer());
     const format = getBookFormat(filePath);
     const id = safeUuid();
     const contentKey = await sha256Key(fileData);
     // The exact same file is already in the library (any format): open that copy.
-    const existingByContent = library.find(b => b.contentKey === contentKey);
-    if (existingByContent?.cloudOnly) {
-      // Synced from another device but not downloaded: this file is it.
+    const existingByContent = library.find(b => b.contentKey === contentKey)
+      ?? (existingByFile && !existingByFile.contentKey ? existingByFile : undefined);
+    if (existingByContent) {
+      // The user has supplied the bytes, even if the cached copy is missing.
       const key = bookStorageKey(existingByContent.id, existingByContent.format || format);
       await blobPut(key, fileData);
       existingByContent.storedRelPath = key;
       existingByContent.fileSize = file.size;
+      existingByContent.contentKey = contentKey;
       delete existingByContent.cloudOnly;
-    }
-    if (existingByContent) {
-      if (existingByContent.filePath !== filePath) {
-        existingByContent.filePath = filePath;
-        existingByContent.fileSize = file.size;
-        persistLibrary();
-      }
-      openFromLibrary(existingByContent);
+      existingByContent.filePath = filePath;
+      persistLibrary();
+      await openReader(existingByContent, fileData.buffer);
       return;
     }
 
@@ -1560,10 +1533,11 @@ async function importBook() {
     persistLibrary();
     sync?.noteChanged(4000);
 
-    openFromLibrary(record);
+    await openReader(record, fileData.buffer);
   } catch (err) {
     console.error(err);
-    toast('Could not open that file');
+    if (el.html.dataset.screen === 'reader') el.backBtn.click();
+    toast(`Could not open that file: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -1578,6 +1552,7 @@ async function importBook() {
    for free — no separate reader engine needed.
    ============================================================ */
 let urlImportInFlight = false;
+let newsPreview: { record: BookRecord; bytes: Uint8Array } | undefined;
 
 function openUrlImportModal() {
   el.urlImportModal.hidden = false;
@@ -1615,7 +1590,7 @@ function normalizeArticleUrl(raw: string): string {
   return `https://${trimmed}`;
 }
 
-async function saveArticleFromUrl(rawUrl: string) {
+async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem) {
   if (urlImportInFlight) return;
   const url = normalizeArticleUrl(rawUrl);
 
@@ -1636,11 +1611,18 @@ async function saveArticleFromUrl(rawUrl: string) {
   }
 
   setUrlImportBusy(true);
-  showUrlImportStatus('busy', 'Fetching and cleaning up the page…');
+  if (preview) toast('Opening article…');
+  else showUrlImportStatus('busy', 'Fetching and cleaning up the page…');
 
   try {
-    const hosted=location.hostname==='read-web-82386277894.asia-south1.run.app';
-    const html = await fetchArticleHtml(url,hosted&&sync?.email?await sync.articleToken():undefined);
+    let html: string;
+    try {
+      const hosted = location.hostname.endsWith('.run.app');
+      html = preview?.html || await fetchArticleHtml(url, hosted && sync?.email ? await sync.articleToken() : undefined);
+    } catch (error) {
+      if (!preview) throw error;
+      html = '';
+    }
 
     const doc = new DOMParser().parseFromString(html, 'text/html');
     // Readability resolves relative image/link URLs against the document's
@@ -1656,7 +1638,8 @@ async function saveArticleFromUrl(rawUrl: string) {
     // Capture code languages / flatten code text before Readability strips classes.
     prepareCodeForImport(doc);
     const article = new Readability(doc).parse();
-    if (!article || !article.content || (article.textContent || '').trim().length < 200) {
+    const readable = article?.content && (article.textContent || '').trim().length >= 200;
+    if (!readable && !preview) {
       showUrlImportStatus(
         'error',
         "Couldn't find a readable article on that page — it may be paywalled, script-rendered, or not article content."
@@ -1668,18 +1651,20 @@ async function saveArticleFromUrl(rawUrl: string) {
     // DOMPurify strips scripts/handlers by default; the explicit FORBID list
     // additionally drops interactive/embed tags that make no sense in a
     // saved article (forms, iframes, buttons).
-    const cleanHtml = DOMPurify.sanitize(restoreHeadings(article.content), {
+    const cleanHtml = DOMPurify.sanitize(readable ? restoreHeadings(article!.content!) : '', {
       FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'button'],
       FORBID_ATTR: ['style', 'onerror', 'onload'],
     });
 
     const turndown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' });
     addCodeFenceRule(turndown);
-    const markdownBody = turndown.turndown(cleanHtml);
+    const escapeMarkdown = (value: string) => turndown.escape(value.replace(/\s+/g, ' ').trim());
+    const markdownBody = readable ? turndown.turndown(cleanHtml)
+      : escapeMarkdown(preview?.summary || 'No preview is available. Use Open original to read the story.');
 
-    const title = (article.title || hostname).trim();
-    const byline = (article.byline || article.siteName || hostname).trim();
-    const markdown = `# ${title}\n\n*${byline} — [${hostname}](${url})*\n\n${markdownBody}\n`;
+    const title = (preview?.title || article?.title || hostname).trim();
+    const byline = (preview?.author || article?.byline || article?.siteName || hostname).trim();
+    const markdown = `# ${escapeMarkdown(title)}\n\n*${escapeMarkdown(byline)} — [${hostname}](<${url}>)*\n\n${markdownBody}\n`;
 
     const id = safeUuid();
     const record: BookRecord = {
@@ -1697,6 +1682,14 @@ async function saveArticleFromUrl(rawUrl: string) {
       contentKey: articleKey(url),
     };
 
+    if (preview) {
+      const bytes = new TextEncoder().encode(markdown);
+      delete record.contentKey;
+      newsPreview = { record, bytes };
+      await openReader(record, bytes.buffer);
+      setUrlImportBusy(false);
+      return;
+    }
     ensurePersistentStorage();
     const key = bookStorageKey(id, 'md');
     await blobPut(key, new TextEncoder().encode(markdown));
@@ -1712,7 +1705,11 @@ async function saveArticleFromUrl(rawUrl: string) {
     toast('Article saved to your library');
   } catch (err) {
     console.error('saveArticleFromUrl failed:', err);
-    showUrlImportStatus('error', `Couldn't save that page: ${String(err)}`);
+    if (preview) {
+      if (el.html.dataset.screen === 'reader') el.backBtn.click();
+      toast(`Couldn't open that article: ${String(err)}`);
+    }
+    else showUrlImportStatus('error', `Couldn't save that page: ${String(err)}`);
     setUrlImportBusy(false);
   }
 }
@@ -1765,28 +1762,26 @@ async function urlToDataUrl(url: string): Promise<string> {
    Opening a book into the reader
    ============================================================ */
 async function openFromLibrary(record: BookRecord) {
+  let fileData: Uint8Array;
   try {
-    const fileData = await readBookBytes(record);
-    await openReader(record, fileData.buffer as ArrayBuffer);
-    return;
+    fileData = await readBookBytes(record);
   } catch (err) {
     console.error('First open attempt failed:', err);
-    if (record.cloudOnly) {
-      toast(`Couldn't download "${record.title}": ${err instanceof Error ? err.message : String(err)}`);
-      return;
+    toast(record.sourceUrl ? `Couldn't load "${record.title}". Try Sync now.`
+      : `Couldn't load "${record.title}". Select Add book and choose the original file to restore its copy.`);
+    if (!record.sourceUrl) {
+      clearTimeout(toastTimer);
+      toastTimer = window.setTimeout(() => { el.toast.hidden = true; }, 6500);
     }
+    return;
   }
 
-  // Nothing worked. Offer to re-locate the file rather than making the user
-  // dig back to the library and re-import.
-  toast(`Locate "${record.title}"…`);
   try {
-    const bytes = await relocateBook(record);
-    if (!bytes) return;                // user cancelled the picker
-    await openReader(record, bytes.buffer as ArrayBuffer);
+    await openReader(record, fileData.slice().buffer);
   } catch (err) {
-    console.error('Re-locate failed:', err);
-    toast(`Still couldn't open "${record.title}". Remove and re-add it.`);
+    console.error('Reader failed to open:', err);
+    el.backBtn.click();
+    toast(`Couldn't open "${record.title}": ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -2432,6 +2427,7 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
   el.bookTitle.textContent = record.title;
   if (el.readerChapterTitle) el.readerChapterTitle.textContent = '';
   el.openOriginalBtn.hidden = !record.sourceUrl;
+  $('save-news-preview').hidden = newsPreview?.record !== record;
   goToScreen('reader');
   resetReflowTracking();
   // Covers the case where this book opens before the boot-time LLM probe
@@ -8865,12 +8861,30 @@ function wire() {
       const token = hosted && sync?.email ? await sync.articleToken() : undefined;
       return fetchNewsFeedXml(url, token);
     },
-    openArticle: async url => {
-      el.urlImportInput.value = url;
-      openUrlImportModal();
-      el.urlImportInput.value = url;
-      await saveArticleFromUrl(url);
-    },
+    openArticle: item => saveArticleFromUrl(item.link, item),
+  });
+  const savePreview = $<HTMLButtonElement>('save-news-preview');
+  savePreview.addEventListener('click', async () => {
+    const preview = newsPreview;
+    if (!preview || preview.record !== currentBookRecord) return;
+    savePreview.disabled = true;
+    try {
+      const { record, bytes } = preview;
+      const key = bookStorageKey(record.id, 'md');
+      ensurePersistentStorage();
+      await blobPut(key, bytes);
+      record.storedRelPath = key;
+      record.contentKey = articleKey(record.sourceUrl!);
+      library.push(record);
+      persistLibrary();
+      sync?.noteChanged(4000);
+      savePreview.hidden = true;
+      toast('Article saved to your library');
+    } catch (error) {
+      toast(`Couldn't save this article: ${String(error)}`);
+    } finally {
+      savePreview.disabled = false;
+    }
   });
 
   // --- Library redesign: search, format filter, sort -----------------------
@@ -8976,6 +8990,7 @@ function wire() {
   });
 
   el.backBtn.addEventListener('click', () => {
+    newsPreview = undefined;
     if(activeFormat==='pdf')cleanupCurrentReader();
     closeDrawers();
     if (currentBook) { currentBook.destroy(); currentBook = null; currentRendition = null; }
