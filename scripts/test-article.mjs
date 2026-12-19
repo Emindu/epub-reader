@@ -80,6 +80,28 @@ try{
   await back();await open();
   await page.waitForFunction(()=>{const el=document.querySelector('.web-article');return el&&Math.abs(el.scrollTop/(el.scrollHeight-el.clientHeight)-0.44)<0.02;});
   assert.equal(await page.evaluate(()=>[...CSS.highlights.get('read-yellow')][0]?.toString()),target);
+  await page.keyboard.press('f');
+  await page.waitForFunction(()=>{const o=document.querySelector('#text-container [data-focus-word]');return o&&parseFloat(getComputedStyle(o).opacity)>.5;});
+  const alignment=await page.evaluate(()=>{
+    const root=document.querySelector('#text-container');
+    const overlay=root.querySelector('[data-focus-word]').getBoundingClientRect();
+    const words=[];const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let node;
+    while(node=walker.nextNode()){
+      const re=/\S+/g;let match;
+      while(match=re.exec(node.textContent||'')){
+        const range=document.createRange();range.setStart(node,match.index);range.setEnd(node,match.index+match[0].length);
+        const rect=range.getBoundingClientRect();if(rect.width&&rect.height)words.push({text:match[0],left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom});
+      }
+    }
+    const distance=w=>Math.abs(overlay.left-w.left)+Math.abs(overlay.top-w.top)+Math.abs(overlay.width-(w.right-w.left))+Math.abs(overlay.height-(w.bottom-w.top));
+    words.sort((a,b)=>distance(a)-distance(b));
+    const sentenceRects=[...(root.querySelector('[data-focus-sentence]')?.children||[])].map(el=>el.getBoundingClientRect());
+    const word=words[0];
+    return {word,offset:{x:overlay.left-word.left,y:overlay.top-word.top},sentenceContainsWord:sentenceRects.some(r=>r.left<=overlay.left+1&&r.right>=overlay.right-1&&r.top<=overlay.top+1&&r.bottom>=overlay.bottom-1)};
+  });
+  assert.ok(Math.abs(alignment.offset.x)<2&&Math.abs(alignment.offset.y)<2,`TTS word overlay offset: ${JSON.stringify(alignment)}`);
+  assert.ok(alignment.sentenceContainsWord,`TTS sentence overlay misses active word: ${JSON.stringify(alignment)}`);
+  await page.keyboard.press('f');
   await back();await page.locator('.book-card').filter({hasText:'Plain Markdown'}).first().click();
   await page.waitForSelector('#text-container h1');
   assert.equal(await root.count(),0);

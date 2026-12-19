@@ -5996,8 +5996,8 @@ function overlayOffset(doc: Document): { sx: number; sy: number } {
   if (doc === document && currentTextElement) {
     const hostRect = currentTextElement.getBoundingClientRect();
     return {
-      sx: currentTextElement.scrollLeft - hostRect.left,
-      sy: currentTextElement.scrollTop - hostRect.top,
+      sx: currentTextElement.scrollLeft - currentTextElement.clientLeft - hostRect.left,
+      sy: currentTextElement.scrollTop - currentTextElement.clientTop - hostRect.top,
     };
   }
   const win = doc.defaultView;
