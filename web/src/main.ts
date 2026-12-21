@@ -9874,6 +9874,14 @@ function boot() {
 
 boot();
 
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('/sw.js').catch(error => {
+      console.warn('Read offline setup failed:', error);
+    });
+  }, { once: true });
+}
+
 // Reuse the reader's existing controls and keyboard handlers at narrow widths.
 const mobileTools=document.getElementById('mobile-tools')!;
 const toolsPanel=document.getElementById('reader-tools')!;
