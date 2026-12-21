@@ -18,6 +18,7 @@ import {
 import { fetchArticleHtml } from './platform/article';
 import { fetchNewsFeedXml } from './platform/news-feed';
 import { initNewsView } from './news-view';
+import { createArticleToday } from './article-today';
 import type { NewsItem } from '../../src/news';
 import { piperStored, piperDownload, piperRemove, piperSynthesize, piperCacheLookup, piperCacheDeleteBook, piperBatchSynthesize, type CachedChapter } from './platform/piper';
 import { WEBLLM_CATALOG, webgpuAvailable, webllmInstall, webllmRemove, normalizeServerUrl, serverListModels, complete, type LlmTarget, type WebLlmModel } from './platform/llm';
@@ -758,10 +759,12 @@ function toast(message: string) {
    Screen routing
    ============================================================ */
 function goToScreen(name: 'library' | 'reader') {
+  if (name === 'library') stopArticleActivity();
   el.html.dataset.screen = name;
   if (name === 'library') {
     el.html.dataset.chrome = 'visible';
     renderLibrary();
+    if (document.querySelector('.library-main[data-view="articles"]')) articleToday?.render(library);
   }
 }
 
@@ -1786,6 +1789,7 @@ async function openFromLibrary(record: BookRecord) {
 }
 
 function cleanupCurrentReader() {
+  stopArticleActivity();
   if(studyPdf)persistJournalNow();
   stopPdfSelection();
   stopPdfCapture();
@@ -2364,6 +2368,9 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
     }, true);
 
     installFocusTracker(contents.document, contents.window?.frameElement ?? null);
+    for (const event of ['pointerdown', 'keydown', 'scroll']) {
+      contents.document.addEventListener(event, articleInput, { capture: true, passive: true });
+    }
 
     // Underline any saved-vocab words on the freshly-loaded section. The
     // overlay is body-relative so paginated column turns within the
@@ -2455,6 +2462,7 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
   reapplyHighlights();
   startChromeAutoHide();
   startReadingStats();
+  if (record.sourceUrl && library.includes(record)) articleToday?.start(record.id);
   // Start after rendering so Tiny Voca can prepare while the reader settles.
   warmReaderVoice();
 }
@@ -4969,6 +4977,23 @@ let readingAccumulatorMs = 0;
 let statsListenersInstalled = false;
 
 const markReadingActive = () => { lastActiveAt = Date.now(); };
+
+let articleToday: ReturnType<typeof createArticleToday> | undefined;
+const articleInput = () => articleToday?.input();
+
+function tickArticleActivity() {
+  if (!currentBookRecord || el.html.dataset.screen !== 'reader') return;
+  const audio = cachedPlayback?.audio || piperAudio;
+  const listening = ttsOn && !ttsPaused && (audio
+    ? !audio.paused && !audio.ended && audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+    : ttsSettings.engine === 'system' && isTtsSupported() && speechSynthesis.speaking && !speechSynthesis.paused);
+  articleToday?.tick(listening, !document.hidden && document.hasFocus());
+}
+
+function stopArticleActivity() {
+  tickArticleActivity();
+  articleToday?.stop();
+}
 
 function startReadingStats() {
   updateStatsUI();
@@ -8888,6 +8913,26 @@ async function cacheCurrentChapter(): Promise<void> {
 }
 
 function wire() {
+  const todayView = $('articles-today');
+  articleToday = createArticleToday(todayView, id => {
+    const record = library.find(book => book.id === id);
+    if (record) void openFromLibrary(record);
+  });
+  for (const event of ['pointerdown', 'keydown', 'scroll', 'touchstart']) {
+    window.addEventListener(event, articleInput, { capture: true, passive: true });
+  }
+  window.setInterval(tickArticleActivity, 1000);
+  document.addEventListener('visibilitychange', () => {
+    tickArticleActivity();
+    articleToday?.flush();
+  });
+  window.addEventListener('pagehide', () => {
+    tickArticleActivity();
+    articleToday?.flush();
+  });
+  $('articles-today-back').addEventListener('click', () => {
+    document.querySelector<HTMLButtonElement>('[data-library-nav="library"]')?.click();
+  });
   const dictionarySetting = $<HTMLSelectElement>('dictionary-mode');
   const updateDictionaryControls = () => { el.pdfDictBtn.hidden = dictionaryMode === 'off'; };
   dictionarySetting.value = dictionaryMode;
@@ -8967,6 +9012,7 @@ function wire() {
       record.contentKey = articleKey(record.sourceUrl!);
       library.push(record);
       persistLibrary();
+      if (currentBookRecord === record) articleToday?.start(record.id);
       sync?.noteChanged(4000);
       savePreview.hidden = true;
       toast('Article saved to your library');
@@ -9015,9 +9061,21 @@ function wire() {
   document.querySelectorAll<HTMLButtonElement>('.sidebar-nav-item[data-library-nav]').forEach(item => {
     item.addEventListener('click', () => {
       const nav = item.dataset.libraryNav;
+      const main = document.querySelector<HTMLElement>('.library-main');
+      if (nav === 'articles' && main) {
+        main.dataset.view = 'articles';
+        $('news-view').hidden = true;
+        todayView.hidden = false;
+        document.querySelectorAll('.sidebar-nav-item[data-library-nav]').forEach(button => {
+          button.classList.toggle('active', button === item);
+        });
+        articleToday?.render(library);
+        main.scrollTo({ top: 0 });
+        return;
+      }
+      if (nav === 'news' || nav === 'library') todayView.hidden = true;
       if (nav === 'library') {
-        const main = document.querySelector<HTMLElement>('.library-main');
-        if (main?.dataset.view === 'news') delete main.dataset.view;
+        if (main) delete main.dataset.view;
         el.librarySearch.value = '';
         libraryQuery = '';
         libraryFilter = 'all';
@@ -9080,6 +9138,7 @@ function wire() {
   });
 
   el.backBtn.addEventListener('click', () => {
+    stopArticleActivity();
     newsPreview = undefined;
     if(activeFormat==='pdf')cleanupCurrentReader();
     closeDrawers();

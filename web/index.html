@@ -37,6 +37,10 @@
             <span>Library</span>
             <span id="nav-library-count" class="sidebar-nav-count">0</span>
           </button>
+          <button class="sidebar-nav-item" data-library-nav="articles" aria-label="Articles Today">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4M16 3v4M4 10h16M8 14h8M8 17h5"/></svg>
+            <span>Articles Today</span>
+          </button>
           <button class="sidebar-nav-item" data-library-nav="news" aria-label="News feed">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7H4z"/><path d="M8 11h8M8 15h6M4 7l2-4h12l2 4"/></svg>
             <span>News</span>
@@ -173,6 +177,24 @@
           <div id="library-grid" class="library-grid" hidden></div>
         </section>
 
+        <section id="articles-today" class="articles-today" aria-labelledby="articles-today-title" hidden>
+          <header class="news-head">
+            <div class="library-heading">
+              <h1 id="articles-today-title" class="library-title">Articles Today</h1>
+              <p id="articles-today-date" class="library-subtitle"></p>
+            </div>
+            <button id="articles-today-back" class="library-action-btn" type="button">Library</button>
+          </header>
+          <dl class="article-today-totals">
+            <div><dt>Reading</dt><dd data-article-time="reading">0s</dd></div>
+            <div><dt>Listening</dt><dd data-article-time="listening">0s</dd></div>
+            <div><dt>Idle</dt><dd data-article-time="idle">0s</dd></div>
+          </dl>
+          <p class="article-today-note">Activity on this browser. Reading switches to idle after one minute without interaction while the reader is in view.</p>
+          <section><h2>Added today</h2><div class="article-today-list" data-article-group="added"></div></section>
+          <section><h2>Read today</h2><div class="article-today-list" data-article-group="read"></div></section>
+          <section><h2>Continue reading</h2><div class="article-today-list" data-article-group="resume"></div></section>
+        </section>
         <section id="news-view" class="news-view" aria-label="News" hidden>
           <header class="news-head">
             <div class="library-heading">
