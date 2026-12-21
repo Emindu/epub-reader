@@ -1991,7 +1991,9 @@ async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
           if (!item) throw Error('PDF unavailable in this browser.');
           return readBookBytes(item);
         },
+        dictionaryMode:()=>dictionaryMode,
         dictionary:(word,x,y)=>{
+          hideDictPopover();
           pendingSelectionCfi=null;
           pendingSelectionText=word;
           pendingSelectionContext=window.getSelection()?.anchorNode?.textContent || word;
@@ -2886,6 +2888,27 @@ function installFocusTracker(doc: Document, frameEl: HTMLIFrameElement | null) {
    ============================================================ */
 let pendingSelectionCfi: string | null = null;
 let pendingSelectionText = '';
+type DictionaryMode = 'on-demand' | 'automatic' | 'off';
+const DICTIONARY_MODE_KEY = 'read.web.dictionaryMode';
+const savedDictionaryMode = load<string>(DICTIONARY_MODE_KEY, 'on-demand');
+let dictionaryMode: DictionaryMode = savedDictionaryMode === 'automatic' || savedDictionaryMode === 'off'
+  ? savedDictionaryMode : 'on-demand';
+let selectionAnchor = { x: 0, y: 0 };
+
+function dictionaryWord(text: string): string {
+  const word = text.trim().replace(/^[^a-z]+|[^a-z]+$/gi, '').replace(/’/g, "'");
+  return /^[a-z](?:[a-z'-]*[a-z])?$/i.test(word) && word.length <= 64 ? word.toLowerCase() : '';
+}
+
+function handleDictionarySelection(x: number, y: number): void {
+  selectionAnchor = { x, y };
+  hideDictPopover();
+  hideFootnotePopover();
+  showSelectionPopover(x, y);
+  if (dictionaryMode === 'automatic' && dictionaryWord(pendingSelectionText)) {
+    void lookupWord(pendingSelectionText, x, y, ++dictionaryLookupId);
+  }
+}
 
 let dictionaryLookupId = 0;
 let dictAbortController: AbortController | null = null;
@@ -3088,17 +3111,7 @@ function onSelected(cfiRange: string, contents: any) {
     // when the dictionary API resolves.
     pendingSelectionContext = extractSentenceContext(range);
 
-    // Clear any previous info popovers FIRST (bumps dictionaryLookupId),
-    // then take a fresh id for this lookup.
-    hideDictPopover();
-    hideFootnotePopover();
-    const currentId = ++dictionaryLookupId;
-
-    if (!pendingSelectionText.includes(' ') && pendingSelectionText.length > 1) {
-      lookupWord(pendingSelectionText, pageX, pageY, currentId);
-    }
-
-    showSelectionPopover(pageX, pageY);
+    handleDictionarySelection(pageX, pageY);
   } catch (e) { console.error(e); }
 }
 
@@ -3140,14 +3153,7 @@ function onTextReaderMouseUp(e: MouseEvent) {
   pendingSelectionContext = extractSentenceContext(range);
   pendingSelectionCfi = textRangeKey(currentTextElement, range);
 
-  hideDictPopover();
-  hideFootnotePopover();
-  const currentId = ++dictionaryLookupId;
-
-  if (!text.includes(' ') && text.length > 1) {
-    lookupWord(text, pageX, pageY, currentId);
-  }
-  showSelectionPopover(pageX, pageY);
+  handleDictionarySelection(pageX, pageY);
 }
 
 function textRangeKey(root:HTMLElement,range:Range):string {
@@ -3192,8 +3198,8 @@ function paintTextHighlights(){
 }
 
 async function lookupWord(word: string, x: number, y: number, lookupId: number) {
-  const cleanWord = word.replace(/[^a-zA-Z]/g, '');
-  if (!cleanWord) return;
+  const cleanWord = dictionaryWord(word);
+  if (dictionaryMode === 'off' || !cleanWord) return;
 
   dictAbortController?.abort();
   const ctrl = new AbortController();
@@ -3219,7 +3225,7 @@ async function lookupWord(word: string, x: number, y: number, lookupId: number) 
     if (isStale()) return;
 
     if (!res || !res.ok) {
-      const wikiRes = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${cleanWord}`, { signal });
+      const wikiRes = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(cleanWord)}`, { signal });
       if (isStale()) return;
       if (!wikiRes.ok) throw new Error('Not found anywhere');
 
@@ -3291,6 +3297,7 @@ async function lookupWord(word: string, x: number, y: number, lookupId: number) 
 // native viewer's own (fully working) selection, then clicks this button,
 // which reads it back off the clipboard.
 async function lookupWordFromPdfClipboard() {
+  if (dictionaryMode === 'off') return;
   let clip: string | null = null;
   try {
     clip = await readClipboardText();
@@ -4798,6 +4805,7 @@ async function pronounceWord(word: string, btn: HTMLButtonElement): Promise<void
 
 function showSelectionPopover(pageX: number, pageY: number) {
   const p = el.selectionPopover;
+  $('popover-define').hidden = dictionaryMode === 'off' || !dictionaryWord(pendingSelectionText);
   el.popoverAsk.hidden = !isCloudReady();
   p.hidden = false;
   const w = p.offsetWidth;
@@ -8880,6 +8888,22 @@ async function cacheCurrentChapter(): Promise<void> {
 }
 
 function wire() {
+  const dictionarySetting = $<HTMLSelectElement>('dictionary-mode');
+  const updateDictionaryControls = () => { el.pdfDictBtn.hidden = dictionaryMode === 'off'; };
+  dictionarySetting.value = dictionaryMode;
+  updateDictionaryControls();
+  dictionarySetting.addEventListener('change', () => {
+    dictionaryMode = dictionarySetting.value as DictionaryMode;
+    save(DICTIONARY_MODE_KEY, dictionaryMode);
+    hideAllPopovers();
+    updateDictionaryControls();
+  });
+  $('popover-define').addEventListener('click', () => {
+    const word = pendingSelectionText;
+    if (!dictionaryWord(word) || dictionaryMode === 'off') return;
+    hideSelectionPopover();
+    void lookupWord(word, selectionAnchor.x, selectionAnchor.y, ++dictionaryLookupId);
+  });
   el.importBtn.addEventListener('click', importBook);
   el.importBtnEmpty.addEventListener('click', importBook);
   el.libraryThemeBtn.addEventListener('click', cycleTheme);

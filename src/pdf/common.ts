@@ -11,6 +11,7 @@ export interface Hooks {
   copy:(text:string)=>Promise<boolean>;
   exportFile:(name:string,text:string)=>Promise<string|null>;
   speak:(text:string)=>void;dictionary:(text:string,x:number,y:number)=>void;
+  dictionaryMode?:()=> 'on-demand' | 'automatic' | 'off';
   listen:(start:import('./speech').Start)=>void;
   listening:()=>boolean;
   stopListening:()=>void;
