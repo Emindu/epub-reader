@@ -147,7 +147,7 @@ try{
         assert.ok((await prompt.inputValue()).includes('Evidence updates beliefs'));
         await page.setViewportSize({width:375,height:812});
         assert.ok(await view.evaluate(el=>el.scrollWidth<=el.clientWidth+2));
-        await send('send_document',{title,markdown:'Evidence can change a prior.'});
+        await send('create_daily_reflection',{day:title.slice(-10),markdown:'Evidence can change a prior.'});
         assert.equal(await view.locator('.jk-result').count(),0);
         await view.getByRole('button',{name:'Connect Inbox',exact:true}).click();
         await select(title);await click('Save');

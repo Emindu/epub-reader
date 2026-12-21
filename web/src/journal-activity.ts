@@ -3,10 +3,10 @@ import { dayKey } from './platform/journal';
 export const ARTICLE_IDLE_MS = 60_000;
 // Reuse the original Articles Today records without copying or resetting them.
 const STORAGE_KEY = 'read.web.articleActivity';
-type Time = { reading: number; listening: number; idle: number; lastAt: number };
-export type Segment = { id: string; mode: 'reading' | 'listening' | 'idle'; start: number; end: number };
+export type Time = { reading: number; listening: number; idle: number; lastAt: number };
+export type Segment = { remote?:boolean; day?:string; id: string; mode: 'reading' | 'listening' | 'idle'; start: number; end: number };
 const SEGMENTS = 'read.web.journalSegments';
-type History = Record<string, Record<string, Time>>;
+export type History = Record<string, Record<string, Time>>;
 export type JournalItem = {
   id: string; title: string; author: string; sourceUrl?: string; format?: string; addedAt: number;
   lastOpenedAt?: number; finishedAt?: number; progress: number;
@@ -82,12 +82,12 @@ export function createJournalActivity(view: HTMLElement, open: (id: string) => v
     if (now - lastWrite >= 5000) flush(now);
   }
 
-  function render(library: JournalItem[], today: string) {
+  function render(library: JournalItem[], today: string, combined = history) {
     const current = today === dayKey();
     const scope = view.querySelector<HTMLSelectElement>('#journal-scope')!.value;
     view.querySelector<HTMLElement>('[data-article-group=resume]')!.parentElement!.hidden = !current;
     view.classList.toggle('past-day', !current);
-    const times = history[today] || {};
+    const times = combined[today] || {};
     const articles = library.filter(record => scope === 'all' || (scope === 'articles') === Boolean(record.sourceUrl));
     const totals = articles.reduce((sum, article) => {
       const time = times[article.id];

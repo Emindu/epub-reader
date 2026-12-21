@@ -108,3 +108,11 @@ Enable incoming drafts in Connect Inbox. Copy the request into a connected Claud
 Review the returned document in Connect Inbox and save it. Close the inbox and review the saved reflection under Knowledge before adding it to your personal writing. Matching uses a Read Connect Markdown document titled `Daily reflection YYYY-MM-DD` for the selected local date. Documents saved elsewhere need a local download. The original document remains in the library.
 
 Run `node scripts/test-inbox.mjs --journal` after building web. The test uses a local MCP relay and synthetic data. Add `--hosted` to exercise the public web bundle with the same isolated relay.
+
+## Detailed Journal sync
+
+Enable Settings → Sync → Sync detailed Journal activity on each web browser signed in to the same account. This opts that browser into sending up to 90 calendar days of local reading, listening and idle measurements for titles with sync keys. Only enable it on a profile whose local history belongs to that account. Signing out resets the preference. The existing library, local history and personal notes remain on the browser.
+
+The web reader adds optional webActivity rows to its existing per-device journal snapshots. Remote rows are account-scoped, matched by content key, and excluded from uploads. Concurrent device time adds together. Local history retains 2,000 intervals. Large snapshots omit intervals before omitting daily breakdowns to stay under the sync item limit. Existing journal summaries remain independent.
+
+Run node scripts/test-web-journal-sync.mjs after building web to exercise two isolated browsers with a test transport. Pass the web origin to test a deployed build.

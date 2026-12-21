@@ -20,6 +20,7 @@ import { fetchNewsFeedXml } from './platform/news-feed';
 import { initNewsView } from './news-view';
 import { renderKnowledge } from './journal-knowledge';
 import { renderExplore } from './journal-explore';
+import { activitySnapshots, boundedDay, remoteActivity, sharesActivity, shareActivity } from './journal-sync';
 import { createJournalActivity } from './journal-activity';
 import type { NewsItem } from '../../src/news';
 import { piperStored, piperDownload, piperRemove, piperSynthesize, piperCacheLookup, piperCacheDeleteBook, piperBatchSynthesize, type CachedChapter } from './platform/piper';
@@ -4544,7 +4545,7 @@ function renderJournal(): void {
   bar.value = 0;
   bar.dataset.seconds = String(s.totalSeconds);
   updateJournalGoal();
-  journalActivity?.render(library, journalDay);
+  renderActivityOverview();
   refreshExplore();
   let html = '';
 
@@ -4597,6 +4598,26 @@ function renderJournal(): void {
   el.journalAiAdd.hidden = !ai;
 }
 
+const otherActivity = remoteActivity();
+function activityView() {
+  return otherActivity.combine(sync?.readerAccount,
+    new Map(syncedBooks().map(b=>[b.contentKey!,b.id])),journalActivity!.history,journalActivity!.segments);
+}
+// Derive the Journal's resume order without changing saved progress or library timestamps.
+function activityLibrary(history:ReturnType<typeof activityView>['history']) {
+  const latest = new Map<string,number>();
+  for (const day of Object.values(history)) for (const [id,t] of Object.entries(day)) {
+    if (t.lastAt > (latest.get(id) || 0)) latest.set(id,t.lastAt);
+  }
+  return library.map(b => (latest.get(b.id) || 0) > (b.lastOpenedAt || 0)
+    ? {...b,lastOpenedAt:latest.get(b.id)} : b);
+}
+function renderActivityOverview() {
+  if (!journalActivity) return;
+  $('activity-source').textContent = sharesActivity(sync?.readerAccount) ? 'Web activity across devices' : 'Activity on this browser';
+  const {history} = activityView();
+  journalActivity.render(activityLibrary(history), journalDay, history);
+}
 let journalPanel = 'overview';
 function refreshExplore() {
   if (!journalActivity || $('journal-explore').hidden) return;
@@ -4642,7 +4663,8 @@ function refreshExplore() {
     });
     return;
   }
-  renderExplore($('journal-explore'), journalPanel, journalDay, journalView(), library, journalActivity, key => {
+  const activity = activityView();
+  renderExplore($('journal-explore'), journalPanel, journalDay, journalView(), activityLibrary(activity.history), { ...journalActivity, ...activity }, key => {
     setJournalDay(key);
     showJournalPanel('timeline');
   });
@@ -4866,7 +4888,7 @@ function initJournal(): void {
   document.querySelectorAll<HTMLButtonElement>('.journal-switch button').forEach(button => {
     button.onclick = () => showJournalPanel(button.id.slice('journal-'.length));
   });
-  $('journal-scope').onchange = () => journalActivity?.render(library, journalDay);
+  $('journal-scope').onchange = renderActivityOverview;
   el.journalBtn.addEventListener('click', openJournal);
   document.querySelector('.sidebar-streak')?.addEventListener('click', openJournal);
   document.getElementById('reader-stats')?.addEventListener('click', openJournal);
@@ -9728,14 +9750,19 @@ function syncItems(): SyncItem[] {
     }
   }
   const own = sync!.deviceId;
-  for (const [day, d] of Object.entries(journal)) {
+  const snapshots = journalActivity && sharesActivity(sync?.readerAccount)
+    ? activitySnapshots(journalActivity.history,journalActivity.segments,keyOf) : new Map();
+  for (const day of new Set([...Object.keys(journal), ...snapshots.keys()])) {
+    const d = journal[day] || {books:{},reflection:''};
     const mine = deviceDay(d, id => keyOf.get(id));
-    if (Object.keys(mine.books).length) out.push({ kind: 'journal', book: GLOBAL, key: `${day}|${own}`, data: { ...mine } });
+    if (Object.keys(mine.books).length || snapshots.has(day)) out.push({
+      kind:'journal',book:GLOBAL,key:`${day}|${own}`,data:boundedDay(mine.books,snapshots.get(day))
+    });
     if (d.reflection || d.aiReflection) {
       out.push({ kind: 'reflection', book: GLOBAL, key: day, data: { reflection: d.reflection || '', aiReflection: d.aiReflection || '' } });
     }
   }
-  for (const [key, d] of Object.entries(journalRemote)) out.push({ kind: 'journal', book: GLOBAL, key, data: { ...d } });
+  // Other devices own their journal snapshots. Never republish a cached copy.
   for (const [day, d] of Object.entries(readText)) {
     for (const c of readTextChunks(d, id => keyOf.get(id))) {
       out.push({ kind: 'readtext', book: GLOBAL, key: `${day}|${own}|${c.book}|${c.n}`, data: { ...c.chunk } });
@@ -9795,7 +9822,8 @@ function applySyncChanges(changes: SyncChange[]): void {
         else delete readTextRemote[c.key];
         textChanged = true;
       } else if (c.kind === 'journal' && !c.key.endsWith(`|${sync!.deviceId}`)) {
-        if (c.data) journalRemote[c.key] = c.data as unknown as DeviceDay; else delete journalRemote[c.key];
+        if (sync?.readerAccount) otherActivity.receive(sync.readerAccount,c.key,c.data?.webActivity);
+        if (c.data) journalRemote[c.key] = {books:c.data.books as DeviceDay['books']}; else delete journalRemote[c.key];
         remoteChanged = true;
       }
       continue;
@@ -9832,7 +9860,7 @@ function applySyncChanges(changes: SyncChange[]): void {
     for (const [id, v] of vocab) save(KEY_VOCAB(id), v);
     if (libraryChanged) persistLibrary();
     if (journalChanged) persistJournalNow();
-    if (remoteChanged) { try { save(KEY_JOURNAL_REMOTE, journalRemote); } catch { /* storage full */ } }
+    if (remoteChanged) { try { save(KEY_JOURNAL_REMOTE, journalRemote); otherActivity.save(); } catch { /* storage full */ } }
     if (textChanged) { try { save(KEY_JOURNAL_TEXT_REMOTE, readTextRemote); } catch { /* storage full: shown next time it fits */ } }
   } finally {
     syncWriting = false;
@@ -9959,6 +9987,9 @@ function renderSyncSettings(): void {
   $<HTMLElement>('sync-signed-in').hidden = !email;
   if (!email) return;
   $('sync-account').textContent = email;
+  const activityToggle = $<HTMLInputElement>('sync-activity');
+  activityToggle.checked = sharesActivity(sync.readerAccount);
+  activityToggle.disabled = sync.busy;
   $<HTMLInputElement>('sync-pdf').checked = sync.pdfEnabled;
   $<HTMLInputElement>('sync-pdf').disabled = sync.busy;
   const status = $<HTMLElement>('sync-status');
@@ -10044,6 +10075,12 @@ function wireSync(): void {
       say(err instanceof Error ? err.message : String(err));
     }
   });
+  $<HTMLInputElement>('sync-activity').onchange = event => {
+    if (!sync.readerAccount) return;
+    shareActivity(sync.readerAccount,(event.target as HTMLInputElement).checked);
+    if (!el.journalModal.hidden) renderJournal();
+    void sync.syncNow();
+  };
   $('sync-now').addEventListener('click', () => { void sync.syncNow(); });
   const feedFields = ['sync-feed-url', 'sync-feed-user', 'sync-feed-pass'];
   const clearFeedFields = () => {
@@ -10085,6 +10122,7 @@ function wireSync(): void {
   $('sync-feed-copy-url').addEventListener('click', () => { void copyFeedField('sync-feed-url', 'URL'); });
   $('sync-feed-copy-pass').addEventListener('click', () => { void copyFeedField('sync-feed-pass', 'Password'); });
   $('sync-signout').addEventListener('click', () => {
+    if (sync.readerAccount) shareActivity(sync.readerAccount,false);
     sync.signOut();
     toast('Signed out — your notes stay on this device');
   });
