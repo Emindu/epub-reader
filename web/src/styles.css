@@ -4229,3 +4229,18 @@ html.chat-docked .reader-screen { width: calc(100% - var(--chat-w)); }
 .jx-idle { --mode:#a6a4b2; }
 .jx-local span { background:var(--mode); width:100%; }
 .jx-options span { border-left:5px solid var(--mode); padding:3px 8px; }
+
+#journal-explore { min-width:0; grid-template-columns:minmax(0,1fr); overflow-wrap:anywhere; }
+.jk-card, .jk-list article { display:grid; gap:12px; line-height:1.5; padding:18px; border-radius:14px; }
+.jk-card { background:color-mix(in srgb,var(--accent) 6%,var(--surface)); }
+.jk-list { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); }
+.jk-list article { border:1px solid var(--border); align-content:start; }
+.jk-card summary, .jk-list label { cursor:pointer; }
+.jk-card textarea, #journal-explore :is(input[type=search], select) {
+  max-width:100%; padding:10px; color:inherit; background:var(--surface);
+  border:1px solid var(--border); border-radius:9px; font:inherit;
+}
+.jk-card textarea { width:100%; margin-top:10px; }
+.jk-result p, .jk-list p { white-space:pre-wrap; }
+.jk-result p { padding-block:14px; }
+#journal-explore .jk-card .jx-options button:first-child { background:var(--text); color:var(--surface); }

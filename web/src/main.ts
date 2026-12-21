@@ -18,6 +18,7 @@ import {
 import { fetchArticleHtml } from './platform/article';
 import { fetchNewsFeedXml } from './platform/news-feed';
 import { initNewsView } from './news-view';
+import { renderKnowledge } from './journal-knowledge';
 import { renderExplore } from './journal-explore';
 import { createJournalActivity } from './journal-activity';
 import type { NewsItem } from '../../src/news';
@@ -4599,6 +4600,48 @@ function renderJournal(): void {
 let journalPanel = 'overview';
 function refreshExplore() {
   if (!journalActivity || $('journal-explore').hidden) return;
+  if (journalPanel === 'knowledge') {
+    const key = journalDay;
+    const [from,to] = dayRange(key);
+    const extra = library.flatMap(book => {
+      const marks = load<BookMarks>(KEY_MARKS(book.id), {highlights:[],bookmarks:[]});
+      return marks.bookmarks.filter(b => b.createdAt >= from && b.createdAt < to && b.text && !b.text.startsWith('💬'))
+        .map(b => ({kind:'Bookmark', source:[book.title,b.chapter].filter(Boolean).join(' · '), text:b.text}));
+    });
+    renderKnowledge($('journal-explore'), {
+      summary:buildDaySummary(key), library, account:sync?.readerAccount, extra,
+      async syncNow() {
+        if (!sync?.readerAccount) return false;
+        persistJournalNow();
+        await sync.syncNow();
+        return !!sync.readerAccount && !sync.status().lastError;
+      },
+      append(text) {
+        if (key !== journalDay) return;
+        const current = el.journalReflection.value;
+        if (current.includes(text)) return toast('Already in your reflection');
+        el.journalReflection.value = current + (current ? '\n\n' : '') + text;
+        el.journalReflection.dispatchEvent(new Event('input'));
+        persistJournalNow();
+        showJournalPanel('entries');
+        el.journalReflection.focus();
+      },
+      inbox() {
+        const launch = $('connect-inbox');
+        if (launch.hidden || !launch.onclick) return toast('Sign in to Read Sync and wait for Connect Inbox to load.');
+        launch.click();
+        document.querySelector('dialog.ci-dialog[open]')?.addEventListener('close', () => {
+          if (!el.journalModal.hidden && journalPanel === 'knowledge') refreshExplore();
+        }, {once:true});
+      },
+      async read(book) {
+        const data = book.storedRelPath && await blobGet(book.storedRelPath);
+        if (!data) throw Error('Not downloaded');
+        return new TextDecoder().decode(data);
+      },
+    });
+    return;
+  }
   renderExplore($('journal-explore'), journalPanel, journalDay, journalView(), library, journalActivity, key => {
     setJournalDay(key);
     showJournalPanel('timeline');
