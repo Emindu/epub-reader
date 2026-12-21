@@ -53,15 +53,18 @@ async function initEnglish(): Promise<void> {
 
   progress('Loading pronunciation rules', 3);
   const files: string[] = await (await fetch(base + 'dizione/files.json')).json();
-  for (const f of files) {
+  const rules = await Promise.all(files.map(f => fetchBytes(base + 'dizione/' + f)));
+  for (const [index, f] of files.entries()) {
     const dest = '/voca/py/dizione/' + f;
     py.FS.mkdirTree(dest.slice(0, dest.lastIndexOf('/')));
-    py.FS.writeFile(dest, await fetchBytes(base + 'dizione/' + f));
+    py.FS.writeFile(dest, rules[index]);
   }
   progress('Loading dictionary', 4);
   py.FS.mkdirTree('/voca/data');
-  for (const f of ['align.json', 'g2p.json', 'g2p.npz', 'homographs.json', 'lexicon.tsv']) {
-    py.FS.writeFile('/voca/data/' + f, await fetchBytes(base + 'model/phonemizer/' + f));
+  const dictionaryFiles = ['align.json', 'g2p.json', 'g2p.npz', 'homographs.json', 'lexicon.tsv'];
+  const dictionary = await Promise.all(dictionaryFiles.map(f => fetchBytes(base + 'model/phonemizer/' + f)));
+  for (const [index, f] of dictionaryFiles.entries()) {
+    py.FS.writeFile('/voca/data/' + f, dictionary[index]);
   }
   progress('Starting phonemizer', 5);
   py.runPython(`

@@ -2453,6 +2453,8 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
   reapplyHighlights();
   startChromeAutoHide();
   startReadingStats();
+  // Start after rendering so Tiny Voca can prepare while the reader settles.
+  warmReaderVoice();
 }
 
 function flatTocFromNav(items: NavItem[]) {
@@ -7684,11 +7686,28 @@ function renderLlmModelCatalog(): void {
 }
 
 
+function warmReaderVoice(): void {
+  const record = currentBookRecord;
+  if (!record || ttsSettings.engine !== 'voca') return;
+  void import('../../src/voca').then(voca => {
+    if (currentBookRecord !== record || ttsSettings.engine !== 'voca') return;
+    const sample = currentTextElement?.textContent?.trim().slice(0, 800)
+      || el.viewer.querySelector('iframe')?.contentDocument?.body?.textContent?.trim().slice(0, 800);
+    return voca.startVoca(sample ? voca.vocaLangForText(sample) : recordVoiceLanguage(record.id));
+  }).catch(error => console.debug('Tiny Voca warm-up will retry on playback:', error));
+}
+
+function recordVoiceLanguage(bookId: string): 'en' | 'si' {
+  try { return localStorage.getItem('read.voca.lang.' + bookId) === 'si' ? 'si' : 'en'; }
+  catch { return 'en'; }
+}
+
 async function setTtsEngine(engine: TtsEngine): Promise<void> {
   ttsSettings.engine = engine;
   persistTts();
   if (engine === 'piper' && !piperStatus) await refreshPiperStatus();
   updateEngineUi();
+  warmReaderVoice();
   if (ttsOn) {
     cancelCurrentUtterance();
     speakNextChunk();
@@ -8355,9 +8374,20 @@ async function synthesizePiperChunk(
   const text = ttsSpokenText(chunkWords);
   let wavBytes: Uint8Array;
   try {
-    wavBytes = ttsSettings.engine==='voca'
-      ? await (await import('../../src/voca')).vocaSynthesize(text,ttsSettings.vocaVoice)
-      : await piperSynthesize(text, voice);
+    if (ttsSettings.engine === 'voca') {
+      const book = currentBookRecord;
+      const voca = await import('../../src/voca');
+      if (!ttsOn || token !== piperGenToken) return null;
+      const lang = voca.vocaLangForText(text);
+      if (book) {
+        try { localStorage.setItem('read.voca.lang.' + book.id, lang); }
+        catch { /* Playback can continue without saving this hint. */ }
+      }
+      if (!voca.isVocaReady(lang)) toast('Preparing Tiny Voca…');
+      wavBytes = await voca.vocaSynthesize(text, ttsSettings.vocaVoice);
+    } else {
+      wavBytes = await piperSynthesize(text, voice);
+    }
   } catch (err) {
     console.error('piper synthesis failed:', err);
     return null;
