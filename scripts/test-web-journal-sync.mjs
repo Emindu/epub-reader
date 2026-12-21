@@ -31,10 +31,16 @@ async function device(id,seconds) {
     if(localStorage['read.library'])return;
     const t=Date.now(), day=new Date(t-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
     const book={id,title:'Test title',author:'Example',contentKey:'sha256:'+'b'.repeat(64),format:'pdf',filePath:'a.pdf',progress:0,addedAt:1,updatedAt:1};
-    localStorage['read.library']=JSON.stringify([book]);
+    const recent={...book,id:'latest-'+id,title:'Latest across devices',contentKey:'sha256:'+'c'.repeat(64)};
+    localStorage['read.library']=JSON.stringify([book,recent]);
     localStorage['read.sync.device']=id;
     localStorage['read.sync.auth']=JSON.stringify({uid:'fixture',email:'reader@example.test',idToken:'fake',refreshToken:'fake',expiresAt:t+600000});
     localStorage['read.journal']=JSON.stringify({[day]:{books:{[id]:{...book,seconds,sections:[],firstAt:t,lastAt:t,startProgress:0,endProgress:0}},reflection:''}});
+    if (id==='one') {
+      const days=JSON.parse(localStorage['read.journal']);
+      days[day].books[recent.id]={...recent,seconds:90,sections:[],firstAt:t,lastAt:t+60000,startProgress:0,endProgress:0};
+      localStorage['read.journal']=JSON.stringify(days);
+    }
     localStorage['read.web.articleActivity']=JSON.stringify({[day]:{[id]:{reading:seconds*1000,idle:2000,listening:0,lastAt:t}}});
     localStorage['read.web.journalSegments']=JSON.stringify([{id,mode:'reading',start:t-seconds*1000,end:t}]);
   },{id,seconds});
@@ -59,6 +65,13 @@ try{
   assert.ok(![...items.values()].some(i=>i.data?.webActivity));
   await enable(a);
   const b=await device('two',20);
+  assert.equal(await b.locator('#continue-heading').innerText(),'Latest across devices');
+  assert.equal(await b.locator('#sidebar-streak-today').innerText(),'2 min today');
+  assert.ok((await b.locator('.book-card').first().innerText()).includes('Latest across devices'));
+  await b.locator('#library-journal-btn').click();
+  assert.equal(await b.locator('[data-article-group=read] strong').first().innerText(),'Latest across devices');
+  assert.equal(await b.locator('.today-feature strong').innerText(),'Latest across devices');
+  await b.locator('#close-journal-btn').click();
   await check(b,20);
   await enable(b);
   await check(b,30);
@@ -67,5 +80,16 @@ try{
   assert.equal([...items.values()].filter(i=>i.data?.webActivity).length,2);
   await b.evaluate(()=>localStorage['read.web.activityAccount']='different');
   await check(b,20);
+  await b.evaluate(()=>{
+    localStorage['read.journal.remote']=localStorage['read.journal.remote.fixture'];
+    const state=JSON.parse(localStorage['read.sync.state']);
+    state.uid='second';
+    localStorage['read.sync.state']=JSON.stringify(state);
+    localStorage['read.sync.auth']=JSON.stringify({...JSON.parse(localStorage['read.sync.auth']),uid:'second'});
+    localStorage['read.journal.remote.legacyOwner']=JSON.stringify('fixture');
+  });
+  await b.reload();
+  await synced(b);
+  assert.equal(await b.locator('#continue-heading').innerText(),'Test title');
   console.log('Two web devices, opt-in, account gating, stable content IDs, repeat sync and timeline passed');
 }finally{await browser.close();await server?.close();}

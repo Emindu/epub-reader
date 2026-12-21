@@ -1,4 +1,4 @@
-import { dayKey } from './platform/journal';
+import { dayKey, type JournalBookDay } from './platform/journal';
 
 export const ARTICLE_IDLE_MS = 60_000;
 // Reuse the original Articles Today records without copying or resetting them.
@@ -82,7 +82,7 @@ export function createJournalActivity(view: HTMLElement, open: (id: string) => v
     if (now - lastWrite >= 5000) flush(now);
   }
 
-  function render(library: JournalItem[], today: string, combined = history) {
+  function render(library: JournalItem[], today: string, combined = history, summaries:Record<string,JournalBookDay> = {}) {
     const current = today === dayKey();
     const scope = view.querySelector<HTMLSelectElement>('#journal-scope')!.value;
     view.querySelector<HTMLElement>('[data-article-group=resume]')!.parentElement!.hidden = !current;
@@ -113,9 +113,10 @@ export function createJournalActivity(view: HTMLElement, open: (id: string) => v
     view.style.setProperty('--active-end', (total ? 100 * active / total : 0) + '%');
     const completed = articles.filter(a => a.finishedAt && dayKey(new Date(a.finishedAt)) === today);
     view.querySelector('#journal-finished')!.textContent = `${completed.length} finished`;
+    const readAt = (id:string) => Math.max(times[id]?.lastAt || 0, summaries[id]?.lastAt || 0);
     const groups = {
       added: articles.filter(a => dayKey(new Date(a.addedAt)) === today).sort((a, b) => b.addedAt - a.addedAt),
-      read: articles.filter(a => times[a.id]?.lastAt).sort((a, b) => times[b.id].lastAt - times[a.id].lastAt),
+      read: articles.filter(a => readAt(a.id)).sort((a,b) => readAt(b.id)-readAt(a.id)),
       resume: articles.filter(a => a.lastOpenedAt && !a.finishedAt && a.progress < 1)
         .sort((a, b) => (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0)),
     };
@@ -146,6 +147,11 @@ export function createJournalActivity(view: HTMLElement, open: (id: string) => v
         try { if (article.sourceUrl) source = new URL(article.sourceUrl).hostname.replace(/^www\./, ''); } catch {}
         meta.textContent = Array.from(new Set([article.author, source].filter(Boolean))).join(' · ');
         copy.append(title, meta);
+        if (summaries[article.id]) {
+          const total = document.createElement('small');
+          total.textContent = duration(summaries[article.id].seconds*1000)+' journal time';
+          copy.append(total);
+        }
         if (time) {
           const breakdown = document.createElement('small');
           breakdown.textContent = `${duration(time.reading)} reading · ${duration(time.listening)} listening · ${duration(time.idle)} idle`;

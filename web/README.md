@@ -116,3 +116,7 @@ Enable Settings → Sync → Sync detailed Journal activity on each web browser 
 The web reader adds optional webActivity rows to its existing per-device journal snapshots. Remote rows are account-scoped, matched by content key, and excluded from uploads. Concurrent device time adds together. Local history retains 2,000 intervals. Large snapshots omit intervals before omitting daily breakdowns to stay under the sync item limit. Existing journal summaries remain independent.
 
 Run node scripts/test-web-journal-sync.mjs after building web to exercise two isolated browsers with a test transport. Pass the web origin to test a deployed build.
+
+## Shared reading status
+
+The web Library uses signed-in Journal summaries to rank recently read titles, Continue Reading and Up Next. The sidebar derives minutes and streak activity from the same summaries. Journal → Read today includes titles from other devices even without detailed activity enabled. Progress and file downloads still use normal sync. Brief opens without a recorded reading event can remain local. Updates appear after sync, and an open reader retains its current position.

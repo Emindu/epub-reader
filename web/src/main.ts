@@ -766,6 +766,7 @@ function goToScreen(name: 'library' | 'reader') {
   el.html.dataset.screen = name;
   if (name === 'library') {
     el.html.dataset.chrome = 'visible';
+    updateStatsUI();
     renderLibrary();
   }
 }
@@ -1038,6 +1039,7 @@ function renderLibrary() {
   if (el.navLibraryCount) el.navLibraryCount.textContent = String(count);
 
   refreshLibraryVocabButton();
+  refreshReadingTimes();
   renderContinueReading();
   renderFormatCounts();
 
@@ -1081,11 +1083,24 @@ function bookFormatOf(book: BookRecord): string {
   return book.format || getBookFormat(book);
 }
 
-// When a book was last touched: opened, read further, or added. Opening a
-// book without turning a page still counts (lastOpenedAt), and records from
-// before that field existed fall back to updatedAt.
+// Sync arrival time is not a reading event. Keep display-only activity
+// separate from mutable BookRecords used by the reader and progress sync.
+const readingTimes = new Map<string,number>();
+function refreshReadingTimes(days = journalView()) {
+  readingTimes.clear();
+  for (const day of Object.values(days)) for (const b of Object.values(day.books)) {
+    if (b.lastAt > (readingTimes.get(b.id) || 0)) readingTimes.set(b.id,b.lastAt);
+  }
+}
+function lastRead(b: BookRecord) {
+  return Math.max(b.lastOpenedAt || 0,readingTimes.get(b.id) || 0);
+}
 function recencyOf(b: BookRecord): number {
-  return Math.max(b.lastOpenedAt || 0, b.updatedAt || 0, b.addedAt || 0);
+  return lastRead(b) || (b.progress && !b.cloudOnly ? b.updatedAt : 0) || b.addedAt || 0;
+}
+function recentFirst(a:BookRecord,b:BookRecord) {
+  return Number(!!lastRead(b))-Number(!!lastRead(a)) || recencyOf(b)-recencyOf(a) ||
+    (a.contentKey || a.id).localeCompare(b.contentKey || b.id);
 }
 
 function getVisibleLibrary(): BookRecord[] {
@@ -1101,7 +1116,7 @@ function getVisibleLibrary(): BookRecord[] {
   list = [...list].sort((a, b) => {
     if (librarySort === 'title') return (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' });
     if (librarySort === 'author') return (a.author || '').localeCompare(b.author || '', undefined, { sensitivity: 'base' });
-    return recencyOf(b) - recencyOf(a);
+    return recentFirst(a,b);
   });
   return list;
 }
@@ -1212,8 +1227,8 @@ function showBookThumbnail(target: HTMLElement, book: BookRecord) {
 function renderContinueReading(): void {
   if (!el.continueReading) return;
   const started = [...library]
-    .filter(b => b.progress > 0 && !b.finishedAt)
-    .sort((a, b) => recencyOf(b) - recencyOf(a));
+    .filter(b => (b.progress > 0 || lastRead(b)) && b.progress < 1 && !b.finishedAt)
+    .sort(recentFirst);
 
   if (started.length === 0) {
     el.continueReading.hidden = true;
@@ -1234,7 +1249,9 @@ function renderContinueReading(): void {
   el.continueTitle.textContent = book.title;
   el.continueAuthor.textContent = book.author || 'Unknown';
   el.continueHeading.textContent = book.title;
-  el.continueMeta.textContent = `${book.author || 'Unknown'} · ${pct}% read${book.lastCfi ? '' : ''}`;
+  const when = lastRead(book);
+  const stamp = when ? new Date(when).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}) : '';
+  el.continueMeta.textContent = [book.author || 'Unknown', pct+'% read', stamp && 'Last active '+stamp].filter(Boolean).join(' · ');
   el.continueQuote.hidden = true;
   el.continueProgressFill.style.width = `${Math.max(2, pct)}%`;
   el.continueProgressChapter.textContent = `${pct}% complete`;
@@ -1251,7 +1268,7 @@ function renderContinueReading(): void {
   el.continueUpNextList.innerHTML = '';
   const upNext = [...library]
     .filter(b => b.id !== book.id && !b.finishedAt)
-    .sort((a, b) => recencyOf(b) - recencyOf(a))
+    .sort(recentFirst)
     .slice(0, 4);
 
   if (upNext.length === 0) {
@@ -4538,8 +4555,7 @@ function renderJournal(): void {
     tile(String(s.books.length), s.books.length === 1 ? 'title' : 'titles') + tile(String(s.highlights.length), 'highlights') +
     tile(String(s.words.length), 'new words');
   const days = journalView();
-  let streak = 0;
-  for (let key = journalDay; days[key] && Object.values(days[key].books).some(b => b.seconds > 0); key = shiftDay(key, -1)) streak++;
+  const streak = journalStreak(days,journalDay);
   $('journal-streak').textContent = streak ? `${streak}-day streak` : 'No activity yet';
   const bar = $<HTMLProgressElement>('journal-goal-bar');
   bar.value = 0;
@@ -4605,7 +4621,8 @@ function activityView() {
 }
 // Derive the Journal's resume order without changing saved progress or library timestamps.
 function activityLibrary(history:ReturnType<typeof activityView>['history']) {
-  const latest = new Map<string,number>();
+  refreshReadingTimes();
+  const latest = new Map(readingTimes);
   for (const day of Object.values(history)) for (const [id,t] of Object.entries(day)) {
     if (t.lastAt > (latest.get(id) || 0)) latest.set(id,t.lastAt);
   }
@@ -4616,7 +4633,7 @@ function renderActivityOverview() {
   if (!journalActivity) return;
   $('activity-source').textContent = sharesActivity(sync?.readerAccount) ? 'Web activity across devices' : 'Activity on this browser';
   const {history} = activityView();
-  journalActivity.render(activityLibrary(history), journalDay, history);
+  journalActivity.render(activityLibrary(history), journalDay, history, journalView()[journalDay]?.books);
 }
 let journalPanel = 'overview';
 function refreshExplore() {
@@ -5180,7 +5197,7 @@ function tickJournalActivity() {
 function stopJournalActivity() {
   tickJournalActivity();
   journalActivity?.stop();
-  if (journalSaveTimer) persistJournalNow();
+  if (journalSaveTimer) { persistJournalNow(); sync?.noteChanged(1500); }
 }
 
 function creditReadingStats(ms: number, today: string) {
@@ -5209,33 +5226,37 @@ function creditReadingStats(ms: number, today: string) {
   }
 }
 
-function updateStatsUI() {
-  el.statsMins.textContent = `${stats.todayMins}m`;
-  el.statsStreak.textContent = `${stats.streakDays}d`;
-  if (el.sidebarStreakTitle) {
-    el.sidebarStreakTitle.textContent = `${stats.streakDays}-day streak`;
-  }
-  if (el.sidebarStreakToday) {
-    el.sidebarStreakToday.textContent = `${stats.todayMins} min today`;
-  }
-  renderStreakWeek();
+function journalStreak(days: Journal, day: string) {
+  let streak = 0;
+  for (let key = day; days[key] && Object.values(days[key].books).some(b => b.seconds > 0); key = shiftDay(key,-1)) streak++;
+  return streak;
 }
 
-// The persisted stats only store a running day-count, not a history. Render a
-// seven-day glance where the trailing `streakDays` columns are filled and
-// today is emphasised when any reading happened.
-function renderStreakWeek(): void {
+function updateStatsUI() {
+  const days = journalView();
+  const today = dayKey();
+  const seconds = Object.values(days[today]?.books || {}).reduce((sum,b)=>sum+b.seconds,0);
+  const mins = seconds ? Math.round(seconds / 60) : stats.todayDate === today ? stats.todayMins : 0;
+  const streak = Object.keys(days).length ? journalStreak(days,today) : stats.streakDays;
+  el.statsMins.textContent = `${mins}m`;
+  el.statsStreak.textContent = `${streak}d`;
+  if (el.sidebarStreakTitle) el.sidebarStreakTitle.textContent = `${streak}-day streak`;
+  if (el.sidebarStreakToday) el.sidebarStreakToday.textContent = `${mins} min today`;
+  renderStreakWeek(days);
+}
+
+function renderStreakWeek(days:Journal): void {
   if (!el.sidebarStreakWeek) return;
   const labels = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
   const today = new Date();
-  const streak = Math.max(0, Math.min(stats.streakDays, 7));
+
   el.sidebarStreakWeek.innerHTML = '';
 
   for (let offset = 6; offset >= 0; offset--) {
     const date = new Date(today);
     date.setDate(today.getDate() - offset);
     const isToday = offset === 0;
-    const filled = isToday ? stats.todayMins > 0 : offset < streak;
+    const filled = Object.values(days[dayKey(date)]?.books || {}).some(b=>b.seconds>0);
 
     const day = document.createElement('div');
     day.className = 'streak-day' + (filled ? ' is-filled' : '') + (isToday ? ' is-today' : '');
@@ -9725,7 +9746,27 @@ function wire() {
    ============================================================ */
 /* Other devices' reading logs, by `${day}|${deviceId}` (see mergeJournals). */
 const KEY_JOURNAL_REMOTE = 'read.journal.remote';
-let journalRemote: Record<string, DeviceDay> = load<Record<string, DeviceDay>>(KEY_JOURNAL_REMOTE, {});
+let journalRemote: Record<string, DeviceDay> = {};
+let journalOwner: string | undefined;
+// Bind the pre-upgrade cache once. A subsequent sign-in must not adopt it.
+const legacyOwnerKey = KEY_JOURNAL_REMOTE+'.legacyOwner';
+if (localStorage.getItem(KEY_JOURNAL_REMOTE) && !localStorage.getItem(legacyOwnerKey)) {
+  const state = load<{uid?:string}>('read.sync.state',{});
+  const auth = load<{uid?:string}>('read.sync.auth',{});
+  try { save(legacyOwnerKey,state?.uid && state.uid === auth?.uid ? state.uid : null); } catch {}
+}
+function selectJournalAccount() {
+  const uid = sync?.readerAccount;
+  if (uid === journalOwner) return false;
+  journalOwner = uid;
+  journalRemote = {};
+  if (uid) {
+    const key = KEY_JOURNAL_REMOTE+'.'+uid;
+    const useLegacy = load<string|null>(legacyOwnerKey,null) === uid && !localStorage.getItem(key);
+    journalRemote = load(useLegacy ? KEY_JOURNAL_REMOTE : key,{});
+  }
+  return true;
+}
 
 const syncedBooks = () => library.filter(b => b.contentKey);
 
@@ -9774,6 +9815,7 @@ function syncItems(): SyncItem[] {
 
 /** Store changes that arrived from other devices, then refresh what's on screen. */
 function applySyncChanges(changes: SyncChange[]): void {
+  selectJournalAccount();
   const byKey = new Map(syncedBooks().map(b => [b.contentKey!, b]));
   const marks = new Map<string, BookMarks>();
   const vocab = new Map<string, VocabJournal>();
@@ -9860,7 +9902,7 @@ function applySyncChanges(changes: SyncChange[]): void {
     for (const [id, v] of vocab) save(KEY_VOCAB(id), v);
     if (libraryChanged) persistLibrary();
     if (journalChanged) persistJournalNow();
-    if (remoteChanged) { try { save(KEY_JOURNAL_REMOTE, journalRemote); otherActivity.save(); } catch { /* storage full */ } }
+    if (remoteChanged) { try { save(KEY_JOURNAL_REMOTE+'.'+journalOwner, journalRemote); otherActivity.save(); } catch { /* storage full */ } }
     if (textChanged) { try { save(KEY_JOURNAL_TEXT_REMOTE, readTextRemote); } catch { /* storage full: shown next time it fits */ } }
   } finally {
     syncWriting = false;
@@ -9872,13 +9914,15 @@ function applySyncChanges(changes: SyncChange[]): void {
     refreshVocabPanelIfOpen();
     scheduleVocabHighlightRefresh();
   }
-  if (libraryChanged && document.documentElement.dataset.screen === 'library') renderLibrary();
+  if (remoteChanged || journalChanged) updateStatsUI();
+  if ((libraryChanged || remoteChanged) && document.documentElement.dataset.screen === 'library') renderLibrary();
   // Don't rewrite the reflection box under someone who is typing in it.
   if ((libraryChanged || journalChanged || remoteChanged || textChanged) && !el.journalModal.hidden && document.activeElement !== el.journalReflection) renderJournal();
 }
 
 /** The journal as shown: this device's days plus other devices' reading. */
 function journalView(): Journal {
+  selectJournalAccount();
   if (!Object.keys(journalRemote).length) return journal;
   const keyOf = new Map(library.filter(b => b.contentKey).map(b => [b.id, b.contentKey!]));
   const idOf = new Map(library.filter(b => b.contentKey).map(b => [b.contentKey!, b.id]));
@@ -9972,6 +10016,11 @@ async function saveConnectDocument(title:string,markdown:string){
 
 let checkLiveAccount:(()=>void)|undefined;
 function renderSyncSettings(): void {
+  if (selectJournalAccount()) {
+    updateStatsUI();
+    if (el.html.dataset.screen === 'library') renderLibrary();
+    if (!el.journalModal.hidden) renderJournal();
+  }
   checkLiveAccount?.();
   if (!sync) return;
   const email = sync.email;
