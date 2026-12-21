@@ -23,12 +23,15 @@ const readyPromises: Partial<Record<VocaLang, Promise<void>>> = {};
 let nextId = 1;
 const readyLangs: Partial<Record<VocaLang, boolean>> = {};
 const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
-let onProgress: ((stage: string, step: number, steps: number) => void) | null = null;
+type VocaProgress = { stage: string; step: number; steps: number };
+const loadingProgress: Partial<Record<VocaLang, VocaProgress>> = {};
+let onProgress: ((stage: string, step: number, steps: number, lang: VocaLang) => void) | null = null;
 
 export const isVocaReady = (lang: VocaLang = 'en'): boolean => !!readyLangs[lang];
 let onReady: (() => void) | null = null;
 export function setVocaReadyListener(fn: (() => void) | null): void { onReady = fn; }
-export function setVocaProgressListener(fn: ((stage: string, step: number, steps: number) => void) | null): void { onProgress = fn; }
+export function setVocaProgressListener(fn: typeof onProgress): void { onProgress = fn; }
+export const getVocaProgress = (lang: VocaLang): VocaProgress | undefined => loadingProgress[lang];
 
 function request<T>(payload: Record<string, unknown>, transfer: Transferable[] = []): Promise<T> {
   const id = nextId++;
@@ -43,7 +46,12 @@ function ensureWorker(): void {
   worker = new Worker(new URL('./voca.worker.ts', import.meta.url), { type: 'module' });
   worker.onmessage = (e: MessageEvent) => {
     const m = e.data;
-    if (m.type === 'progress') { onProgress?.(m.stage, m.step, m.steps); return; }
+    if (m.type === 'progress') {
+      const lang: VocaLang = m.lang === 'si' ? 'si' : 'en';
+      loadingProgress[lang] = { stage: m.stage, step: m.step, steps: m.steps };
+      onProgress?.(m.stage, m.step, m.steps, lang);
+      return;
+    }
     const p = pending.get(m.id);
     if (!p) return;
     pending.delete(m.id);
@@ -64,6 +72,7 @@ export function startVoca(lang: VocaLang = 'en'): Promise<void> {
   const existing = readyPromises[lang];
   if (existing) return existing;
   ensureWorker();
+  delete loadingProgress[lang];
   const base = new URL('/voca/', location.href).href;
   const p = request<void>({ type: 'init', base, lang }).then(() => { readyLangs[lang] = true; onReady?.(); });
   readyPromises[lang] = p;

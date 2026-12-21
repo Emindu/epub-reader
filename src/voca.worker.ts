@@ -23,8 +23,8 @@ let base = '';
 const engines: Partial<Record<Lang, Engine>> = {};
 const initPromises: Partial<Record<Lang, Promise<void>>> = {};
 
-function progress(stage: string, step: number, steps: number): void {
-  ctx.postMessage({ type: 'progress', stage, step, steps });
+function progress(lang: Lang, stage: string, step: number, steps: number): void {
+  ctx.postMessage({ type: 'progress', lang, stage, step, steps });
 }
 const STEPS = 6;
 let ortReady = false;
@@ -42,16 +42,16 @@ async function fetchBytes(url: string): Promise<Uint8Array> {
 }
 
 async function initEnglish(): Promise<void> {
-  const progress = (stage: string, step: number) => ctx.postMessage({ type: 'progress', stage, step, steps: STEPS });
-  progress('Loading Python runtime', 1);
+  const report = (stage: string, step: number) => progress('en', stage, step, STEPS);
+  report('Loading Python runtime', 1);
   const pyMod: any = await import(/* @vite-ignore */ base + 'pyodide/pyodide.mjs');
   const py: any = await pyMod.loadPyodide({ indexURL: base + 'pyodide/' });
 
-  progress('Loading numpy', 2);
+  report('Loading NumPy', 2);
   const { file } = await (await fetch(base + 'pyodide/numpy.json')).json();
   await py.loadPackage(base + 'pyodide/' + file);
 
-  progress('Loading pronunciation rules', 3);
+  report('Loading pronunciation rules', 3);
   const files: string[] = await (await fetch(base + 'dizione/files.json')).json();
   const rules = await Promise.all(files.map(f => fetchBytes(base + 'dizione/' + f)));
   for (const [index, f] of files.entries()) {
@@ -59,14 +59,14 @@ async function initEnglish(): Promise<void> {
     py.FS.mkdirTree(dest.slice(0, dest.lastIndexOf('/')));
     py.FS.writeFile(dest, rules[index]);
   }
-  progress('Loading dictionary', 4);
+  report('Loading dictionary', 4);
   py.FS.mkdirTree('/voca/data');
   const dictionaryFiles = ['align.json', 'g2p.json', 'g2p.npz', 'homographs.json', 'lexicon.tsv'];
   const dictionary = await Promise.all(dictionaryFiles.map(f => fetchBytes(base + 'model/phonemizer/' + f)));
   for (const [index, f] of dictionaryFiles.entries()) {
     py.FS.writeFile('/voca/data/' + f, dictionary[index]);
   }
-  progress('Starting phonemizer', 5);
+  report('Preparing pronunciation', 5);
   py.runPython(`
 import sys, os, json
 sys.path.insert(0, '/voca/py')
@@ -83,7 +83,7 @@ def voca_phonemize(text):
 `);
   const pyPhonemize = py.globals.get('voca_phonemize');
 
-  progress('Loading voice model', 6);
+  report('Loading voice model', 6);
   setupOrt();
   const model = await fetchBytes(base + 'model/onnx/model.onnx');
   const session = await ort.InferenceSession.create(model, { executionProviders: ['wasm'] });
@@ -101,7 +101,7 @@ def voca_phonemize(text):
 /** Sinhala: eSpeak NG (WebAssembly) for pronunciation + the retrained model. */
 async function initSinhala(): Promise<void> {
   const steps = 3;
-  progress('Loading Sinhala pronunciation (eSpeak)', 1, steps);
+  progress('si', 'Loading Sinhala pronunciation', 1, steps);
   const mod: any = await import(/* @vite-ignore */ base + 'espeak/espeak-ng.js');
   const espeak = await mod.default();
   const worker = new espeak.eSpeakNGWorker();
@@ -115,11 +115,11 @@ async function initSinhala(): Promise<void> {
     return decoder.decode(espeak.HEAPU8.subarray(start, end));
   };
 
-  progress('Loading Sinhala voice', 2, steps);
+  progress('si', 'Loading Sinhala voice settings', 2, steps);
   const meta = await (await fetch(base + 'model-si/meta.json', { cache: 'no-cache' })).json();
   const front = createSinhalaFrontend(meta.symbols);
 
-  progress('Loading Sinhala voice model', 3, steps);
+  progress('si', 'Loading Sinhala voice model', 3, steps);
   setupOrt();
   // the training step is in the URL, so a retrained model is never served from the cache
   const session = await ort.InferenceSession.create(await fetchBytes(base + 'model-si/model.onnx?v=' + (meta.step ?? 0)), { executionProviders: ['wasm'] });

@@ -452,6 +452,10 @@
 
       <!-- Read-aloud (TTS) control panel -->
       <div class="focus-panel tts-panel" id="tts-panel" hidden>
+        <div id="voca-loading" class="voca-loading" hidden>
+          <span id="voca-loading-stage" role="status"></span>
+          <progress id="voca-loading-progress" aria-label="Tiny Voca loading stages"></progress>
+        </div>
         <button id="tts-prev" class="focus-btn" title="Previous word">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 20 9 12l10-8v16zM5 19V5"/></svg>
         </button>
