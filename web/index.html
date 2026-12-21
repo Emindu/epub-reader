@@ -546,13 +546,14 @@
       </div>
 
       <!-- Selection popover for highlights -->
-      <div class="selection-popover" id="selection-popover" hidden>
+      <div class="selection-popover" id="selection-popover" role="group" aria-label="Selection actions" hidden>
+        <button id="popover-listen" class="popover-action popover-wide" type="button">Listen</button>
         <button data-color="yellow" class="hl-swatch hl-yellow" title="Yellow"></button>
         <button data-color="green" class="hl-swatch hl-green" title="Green"></button>
         <button data-color="blue" class="hl-swatch hl-blue" title="Blue"></button>
         <button data-color="pink" class="hl-swatch hl-pink" title="Pink"></button>
         <div class="popover-sep"></div>
-        <button id="popover-define" class="popover-action popover-wide" type="button" hidden>Define</button>
+        <button id="popover-define" class="popover-action popover-wide" type="button" title="Define (D)" aria-keyshortcuts="D" hidden>Define</button>
         <button id="popover-ask" class="popover-action popover-wide" title="Ask the AI about this passage" hidden>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           <span>Ask</span>
@@ -566,7 +567,7 @@
       </div>
 
       <!-- Dictionary Popover -->
-      <div class="dict-popover" id="dict-popover" hidden>
+      <div class="dict-popover" id="dict-popover" role="dialog" aria-labelledby="dict-word" hidden>
         <button class="popover-close" id="dict-close" aria-label="Close">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
         </button>
@@ -579,7 +580,7 @@
           </div>
           <span id="dict-phonetic" class="dict-phonetic"></span>
         </div>
-        <div id="dict-meanings" class="dict-meanings"></div>
+        <div id="dict-meanings" aria-live="polite" class="dict-meanings"></div>
         <button class="dict-vocab-btn" id="dict-vocab-btn" hidden>
           <svg class="dict-vocab-icon-add" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
           <svg class="dict-vocab-icon-saved" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
@@ -769,11 +770,12 @@
                 <span>Word lookup</span>
                 <select id="dictionary-mode" aria-describedby="dictionary-mode-help">
                   <option value="on-demand">On demand</option>
+                  <option value="quick">Quick Define</option>
                   <option value="automatic">Automatic</option>
                   <option value="off">Off</option>
                 </select>
               </label>
-              <p id="dictionary-mode-help" class="byok-hint">Select a word, then choose Define. Automatic opens a definition when you select a word. Off hides Read’s lookup controls.</p>
+              <p id="dictionary-mode-help" class="byok-hint">Double-click or long-press a word, then choose Define. Quick Define also looks up a word with one click or tap. Automatic opens a definition when you select a word. Off hides Read’s lookup controls.</p>
             </section>
 
             <section id="settings-ai" class="settings-section settings-section-divided">

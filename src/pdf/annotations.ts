@@ -134,6 +134,7 @@ export function annotations(host:HTMLElement,viewer:HTMLElement,tools:HTMLElemen
     host.append(dialog);dialog.showModal();note.focus();
   }
   function showSelection() {
+    clearTimeout(selectionTimer);
     const selection=window.getSelection();
     pop.hidden=true;
     if (mode!=='Select' || !selection?.rangeCount || selection.isCollapsed ||
@@ -179,7 +180,7 @@ export function annotations(host:HTMLElement,viewer:HTMLElement,tools:HTMLElemen
       ['Study selection',BookOpen,()=>study(Number(groups[0].page.dataset.pageNumber),text)],
       ['Copy',Copy,async()=>h.notify(await h.copy(text)?'Copied':'Could not copy selection.')],
     ] as const) pop.append(button(label,()=>{pop.hidden=true;run();},icon));
-    if ((!dictionaryMode || dictionaryMode !== 'off') && (!dictionaryMode || /^[a-z]+(?:['-][a-z]+)*$/i.test(text))) {
+    if ((!dictionaryMode || dictionaryMode !== 'off') && (!dictionaryMode || /^[a-z]+(?:['’-][a-z]+)*$/i.test(text))) {
       const define=()=>{pop.hidden=true; /\s/.test(text)?h.notify('Select a single word.'):h.dictionary(text,x,bounds.bottom);};
       pop.insertBefore(button(dictionaryMode?'Define':'Dictionary',define,Languages),pop.children[3]);
       if(dictionaryMode==='automatic') h.dictionary(text,x,bounds.bottom);
@@ -188,6 +189,18 @@ export function annotations(host:HTMLElement,viewer:HTMLElement,tools:HTMLElemen
     const frame=host.getBoundingClientRect();
     pop.style.left=clamp(x-frame.left-pop.offsetWidth/2,6,frame.width-pop.offsetWidth-6)+'px';
     pop.style.top=clamp(bounds.top-frame.top>54?bounds.top-frame.top-48:bounds.bottom-frame.top+6,4,frame.height-48)+'px';
+  }
+  // Only the web host supplies dictionaryMode. Touch handles can move
+  // without another pointerup on the PDF layer.
+  let selectionTimer = 0;
+  if (h.dictionaryMode) {
+    document.addEventListener('selectionchange', ()=>{
+      clearTimeout(selectionTimer);
+      const selection=window.getSelection();
+      if (!selection || selection.isCollapsed || !viewer.contains(selection.anchorNode)) return;
+      selectionTimer=window.setTimeout(()=>{if(!signal.aborted)showSelection();},200);
+    },{signal});
+    document.addEventListener('pointerdown',()=>clearTimeout(selectionTimer),{signal});
   }
   viewer.addEventListener('pointerup',()=>requestAnimationFrame(()=>{if(!signal.aborted)showSelection();}),{signal});
   viewer.addEventListener('keyup',showSelection,{signal});

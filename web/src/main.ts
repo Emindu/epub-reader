@@ -2094,7 +2094,7 @@ async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
           if (!item) throw Error('PDF unavailable in this browser.');
           return readBookBytes(item);
         },
-        dictionaryMode:()=>dictionaryMode,
+        dictionaryMode:()=>dictionaryMode==='quick'?'on-demand':dictionaryMode,
         dictionary:(word,x,y)=>{
           hideDictPopover();
           pendingSelectionCfi=null;
@@ -2403,25 +2403,14 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
     }
   });
 
-  currentRendition.on('selected', onSelected);
-  currentRendition.on('click', () => hideSelectionPopover());
   currentRendition.on('relocated', () => hideSelectionPopover());
   currentRendition.hooks.content.register((contents: any) => {
     const doc: Document = contents.document;
     injectReaderFonts(doc);
     injectHelixFont(doc);
-    doc.addEventListener('selectionchange', () => {
-      const sel = doc.getSelection();
-      if (!sel || sel.isCollapsed || sel.toString().trim() === '') {
-        hideSelectionPopover();
-        hideDictPopover();
-        hideFootnotePopover();
-      }
-    });
-    doc.addEventListener('scroll', () => { hideSelectionPopover(); hideDictPopover(); hideFootnotePopover(); }, true);
-    doc.addEventListener('mousedown', () => { hideSelectionPopover(); hideDictPopover(); hideFootnotePopover(); });
-    doc.addEventListener('click', () => { hideSelectionPopover(); hideDictPopover(); hideFootnotePopover(); });
-    doc.addEventListener('touchstart', () => { hideSelectionPopover(); hideDictPopover(); hideFootnotePopover(); }, { passive: true });
+    watchReaderSelection(doc, contents);
+    doc.addEventListener('scroll', hideAllPopovers, true);
+    doc.addEventListener('pointerdown', hideAllPopovers);
     doc.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -2995,10 +2984,10 @@ function installFocusTracker(doc: Document, frameEl: HTMLIFrameElement | null) {
    ============================================================ */
 let pendingSelectionCfi: string | null = null;
 let pendingSelectionText = '';
-type DictionaryMode = 'on-demand' | 'automatic' | 'off';
+type DictionaryMode = 'on-demand' | 'quick' | 'automatic' | 'off';
 const DICTIONARY_MODE_KEY = 'read.web.dictionaryMode';
 const savedDictionaryMode = load<string>(DICTIONARY_MODE_KEY, 'on-demand');
-let dictionaryMode: DictionaryMode = savedDictionaryMode === 'automatic' || savedDictionaryMode === 'off'
+let dictionaryMode: DictionaryMode = savedDictionaryMode === 'quick' || savedDictionaryMode === 'automatic' || savedDictionaryMode === 'off'
   ? savedDictionaryMode : 'on-demand';
 let selectionAnchor = { x: 0, y: 0 };
 
@@ -3195,15 +3184,92 @@ async function copyForAi(): Promise<void> {
   }
 }
 
+// The browser can adjust a selection after pointerup (especially iOS handles).
+// Observe each EPUB document separately, since selectionchange doesn't bubble.
+function watchReaderSelection(doc: Document, contents?: any) {
+  let settle = 0;
+  let tap = 0;
+  let dragging = false;
+  const cancel = () => { clearTimeout(settle); clearTimeout(tap); };
+  doc.addEventListener('pointerdown', e => {
+    cancel();
+    dragging = e.pointerType === 'mouse';
+  }, true);
+  const update = () => {
+    clearTimeout(settle);
+    if (dragging) return;
+    const sel = doc.getSelection();
+    if (!sel || sel.isCollapsed) {
+      if (el.dictPopover.hidden && !el.selectionPopover.contains(document.activeElement) &&
+          (contents || currentTextElement)) hideSelectionPopover();
+      return;
+    }
+    clearTimeout(tap);
+    settle = window.setTimeout(() => {
+      if (!sel.rangeCount || sel.isCollapsed || el.html.dataset.screen !== 'reader') return;
+      if (!contents) return onTextReaderSelection();
+      if (!doc.defaultView?.frameElement?.isConnected) return;
+      onSelected(contents.cfiFromRange(sel.getRangeAt(0)), contents);
+    }, 180);
+  };
+  doc.addEventListener('selectionchange', update);
+  doc.addEventListener('pointerup', e => {
+    dragging = false;
+    if (contents || currentTextElement?.contains(e.target as Node)) update();
+  });
+  doc.addEventListener('pointercancel', () => { dragging = false; });
+  doc.addEventListener('scroll', () => clearTimeout(tap), true);
+  doc.addEventListener('keydown', e => {
+    cancel();
+    if (e.key === 'd' && !e.altKey && !e.metaKey && !e.ctrlKey &&
+        !(e.target as HTMLElement)?.closest?.('input,textarea,[contenteditable]') &&
+        !el.selectionPopover.hidden && !$('popover-define').hidden) {
+      e.preventDefault();
+      $('popover-define').click();
+    }
+  }, true);
+  doc.addEventListener('click', e => {
+    if (dictionaryMode !== 'quick' || ttsOn || e.detail !== 1 || e.defaultPrevented ||
+        e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !doc.getSelection()?.isCollapsed) return;
+    const target = e.target as Element;
+    if (target.closest('a,button,input,textarea,[contenteditable],[role=button]')) return;
+    const root = contents ? doc.body : currentTextElement || target.closest('[data-mode="Select"] .textLayer');
+    if (!root?.contains(target)) return;
+    const x = e.clientX, y = e.clientY;
+    const caret = (doc as any).caretPositionFromPoint?.(x, y);
+    const fallback = caret ? null : doc.caretRangeFromPoint?.(x, y);
+    const node: Node = caret?.offsetNode ?? fallback?.startContainer;
+    if (node?.nodeType !== Node.TEXT_NODE || !root.contains(node)) return;
+    const offset = caret?.offset ?? fallback?.startOffset;
+    for (const match of (node.textContent || '').matchAll(/[a-z]+(?:['’-][a-z]+)*/gi)) {
+      const start = match.index!;
+      if (offset < start || offset > start + match[0].length) continue;
+      const range = doc.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + match[0].length);
+      if (!Array.from(range.getClientRects()).some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) continue;
+      tap = window.setTimeout(() => {
+        const frame = doc.defaultView?.frameElement;
+        if (!node.isConnected || (contents && !frame?.isConnected) || dictionaryMode !== 'quick' ||
+            el.html.dataset.screen !== 'reader' || !doc.getSelection()?.isCollapsed || ttsOn) return;
+        const origin = frame?.getBoundingClientRect();
+        hideAllPopovers();
+        pendingSelectionContext = extractSentenceContext(range);
+        void lookupWord(match[0], x + (origin?.left || 0), y + (origin?.top || 0), ++dictionaryLookupId);
+      }, 280);
+      break;
+    }
+  }, true); // PDF host stops bubbling clicks.
+}
+
 function onSelected(cfiRange: string, contents: any) {
-  pendingSelectionCfi = cfiRange;
+  if (!contents.window?.frameElement?.isConnected || !cfiRange ||
+      pendingSelectionCfi === cfiRange || el.html.dataset.screen !== 'reader') return;
   try {
     const sel = contents.window.getSelection();
     pendingSelectionText = (sel?.toString() || '').trim();
-    if (!pendingSelectionText) {
-      hideAllPopovers();
-      return;
-    }
+    if (!pendingSelectionText) return;
+    pendingSelectionCfi = cfiRange;
     journalNoteSelection(pendingSelectionText);
 
     const range = sel.getRangeAt(0);
@@ -3222,31 +3288,13 @@ function onSelected(cfiRange: string, contents: any) {
   } catch (e) { console.error(e); }
 }
 
-// Dictionary lookup for the Text/Markdown reader. epub content lives inside
-// an iframe and finalizes selections via epub.js's own 'selected' event
-// (onSelected, above); the text/md reader renders straight into the main
-// document, so a plain mouseup is the equivalent "selection is done" signal.
-// Only the word-lookup half of onSelected applies here — highlight swatches
-// stay epub-only because persisted highlights are anchored to an EPUB CFI,
-// which plain text has no equivalent of.
-function onTextReaderMouseUp(e: MouseEvent) {
-  if (!currentTextElement) return;
-  // This listener is global (registered once on `document`), so it fires for
-  // EVERY mouseup in the app — including clicks on the dict popover's own
-  // buttons, which live in the same main document as the text reader. Without
-  // checking the click's actual target, clicking "Explain in context" (or any
-  // other popover button) while a just-made word selection is still technically
-  // non-collapsed would be misread as "a new selection just finished here",
-  // triggering hideDictPopover() and hiding the very popover being clicked —
-  // the button's own handler still runs afterward, but on a display:none
-  // element nobody can see. mouseup fires before click, so this race is real.
-  if (!currentTextElement.contains(e.target as Node)) return;
-
+function onTextReaderSelection() {
+  if (!currentTextElement || el.html.dataset.screen !== 'reader') return;
   const sel = window.getSelection();
   const text = (sel?.toString() || '').trim();
   if (!sel || sel.isCollapsed || !text) return;
   const anchorNode = sel.anchorNode;
-  if (!anchorNode || !currentTextElement.contains(anchorNode)) return;
+  if (!anchorNode || !currentTextElement.contains(anchorNode) || !currentTextElement.contains(sel.focusNode)) return;
 
   const range = sel.getRangeAt(0);
   const rect = range.getBoundingClientRect();
@@ -3254,11 +3302,12 @@ function onTextReaderMouseUp(e: MouseEvent) {
   const pageX = rect.left + rect.width / 2;
   const pageY = rect.top - 10;
 
-  pendingSelectionCfi = null;
+  const key = textRangeKey(currentTextElement, range);
+  if (key && key === pendingSelectionCfi) return;
   pendingSelectionText = text;
   journalNoteSelection(text);
   pendingSelectionContext = extractSentenceContext(range);
-  pendingSelectionCfi = textRangeKey(currentTextElement, range);
+  pendingSelectionCfi = key;
 
   handleDictionarySelection(pageX, pageY);
 }
@@ -3313,6 +3362,11 @@ async function lookupWord(word: string, x: number, y: number, lookupId: number) 
   dictAbortController = ctrl;
   const signal = ctrl.signal;
 
+  el.dictWord.textContent = cleanWord;
+  el.dictPhonetic.textContent = '';
+  el.dictMeanings.textContent = 'Looking up…';
+  el.dictPopover.scrollTop = 0;
+  showDictPopover(x, y);
   const isStale = () => dictionaryLookupId !== lookupId || signal.aborted;
 
   try {
@@ -5037,7 +5091,7 @@ function showSelectionPopover(pageX: number, pageY: number) {
   const w = p.offsetWidth;
   const h = p.offsetHeight;
   p.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, pageX - w / 2))}px`;
-  p.style.top  = `${Math.max(8, pageY - h)}px`;
+  p.style.top  = `${Math.max(8, Math.min(innerHeight - h - 8, pageY - h < 8 ? pageY + 48 : pageY - h))}px`;
 }
 function hideSelectionPopover() {
   el.selectionPopover.hidden = true;
@@ -9579,10 +9633,13 @@ function wire() {
     hideFootnotePopover();
   });
 
-  // Dictionary lookup for the Text/Markdown reader (see onTextReaderMouseUp).
+  // Dictionary lookup for the Text/Markdown reader (see onTextReaderSelection).
   // Registered once, globally — it no-ops whenever currentTextElement isn't
   // mounted, so it's safe regardless of which screen/format is active.
-  document.addEventListener('mouseup', onTextReaderMouseUp);
+  watchReaderSelection(document);
+
+  el.selectionPopover.addEventListener('mousedown', e => e.preventDefault());
+  $('popover-listen').addEventListener('click', () => speakPdfSelection(pendingSelectionText));
 
   // Any pointerdown outside a popover closes it. pointerdown fires before mouse/click
   // and unifies mouse/touch/pen, so this catches every "click outside" intent.

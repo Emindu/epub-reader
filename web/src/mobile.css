@@ -96,3 +96,32 @@
   .continue-cover-title {font-size:11px;overflow-wrap:anywhere;-webkit-line-clamp:3}
   .continue-cover {padding:6px}
 }
+
+/* Web reader selection actions and dictionary sheet */
+#selection-popover, #dict-popover { position:fixed; z-index:220; }
+#selection-popover { max-width:calc(100vw - 16px); overflow-x:auto; padding:6px; gap:5px }
+#selection-popover button { flex:none; }
+#selection-popover .popover-wide { width:auto; height:36px; padding:0 12px; border-radius:10px; color:var(--text); font-weight:600 }
+#popover-define { order:-2; background:var(--accent); color:white !important }
+#popover-listen { order:-1 }
+#dict-popover { overflow:auto; max-height: min(70dvh, 540px); overscroll-behavior:contain; overflow-wrap:anywhere }
+@media (max-width: 720px), (pointer:coarse) {
+  #selection-popover, .rp-host .rp-pop {
+    position:fixed; top:auto !important; bottom:calc(12px + env(safe-area-inset-bottom));
+    left:50% !important; transform:translateX(-50%); width:max-content; max-width:calc(100vw - 16px);
+    overflow-x:auto; box-sizing:border-box;
+  }
+  #selection-popover button.popover-action, .rp-host .rp-pop button { min-width:42px; min-height:44px; flex:none }
+  #selection-popover .hl-swatch { width:34px; height:34px }
+  #dict-popover {
+    inset:auto 0 0 !important; margin:auto; width:100%; max-width:560px;
+    border-radius:22px 22px 0 0; padding:22px 20px calc(20px + env(safe-area-inset-bottom));
+    box-sizing:border-box; box-shadow:0 -8px 40px #0002; font-size:16px;
+  }
+  #dict-popover::before {content:""; display:block; margin:-12px auto 20px; width:38px; height:4px; background:var(--border-strong); border-radius:4px}
+  #dict-popover button {min-height:44px; min-width:44px}
+  #dict-popover .dict-vocab-btn {width:100%; justify-content:center}
+}
+@media (max-width:720px), (pointer:coarse) {
+  .rp-host .rp-pop {bottom:calc(72px + env(safe-area-inset-bottom));z-index:210}
+}
