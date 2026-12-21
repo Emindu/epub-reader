@@ -4163,3 +4163,9 @@ html.chat-docked .reader-screen { width: calc(100% - var(--chat-w)); }
   .news-add-form { flex-wrap: wrap; }
   .news-add-form input { flex-basis: 60%; }
 }
+
+.continue-cover.has-image { padding: 0; background: var(--surface); }
+.continue-cover.has-image > span { display: none; }
+.continue-cover.has-image img, .book-cover[data-thumbnail] img {
+  width: 100%; height: 100%; object-fit: contain; display: block;
+}

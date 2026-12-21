@@ -1133,6 +1133,80 @@ function coverPalette(key: string): { bg: string; font: string } {
   return BOOK_COVER_PALETTES[h % BOOK_COVER_PALETTES.length];
 }
 
+// Synced metadata omits large covers. Rebuild visible thumbnails from local
+// files one at a time, keeping them out of localStorage and sync.
+const thumbnailKey = (id: string) => `thumbnails/${id}.jpg`;
+const thumbnails = new Map<string, Promise<string | null>>();
+let thumbnailQueue = Promise.resolve();
+
+async function localThumbnail(book: BookRecord): Promise<string | null> {
+  const key = thumbnailKey(book.id);
+  const cached = await blobGet(key);
+  if (cached) return new TextDecoder().decode(cached);
+  if (!book.storedRelPath || book.cloudOnly) return null;
+  const bytes = await blobGet(book.storedRelPath);
+  if (!bytes) return null;
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d')!;
+  if (bookFormatOf(book) === 'pdf') {
+    const task = pdfjsLib.getDocument({ data: bytes });
+    try {
+      const page = await (await task.promise).getPage(1);
+      const size = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: 540 / Math.max(size.width, size.height) });
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+    } finally { await task.destroy(); }
+  } else {
+    const epub = ePub(bytes.buffer as ArrayBuffer);
+    try {
+      const url = await Promise.race([epub.coverUrl(), new Promise<null>(resolve => setTimeout(resolve, 10000, null))]);
+      if (!url || !url.startsWith('blob:')) return null;
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      const scale = Math.min(1, 540 / Math.max(image.naturalWidth, image.naturalHeight));
+      canvas.width = image.naturalWidth * scale;
+      canvas.height = image.naturalHeight * scale;
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    } finally { epub.destroy(); }
+  }
+  const data = canvas.toDataURL('image/jpeg', 0.84);
+  if (library.includes(book)) await blobPut(key, new TextEncoder().encode(data)).catch(() => {});
+  return data;
+}
+
+const thumbnailObservers = new WeakMap<HTMLElement, IntersectionObserver>();
+function showBookThumbnail(target: HTMLElement, book: BookRecord) {
+  thumbnailObservers.get(target)?.disconnect();
+  target.dataset.thumbnail = book.id;
+  if (!['epub', 'pdf'].includes(bookFormatOf(book))) return;
+  const apply = (src: string | null) => {
+    if (!src || target.dataset.thumbnail !== book.id || target.querySelector('img')) return;
+    const img = new Image();
+    img.alt = '';
+    img.src = src;
+    target.prepend(img);
+    target.classList.add('has-image');
+  };
+  if (book.coverDataUrl) return apply(book.coverDataUrl);
+  if (book.cloudOnly || !book.storedRelPath) return;
+  const observer = new IntersectionObserver(entries => {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    observer.disconnect();
+    if (target.dataset.thumbnail !== book.id) return;
+    if (!thumbnails.has(book.id)) {
+      const pending = thumbnailQueue.then(() => localThumbnail(book)).catch(() => null);
+      thumbnails.set(book.id, pending);
+      thumbnailQueue = pending.then(() => {});
+    }
+    void thumbnails.get(book.id)!.then(apply);
+  }, { rootMargin: '200px' });
+  thumbnailObservers.set(target, observer);
+  observer.observe(target);
+}
+
 function renderContinueReading(): void {
   if (!el.continueReading) return;
   const started = [...library]
@@ -1151,6 +1225,9 @@ function renderContinueReading(): void {
 
   el.continueReading.hidden = false;
   el.continueCover.style.setProperty('--cover-bg', palette.bg);
+  el.continueCover.querySelector('img')?.remove();
+  el.continueCover.classList.remove('has-image');
+  showBookThumbnail(el.continueCover, book);
   el.continueFormat.textContent = book.sourceUrl ? 'ARTICLE' : fmt.toUpperCase();
   el.continueTitle.textContent = book.title;
   el.continueAuthor.textContent = book.author || 'Unknown';
@@ -1273,6 +1350,7 @@ function renderBookCard(book: BookRecord): HTMLElement {
     e.stopPropagation();
     removeBook(book.id);
   });
+  if (!book.coverDataUrl) showBookThumbnail(cover, book);
   cover.appendChild(remove);
 
   const readBtn = document.createElement('button');
@@ -1348,6 +1426,8 @@ function removeBook(id: string, quiet = false) {
   localStorage.removeItem(KEY_VOCAB(id));
   localStorage.removeItem(KEY_COVER(id));
   coversWritten.delete(id);
+  thumbnails.delete(id);
+  void blobDelete(thumbnailKey(id)).catch(() => {});
   persistLibrary();
   renderLibrary();
   if (rec?.storedRelPath) {
