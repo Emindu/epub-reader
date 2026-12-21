@@ -61,7 +61,7 @@ async function serveStatic(req, res) {
   const ext = path.extname(file).toLowerCase();
   res.setHeader('Content-Type', MIME[ext] || 'application/octet-stream');
   const hashed=file.includes(path.sep+'assets'+path.sep);
-  const ttl=hashed?'max-age=31536000, immutable':ext==='.html'||ext==='.webmanifest'?'no-cache':'max-age=86400, must-revalidate';
+  const ttl=hashed?'max-age=31536000, immutable':ext==='.html'||ext==='.webmanifest'||pathname==='/sw.js'?'no-cache':'max-age=86400, must-revalidate';
   res.setHeader('Cache-Control','public, '+ttl);
   if(!hashed){
     const tag=await validator(file);
