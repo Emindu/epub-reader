@@ -169,15 +169,21 @@ export function annotations(host:HTMLElement,viewer:HTMLElement,tools:HTMLElemen
     }
     const bounds=range.getBoundingClientRect();
     const x=bounds.left+bounds.width/2;
+    const dictionaryMode=h.dictionaryMode?.();
     pop.replaceChildren();
     for (const [label,icon,run] of [
       ['Highlight',Highlighter,()=>mark('Highlight')],['Underline',Underline,()=>mark('Underline')],
-      ['Note',StickyNote,()=>mark('Note')],['Dictionary',Languages,()=>/\s/.test(text)?h.notify('Select a single word.'):h.dictionary(text,x,bounds.bottom)],
+      ['Note',StickyNote,()=>mark('Note')],
       ['Speak',Volume2,()=>h.speak(text)],['Ask AI',MessageCircle,()=>h.ask(text)],
       ['Read from here',BookOpen,()=>{selection.removeAllRanges();h.listen(start??{page:Number(groups[0].page.dataset.pageNumber),text:groups[0].text,y:groups[0].boxes[0][1]});}],
       ['Study selection',BookOpen,()=>study(Number(groups[0].page.dataset.pageNumber),text)],
       ['Copy',Copy,async()=>h.notify(await h.copy(text)?'Copied':'Could not copy selection.')],
     ] as const) pop.append(button(label,()=>{pop.hidden=true;run();},icon));
+    if ((!dictionaryMode || dictionaryMode !== 'off') && (!dictionaryMode || /^[a-z]+(?:['-][a-z]+)*$/i.test(text))) {
+      const define=()=>{pop.hidden=true; /\s/.test(text)?h.notify('Select a single word.'):h.dictionary(text,x,bounds.bottom);};
+      pop.insertBefore(button(dictionaryMode?'Define':'Dictionary',define,Languages),pop.children[3]);
+      if(dictionaryMode==='automatic') h.dictionary(text,x,bounds.bottom);
+    }
     pop.hidden=false;
     const frame=host.getBoundingClientRect();
     pop.style.left=clamp(x-frame.left-pop.offsetWidth/2,6,frame.width-pop.offsetWidth-6)+'px';
