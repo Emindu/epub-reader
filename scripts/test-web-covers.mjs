@@ -7,6 +7,7 @@ const browser = await chromium.launch({channel:'msedge'});
 try {
   const page = await browser.newPage();
   await page.goto(process.argv[2] || 'http://127.0.0.1:'+server.httpServer.address().port);
+  await page.clock.install({ time: new Date(2026, 11, 21, 14) });
   const zip = new JSZip();
   zip.file('mimetype','application/epub+zip');
   zip.file('META-INF/container.xml','<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>');
@@ -31,5 +32,17 @@ try {
     await page.reload();
     await page.waitForFunction(()=>['.continue-cover img','[data-thumbnail=pdf].book-cover img','[data-thumbnail=epub].book-cover img'].every(sel=>document.querySelector(sel)?.naturalWidth>0),null,{timeout:15000});
   }
-  console.log('Downloaded EPUB, PDF and Continue Reading covers passed across reloads');
+  for (const format of ['pdf', 'epub']) {
+    await page.locator('.book-cover[data-thumbnail='+format+']').click();
+    await page.locator(format === 'pdf' ? '#pdf-container' : 'iframe').first().waitFor({timeout:10000});
+    await page.waitForFunction(() => localStorage['read.web.articleActivity']?.includes(document.documentElement.dataset.format), null, {timeout:12000});
+    await page.clock.runFor(62000);
+    await page.locator('#back-to-library-btn').evaluate(button => button.click());
+    const entry = await page.evaluate(id => JSON.parse(localStorage['read.web.articleActivity'])['2026-12-21'][id],format);
+    if (entry.reading < 55000 || entry.idle < 1000) throw Error(format + JSON.stringify(entry));
+  }
+  await page.locator('#library-journal-btn').click();
+  await page.selectOption('#journal-scope','books');
+  if (await page.locator('[data-article-group=read] button').count() !== 2) throw Error('Missing journal books');
+  console.log('EPUB and PDF covers, reading, idle and Journal filters passed');
 } finally {await browser.close(); await server?.close();}

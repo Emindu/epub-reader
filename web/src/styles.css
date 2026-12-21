@@ -4036,7 +4036,7 @@ html.chat-docked .reader-screen { width: calc(100% - var(--chat-w)); }
 }
 
 /* ---- Daily journal ---- */
-.journal-container { max-width: 680px; width: 92%; height: 86vh; display: flex; flex-direction: column; overflow: hidden; }
+.journal-container { max-width: 1160px; width: 92%; height: 86vh; display: flex; flex-direction: column; overflow: hidden; }
 .journal-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 0.9rem; padding: 1rem 1.5rem 1.5rem; }
 .journal-nav { display: flex; align-items: center; gap: 0.5rem; }
 .journal-date { flex: 1; text-align: center; font-weight: 600; }
@@ -4081,7 +4081,7 @@ html.chat-docked .reader-screen { width: calc(100% - var(--chat-w)); }
 
 /* News feed */
 .library-main[data-view="news"] > :not(.news-view) { display: none !important; }
-.library-main[data-view="articles"] > :not(.articles-today) { display: none !important; }
+
 .articles-today { width:min(100%,1360px); margin-inline:auto; container-type:inline-size; --read:#5365ed; --listen:#18a38c; --idle:#a6a4b2; }
 .today-grid,.today-side { display:grid; align-items:start; gap:22px; }
 .today-grid { grid-template-columns:minmax(0,1.45fr) minmax(0,1fr); margin-top:26px; }
@@ -4169,3 +4169,25 @@ html.chat-docked .reader-screen { width: calc(100% - var(--chat-w)); }
 .continue-cover.has-image img, .book-cover[data-thumbnail] img {
   width: 100%; height: 100%; object-fit: contain; display: block;
 }
+
+.journal-body > * { flex-shrink: 0; }
+.journal-switch { display:flex; gap:16px; border-bottom:1px solid var(--border); }
+.journal-switch button { background:none; font:inherit; font-weight:600; padding:10px 0; border:none; color:var(--text-muted); cursor:pointer; }
+.journal-switch [aria-pressed=true] { color:var(--accent); box-shadow:0 2px var(--accent); }
+#journal-goal, #journal-scope { font:inherit; color:inherit; background:var(--surface); padding:6px; border:1px solid var(--border); border-radius:8px; }
+#journal-activity .today-grid { margin-top:14px; }
+.past-day .today-grid { display:block; }
+.past-day .today-side { display:grid; }
+.journal-content, .journal-reflection { width:100%; max-width:760px; margin-inline:auto; }
+@media (max-width:600px) {
+  .journal-body { padding:12px; }
+  .journal-container { width:100%; height:95dvh; }
+  .journal-switch, .journal-date { font-size:.85rem; }
+  .journal-week { grid-template-columns:repeat(7,minmax(0,1fr)); }
+}
+
+.journal-goal { display:flex; gap:12px; align-items:center; flex-wrap:wrap; font-size:.84rem; }
+.journal-goal progress { flex:1; min-width:65px; accent-color:var(--accent); }
+.journal-goal label { margin-left:auto; }
+
+#journal-finished { margin-left:12px; color:var(--text-muted); font-size:.86rem; }

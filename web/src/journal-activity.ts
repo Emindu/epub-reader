@@ -1,15 +1,17 @@
 import { dayKey } from './platform/journal';
 
 export const ARTICLE_IDLE_MS = 60_000;
+// Reuse the original Articles Today records without copying or resetting them.
 const STORAGE_KEY = 'read.web.articleActivity';
 type Time = { reading: number; listening: number; idle: number; lastAt: number };
 type History = Record<string, Record<string, Time>>;
-export type TodayArticle = {
-  id: string; title: string; author: string; sourceUrl?: string; addedAt: number;
+export type JournalItem = {
+  id: string; title: string; author: string; sourceUrl?: string; format?: string; addedAt: number;
   lastOpenedAt?: number; finishedAt?: number; progress: number;
 };
 
-export function createArticleToday(view: HTMLElement, open: (id: string) => void) {
+export function createJournalActivity(view: HTMLElement, open: (id: string) => void,
+  credit: (ms: number, date: string, at: number) => void) {
   let history: History = {};
   try { history = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {}; } catch {}
   let session: { id: string; lastTick: number; lastInput: number } | undefined;
@@ -45,7 +47,10 @@ export function createArticleToday(view: HTMLElement, open: (id: string) => void
       const day = (history[dayKey(new Date(begin))] ??= {});
       const time = (day[session!.id] ??= { reading: 0, listening: 0, idle: 0, lastAt: 0 });
       time[key] += boundary - begin;
-      if (key !== 'idle') time.lastAt = boundary;
+      if (key !== 'idle') {
+        time.lastAt = boundary;
+        credit(boundary - begin, dayKey(new Date(begin)), begin);
+      }
       dirty = true;
       if (boundary < end) add(key, boundary, end);
     };
@@ -58,10 +63,13 @@ export function createArticleToday(view: HTMLElement, open: (id: string) => void
     if (now - lastWrite >= 5000) flush(now);
   }
 
-  function render(library: TodayArticle[], now = Date.now()) {
-    const today = dayKey(new Date(now));
+  function render(library: JournalItem[], today: string) {
+    const current = today === dayKey();
+    const scope = view.querySelector<HTMLSelectElement>('#journal-scope')!.value;
+    view.querySelector<HTMLElement>('[data-article-group=resume]')!.parentElement!.hidden = !current;
+    view.classList.toggle('past-day', !current);
     const times = history[today] || {};
-    const articles = library.filter(record => record.sourceUrl);
+    const articles = library.filter(record => scope === 'all' || (scope === 'articles') === Boolean(record.sourceUrl));
     const totals = articles.reduce((sum, article) => {
       const time = times[article.id];
       if (time) {
@@ -75,9 +83,6 @@ export function createArticleToday(view: HTMLElement, open: (id: string) => void
       const seconds = Math.floor(ms / 1000);
       return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
     };
-    view.querySelector('#articles-today-date')!.textContent = new Date(now).toLocaleDateString(undefined, {
-      weekday: 'long', month: 'long', day: 'numeric',
-    });
     for (const key of ['reading', 'listening', 'idle'] as const) {
       view.querySelector(`[data-article-time="${key}"]`)!.textContent = duration(totals[key]);
     }
@@ -87,6 +92,8 @@ export function createArticleToday(view: HTMLElement, open: (id: string) => void
     view.querySelector('.today-ring')!.toggleAttribute('data-empty', !total);
     view.style.setProperty('--reading-end', (total ? 100 * totals.reading / total : 0) + '%');
     view.style.setProperty('--active-end', (total ? 100 * active / total : 0) + '%');
+    const completed = articles.filter(a => a.finishedAt && dayKey(new Date(a.finishedAt)) === today);
+    view.querySelector('#journal-finished')!.textContent = `${completed.length} finished`;
     const groups = {
       added: articles.filter(a => dayKey(new Date(a.addedAt)) === today).sort((a, b) => b.addedAt - a.addedAt),
       read: articles.filter(a => times[a.id]?.lastAt).sort((a, b) => times[b.id].lastAt - times[a.id].lastAt),
@@ -95,12 +102,14 @@ export function createArticleToday(view: HTMLElement, open: (id: string) => void
     };
     for (const [group, records] of Object.entries(groups)) {
       const list = view.querySelector(`[data-article-group="${group}"]`)!;
-      list.previousElementSibling!.setAttribute('data-count', String(records.length));
+      const heading = list.previousElementSibling!;
+      if (group !== 'resume') heading.textContent = (group === 'added' ? 'Added' : 'Read') + (current ? ' today' : ' that day');
+      heading.setAttribute('data-count', String(records.length));
       list.replaceChildren();
       if (!records.length) {
         const empty = document.createElement('p');
-        empty.textContent = group === 'added' ? 'No articles added today.' :
-          group === 'read' ? 'No article reading or listening recorded today.' : 'No unfinished articles to resume.';
+        empty.textContent = group === 'added' ? 'Nothing added.' :
+          group === 'read' ? 'No reading or listening tracked here.' : 'No unfinished titles to resume.';
         list.append(empty);
       }
       for (const article of records) {
@@ -114,8 +123,8 @@ export function createArticleToday(view: HTMLElement, open: (id: string) => void
         const percent = article.finishedAt ? 100 : Math.round((article.progress || 0) * 100);
         const copy = document.createElement('span');
         copy.className = 'today-copy';
-        let source = '';
-        try { source = new URL(article.sourceUrl!).hostname.replace(/^www\./, ''); } catch {}
+        let source = article.sourceUrl ? '' : article.format?.toUpperCase() || '';
+        try { if (article.sourceUrl) source = new URL(article.sourceUrl).hostname.replace(/^www\./, ''); } catch {}
         meta.textContent = Array.from(new Set([article.author, source].filter(Boolean))).join(' · ');
         copy.append(title, meta);
         if (time) {
@@ -127,7 +136,8 @@ export function createArticleToday(view: HTMLElement, open: (id: string) => void
         progress.className = 'today-progress';
         progress.textContent = article.finishedAt ? 'Finished' : percent + '%';
         progress.style.setProperty('--position', percent + '%');
-        row.append(copy, progress);
+        row.append(copy);
+        if (current) row.append(progress);
         if (group === 'resume' && article === records[0]) {
           row.classList.add('today-feature');
           const action = document.createElement('span');

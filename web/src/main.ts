@@ -18,7 +18,7 @@ import {
 import { fetchArticleHtml } from './platform/article';
 import { fetchNewsFeedXml } from './platform/news-feed';
 import { initNewsView } from './news-view';
-import { createArticleToday } from './article-today';
+import { createJournalActivity } from './journal-activity';
 import type { NewsItem } from '../../src/news';
 import { piperStored, piperDownload, piperRemove, piperSynthesize, piperCacheLookup, piperCacheDeleteBook, piperBatchSynthesize, type CachedChapter } from './platform/piper';
 import { WEBLLM_CATALOG, webgpuAvailable, webllmInstall, webllmRemove, normalizeServerUrl, serverListModels, complete, type LlmTarget, type WebLlmModel } from './platform/llm';
@@ -759,12 +759,11 @@ function toast(message: string) {
    Screen routing
    ============================================================ */
 function goToScreen(name: 'library' | 'reader') {
-  if (name === 'library') stopArticleActivity();
+  if (name === 'library') stopJournalActivity();
   el.html.dataset.screen = name;
   if (name === 'library') {
     el.html.dataset.chrome = 'visible';
     renderLibrary();
-    if (document.querySelector('.library-main[data-view="articles"]')) articleToday?.render(library);
   }
 }
 
@@ -1869,7 +1868,7 @@ async function openFromLibrary(record: BookRecord) {
 }
 
 function cleanupCurrentReader() {
-  stopArticleActivity();
+  stopJournalActivity();
   if(studyPdf)persistJournalNow();
   stopPdfSelection();
   stopPdfCapture();
@@ -2449,7 +2448,7 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
 
     installFocusTracker(contents.document, contents.window?.frameElement ?? null);
     for (const event of ['pointerdown', 'keydown', 'scroll']) {
-      contents.document.addEventListener(event, articleInput, { capture: true, passive: true });
+      contents.document.addEventListener(event, readerInput, { capture: true, passive: true });
     }
 
     // Underline any saved-vocab words on the freshly-loaded section. The
@@ -2541,8 +2540,8 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
 
   reapplyHighlights();
   startChromeAutoHide();
-  startReadingStats();
-  if (record.sourceUrl && library.includes(record)) articleToday?.start(record.id);
+  updateStatsUI();
+  if (currentBookRecord === record && library.includes(record)) journalActivity?.start(record.id);
   // Start after rendering so Tiny Voca can prepare while the reader settles.
   warmReaderVoice();
 }
@@ -4414,12 +4413,13 @@ function persistJournalSoon(): void {
   journalSaveTimer = window.setTimeout(persistJournalNow, 20_000);
 }
 
-function journalTick(ms: number): void {
+function journalTick(ms: number, date: string, at: number): void {
   const rec = currentBookRecord;
   if (!rec) return;
-  recordReading(journal, dayKey(), {
+  recordReading(journal, date, {
     id: rec.id, title: rec.title, author: rec.author || '', format: activeFormat, progress: rec.progress || 0,
-  }, currentChapterLabel, ms);
+  }, studyPdf ? pdfChapterLabelForPage(currentPdfPage) : currentChapterLabel, ms, at);
+  creditReadingStats(ms, date);
   persistJournalSoon();
 }
 
@@ -4531,7 +4531,19 @@ function renderJournal(): void {
   ).join('');
 
   const tile = (n: string, label: string) => `<div class="journal-tile"><b>${escapeHtml(n)}</b><span>${label}</span></div>`;
-  let html = `<div class="journal-tiles">${tile(formatDuration(s.totalSeconds), 'read')}${tile(String(s.books.length), s.books.length === 1 ? 'title' : 'titles')}${tile(String(s.highlights.length), 'highlights')}${tile(String(s.words.length), 'new words')}</div>`;
+  $('journal-summary').innerHTML = tile(formatDuration(s.totalSeconds), 'journal time') +
+    tile(String(s.books.length), s.books.length === 1 ? 'title' : 'titles') + tile(String(s.highlights.length), 'highlights') +
+    tile(String(s.words.length), 'new words');
+  const days = journalView();
+  let streak = 0;
+  for (let key = journalDay; days[key] && Object.values(days[key].books).some(b => b.seconds > 0); key = shiftDay(key, -1)) streak++;
+  $('journal-streak').textContent = streak ? `${streak}-day streak` : 'No activity yet';
+  const bar = $<HTMLProgressElement>('journal-goal-bar');
+  bar.value = 0;
+  bar.dataset.seconds = String(s.totalSeconds);
+  updateJournalGoal();
+  journalActivity?.render(library, journalDay);
+  let html = '';
 
   if (!s.books.length && !s.highlights.length && !s.notes.length && !s.words.length) {
     html += '<p class="journal-empty">Nothing recorded for this day.</p>';
@@ -4582,7 +4594,18 @@ function renderJournal(): void {
   el.journalAiAdd.hidden = !ai;
 }
 
+function showJournalEntries(entries: boolean) {
+  $('journal-activity').hidden = entries;
+  el.journalContent.hidden = !entries;
+  el.journalReflection.closest<HTMLElement>('.journal-reflection')!.hidden = !entries;
+  $('journal-overview').setAttribute('aria-pressed', String(!entries));
+  $('journal-entries').setAttribute('aria-pressed', String(entries));
+}
+
 function openJournal(): void {
+  tickJournalActivity();
+  showJournalEntries(false);
+  el.journalModal.querySelector('.journal-body')!.scrollTop = 0;
   journalDay = dayKey();
   el.journalModal.hidden = false;
   renderJournal();
@@ -4767,7 +4790,24 @@ async function collectExcerpts(s: DaySummary): Promise<DayExcerpt[]> {
   return out;
 }
 
+function updateJournalGoal() {
+  const goal = Number($<HTMLSelectElement>('journal-goal').value);
+  const bar = $<HTMLProgressElement>('journal-goal-bar');
+  bar.hidden = !goal;
+  bar.max = goal * 60 || 1;
+  bar.value = Number(bar.dataset.seconds || 0);
+}
+
 function initJournal(): void {
+  const goal = $<HTMLSelectElement>('journal-goal');
+  goal.value = String(load('read.web.journalGoal', 0));
+  goal.onchange = () => {
+    save('read.web.journalGoal', Number(goal.value));
+    updateJournalGoal();
+  };
+  $('journal-overview').onclick = () => showJournalEntries(false);
+  $('journal-entries').onclick = () => showJournalEntries(true);
+  $('journal-scope').onchange = () => journalActivity?.render(library, journalDay);
   el.journalBtn.addEventListener('click', openJournal);
   document.querySelector('.sidebar-streak')?.addEventListener('click', openJournal);
   document.getElementById('reader-stats')?.addEventListener('click', openJournal);
@@ -5039,79 +5079,30 @@ function hideFootnotePopover() {
 /* ============================================================
    Reading Stats
 
-   Old model: a setInterval that fired every 60000 ms and, if the user had
-   moved a mouse since the previous tick, credited "1 minute" of reading.
-   Two problems: (1) the interval is throttled to seconds when the tab is
-   backgrounded, so a real minute of reading often didn't get counted; and
-   (2) it assumed setInterval fires exactly on schedule, which it doesn't.
-
-   New model: on activity we stamp `lastActiveAt`. A 5-second tick uses real
-   Date.now() deltas — only crediting time when there was recent activity,
-   and capping per-tick credit so a long background pause doesn't over-count
-   when the tab wakes up.
+   One clock feeds the dashboard, journal and streak.
    ============================================================ */
-let activeReadingTimer: number | undefined;
-let lastActiveAt = 0;
-let lastAccountedAt = 0;
 let readingAccumulatorMs = 0;
-let statsListenersInstalled = false;
+let journalActivity: ReturnType<typeof createJournalActivity> | undefined;
+const readerInput = () => {
+  if (el.journalModal.hidden) journalActivity?.input();
+};
 
-const markReadingActive = () => { lastActiveAt = Date.now(); };
-
-let articleToday: ReturnType<typeof createArticleToday> | undefined;
-const articleInput = () => articleToday?.input();
-
-function tickArticleActivity() {
+function tickJournalActivity() {
   if (!currentBookRecord || el.html.dataset.screen !== 'reader') return;
   const audio = cachedPlayback?.audio || piperAudio;
   const listening = ttsOn && !ttsPaused && (audio
     ? !audio.paused && !audio.ended && audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
     : ttsSettings.engine === 'system' && isTtsSupported() && speechSynthesis.speaking && !speechSynthesis.paused);
-  articleToday?.tick(listening, !document.hidden && document.hasFocus());
+  journalActivity?.tick(listening, el.journalModal.hidden && !document.hidden && document.hasFocus());
 }
 
-function stopArticleActivity() {
-  tickArticleActivity();
-  articleToday?.stop();
+function stopJournalActivity() {
+  tickJournalActivity();
+  journalActivity?.stop();
+  if (journalSaveTimer) persistJournalNow();
 }
 
-function startReadingStats() {
-  updateStatsUI();
-
-  if (!statsListenersInstalled) {
-    window.addEventListener('mousemove', markReadingActive);
-    window.addEventListener('keydown', markReadingActive);
-    window.addEventListener('scroll', markReadingActive, true);
-    window.addEventListener('touchstart', markReadingActive, { passive: true });
-    statsListenersInstalled = true;
-  }
-
-  const now = Date.now();
-  lastActiveAt = now;
-  lastAccountedAt = now;
-
-  clearInterval(activeReadingTimer);
-  activeReadingTimer = window.setInterval(tickReadingStats, 5000);
-}
-
-function tickReadingStats() {
-  const now = Date.now();
-  const elapsed = now - lastAccountedAt;
-  lastAccountedAt = now;
-
-  if (el.html.dataset.screen !== 'reader') return;
-  // Only count time if the user showed signs of life within the last 15s.
-  if (now - lastActiveAt >= 15000) return;
-
-  // Cap per-tick credit: if the tab was backgrounded / the machine slept,
-  // `elapsed` can be arbitrarily large. Credit at most one tick's worth
-  // (a bit above the 5s interval to absorb jitter).
-  readingAccumulatorMs += Math.min(elapsed, 10000);
-  journalTick(Math.min(elapsed, 10000));
-
-  // Day rollover — only fires on the first tick after midnight, once the user
-  // is actively reading again.
-  const today = new Date().toISOString().split('T')[0];
+function creditReadingStats(ms: number, today: string) {
   if (stats.todayDate !== today) {
     if (stats.todayDate) {
       const diffDays = Math.round(
@@ -5123,8 +5114,11 @@ function tickReadingStats() {
     }
     stats.todayDate = today;
     stats.todayMins = 0;
+    readingAccumulatorMs = 0;
+    persistStats();
+    updateStatsUI();
   }
-
+  readingAccumulatorMs += ms;
   if (readingAccumulatorMs >= 60000) {
     const mins = Math.floor(readingAccumulatorMs / 60000);
     stats.todayMins += mins;
@@ -8993,25 +8987,26 @@ async function cacheCurrentChapter(): Promise<void> {
 }
 
 function wire() {
-  const todayView = $('articles-today');
-  articleToday = createArticleToday(todayView, id => {
+  const todayView = $('journal-activity');
+  journalActivity = createJournalActivity(todayView, id => {
     const record = library.find(book => book.id === id);
-    if (record) void openFromLibrary(record);
-  });
+    if (!record) return;
+    closeJournal();
+    if (currentBookRecord === record) return;
+    if (currentBookRecord) el.backBtn.click();
+    void openFromLibrary(record);
+  }, journalTick);
   for (const event of ['pointerdown', 'keydown', 'scroll', 'touchstart']) {
-    window.addEventListener(event, articleInput, { capture: true, passive: true });
+    window.addEventListener(event, readerInput, { capture: true, passive: true });
   }
-  window.setInterval(tickArticleActivity, 1000);
+  window.setInterval(tickJournalActivity, 1000);
   document.addEventListener('visibilitychange', () => {
-    tickArticleActivity();
-    articleToday?.flush();
+    tickJournalActivity();
+    journalActivity?.flush();
   });
   window.addEventListener('pagehide', () => {
-    tickArticleActivity();
-    articleToday?.flush();
-  });
-  $('articles-today-back').addEventListener('click', () => {
-    document.querySelector<HTMLButtonElement>('[data-library-nav="library"]')?.click();
+    tickJournalActivity();
+    journalActivity?.flush();
   });
   const dictionarySetting = $<HTMLSelectElement>('dictionary-mode');
   const updateDictionaryControls = () => { el.pdfDictBtn.hidden = dictionaryMode === 'off'; };
@@ -9092,7 +9087,7 @@ function wire() {
       record.contentKey = articleKey(record.sourceUrl!);
       library.push(record);
       persistLibrary();
-      if (currentBookRecord === record) articleToday?.start(record.id);
+      if (currentBookRecord === record) journalActivity?.start(record.id);
       sync?.noteChanged(4000);
       savePreview.hidden = true;
       toast('Article saved to your library');
@@ -9142,18 +9137,6 @@ function wire() {
     item.addEventListener('click', () => {
       const nav = item.dataset.libraryNav;
       const main = document.querySelector<HTMLElement>('.library-main');
-      if (nav === 'articles' && main) {
-        main.dataset.view = 'articles';
-        $('news-view').hidden = true;
-        todayView.hidden = false;
-        document.querySelectorAll('.sidebar-nav-item[data-library-nav]').forEach(button => {
-          button.classList.toggle('active', button === item);
-        });
-        articleToday?.render(library);
-        main.scrollTo({ top: 0 });
-        return;
-      }
-      if (nav === 'news' || nav === 'library') todayView.hidden = true;
       if (nav === 'library') {
         if (main) delete main.dataset.view;
         el.librarySearch.value = '';
@@ -9218,7 +9201,7 @@ function wire() {
   });
 
   el.backBtn.addEventListener('click', () => {
-    stopArticleActivity();
+    stopJournalActivity();
     newsPreview = undefined;
     if(activeFormat==='pdf')cleanupCurrentReader();
     closeDrawers();
@@ -9804,7 +9787,7 @@ function applySyncChanges(changes: SyncChange[]): void {
   }
   if (libraryChanged && document.documentElement.dataset.screen === 'library') renderLibrary();
   // Don't rewrite the reflection box under someone who is typing in it.
-  if ((journalChanged || remoteChanged || textChanged) && !el.journalModal.hidden && document.activeElement !== el.journalReflection) renderJournal();
+  if ((libraryChanged || journalChanged || remoteChanged || textChanged) && !el.journalModal.hidden && document.activeElement !== el.journalReflection) renderJournal();
 }
 
 /** The journal as shown: this device's days plus other devices' reading. */

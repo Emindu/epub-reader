@@ -37,10 +37,6 @@
             <span>Library</span>
             <span id="nav-library-count" class="sidebar-nav-count">0</span>
           </button>
-          <button class="sidebar-nav-item" data-library-nav="articles" aria-label="Articles Today">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4M16 3v4M4 10h16M8 14h8M8 17h5"/></svg>
-            <span>Articles Today</span>
-          </button>
           <button class="sidebar-nav-item" data-library-nav="news" aria-label="News feed">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7H4z"/><path d="M8 11h8M8 15h6M4 7l2-4h12l2 4"/></svg>
             <span>News</span>
@@ -177,34 +173,6 @@
           <div id="library-grid" class="library-grid" hidden></div>
         </section>
 
-        <section id="articles-today" class="articles-today" aria-labelledby="articles-today-title" hidden>
-          <header class="news-head">
-            <div class="library-heading">
-              <h1 id="articles-today-title" class="library-title">Articles Today</h1>
-              <p id="articles-today-date" class="library-subtitle"></p>
-            </div>
-            <button id="articles-today-back" class="library-action-btn" type="button">Library</button>
-          </header>
-          <div class="today-grid">
-            <section><h2>Continue reading</h2><div class="article-today-list" data-article-group="resume"></div></section>
-            <div class="today-side">
-              <section>
-                <h2>Article activity</h2>
-                <div class="today-chart">
-                  <div class="today-ring"><strong id="today-active"></strong>Active</div>
-                  <dl class="article-today-totals">
-                    <div><dt>Reading</dt><dd data-article-time="reading">0s</dd></div>
-                    <div><dt>Listening</dt><dd data-article-time="listening">0s</dd></div>
-                    <div><dt>Idle</dt><dd data-article-time="idle">0s</dd></div>
-                  </dl>
-                </div>
-                <details><summary>How time is counted</summary>Active time includes reading and listening on this browser. Reading becomes idle after one minute without interaction while the reader is visible.</details>
-              </section>
-              <section><h2>Added today</h2><div class="article-today-list" data-article-group="added"></div></section>
-              <section><h2>Read today</h2><div class="article-today-list" data-article-group="read"></div></section>
-            </div>
-          </div>
-        </section>
         <section id="news-view" class="news-view" aria-label="News" hidden>
           <header class="news-head">
             <div class="library-heading">
@@ -1071,7 +1039,7 @@
     <div id="journal-modal" class="modal-backdrop" hidden>
       <div class="modal-container journal-container">
         <div class="modal-header">
-          <div class="modal-header-left"><h3>Daily journal</h3></div>
+          <div class="modal-header-left"><h3>Daily Journal</h3></div>
           <div class="modal-header-right">
             <button id="journal-copy-btn" class="ghost-btn" title="Copy this day as Markdown">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
@@ -1092,6 +1060,39 @@
             <button id="journal-today" class="pill-btn ghost" type="button" hidden>Today</button>
           </div>
           <div id="journal-week" class="journal-week"></div>
+          <div id="journal-summary" class="journal-tiles"></div>
+          <div class="journal-goal">
+            <span id="journal-streak"></span>
+            <progress id="journal-goal-bar" aria-label="Daily goal"></progress>
+            <label>Daily goal <select id="journal-goal"><option value="0">Off</option><option value="15">15 min</option><option value="30">30 min</option><option value="45">45 min</option><option value="60">60 min</option><option value="90">90 min</option></select></label>
+          </div>
+          <div class="journal-switch">
+            <button type="button" aria-pressed="true" id="journal-overview">Overview</button>
+            <button type="button" aria-pressed="false" id="journal-entries">Entries &amp; reflection</button>
+          </div>
+          <section id="journal-activity" class="articles-today" aria-label="Daily activity">
+            <label>Show <select id="journal-scope"><option value="all">All formats</option><option value="articles">Articles</option><option value="books">Books &amp; documents</option></select></label>
+            <span id="journal-finished"></span>
+          <div class="today-grid">
+            <section><h2>Continue reading</h2><div class="article-today-list" data-article-group="resume"></div></section>
+            <div class="today-side">
+              <section>
+                <h2>Activity on this browser</h2>
+                <div class="today-chart">
+                  <div class="today-ring"><strong id="today-active"></strong>Active</div>
+                  <dl class="article-today-totals">
+                    <div><dt>Reading</dt><dd data-article-time="reading">0s</dd></div>
+                    <div><dt>Listening</dt><dd data-article-time="listening">0s</dd></div>
+                    <div><dt>Idle</dt><dd data-article-time="idle">0s</dd></div>
+                  </dl>
+                </div>
+                <details><summary>How time is counted</summary>The chart uses the selected format and up to 90 days of local activity. Journal totals above also include older entries and synced time. Active time includes reading and listening on this browser. Reading becomes idle after one minute without interaction while the reader is visible.</details>
+              </section>
+              <section><h2>Added</h2><div class="article-today-list" data-article-group="added"></div></section>
+              <section><h2>Read</h2><div class="article-today-list" data-article-group="read"></div></section>
+            </div>
+          </div>
+        </section>
           <div id="journal-content" class="journal-content"></div>
           <section class="journal-reflection">
             <h4>Reflection</h4>
