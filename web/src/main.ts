@@ -7082,6 +7082,7 @@ function startTts(pdfStart?:import('../../src/pdf/speech').Start): void {
 }
 
 function stopTts(): void {
+  $('voca-loading').hidden = true;
   if(studyPdf){pdfSpeechSession++;pdfLoadingSpeech=false;studyPdf.voice.clear();focusWords=[];focusIndex=0;focusIframeDoc=null;}
   ttsOn = false;
   ttsPaused = false;
@@ -7703,6 +7704,7 @@ function recordVoiceLanguage(bookId: string): 'en' | 'si' {
 }
 
 async function setTtsEngine(engine: TtsEngine): Promise<void> {
+  $('voca-loading').hidden = true;
   ttsSettings.engine = engine;
   persistTts();
   if (engine === 'piper' && !piperStatus) await refreshPiperStatus();
@@ -8378,12 +8380,41 @@ async function synthesizePiperChunk(
       const book = currentBookRecord;
       const voca = await import('../../src/voca');
       if (!ttsOn || token !== piperGenToken) return null;
+      $('voca-loading').hidden = true;
+      voca.setVocaProgressListener(null);
       const lang = voca.vocaLangForText(text);
       if (book) {
         try { localStorage.setItem('read.voca.lang.' + book.id, lang); }
         catch { /* Playback can continue without saving this hint. */ }
       }
-      if (!voca.isVocaReady(lang)) toast('Preparing Tiny Voca…');
+      if (!voca.isVocaReady(lang)) {
+        const panel = $('voca-loading');
+        const label = $('voca-loading-stage');
+        const bar = $<HTMLProgressElement>('voca-loading-progress');
+        const report = (stage: string, step: number, steps: number) => {
+          if (!ttsOn || token !== piperGenToken || ttsSettings.engine !== 'voca') return;
+          label.textContent = `Tiny Voca · ${stage} (${step} of ${steps})`;
+          bar.max = steps;
+          bar.value = step - 1;
+        };
+        label.textContent = 'Preparing Tiny Voca…';
+        bar.removeAttribute('value');
+        panel.hidden = false;
+        const progress = voca.getVocaProgress(lang);
+        if (progress) report(progress.stage, progress.step, progress.steps);
+        voca.setVocaProgressListener((stage, step, steps, loadingLang) => {
+          if (loadingLang === lang) report(stage, step, steps);
+        });
+        try {
+          await voca.startVoca(lang);
+        } finally {
+          if (token === piperGenToken) {
+            voca.setVocaProgressListener(null);
+            panel.hidden = true;
+          }
+        }
+        if (!ttsOn || token !== piperGenToken) return null;
+      }
       wavBytes = await voca.vocaSynthesize(text, ttsSettings.vocaVoice);
     } else {
       wavBytes = await piperSynthesize(text, voice);
