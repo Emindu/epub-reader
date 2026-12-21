@@ -8393,6 +8393,11 @@ async function synthesizePiperChunk(
         const bar = $<HTMLProgressElement>('voca-loading-progress');
         const report = (stage: string, step: number, steps: number) => {
           if (!ttsOn || token !== piperGenToken || ttsSettings.engine !== 'voca') return;
+          if (steps <= 0) {
+            label.textContent = stage;
+            bar.removeAttribute('value');
+            return;
+          }
           label.textContent = `Tiny Voca · ${stage} (${step} of ${steps})`;
           bar.max = steps;
           bar.value = step - 1;
