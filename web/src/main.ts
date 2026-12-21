@@ -18,6 +18,7 @@ import {
 import { fetchArticleHtml } from './platform/article';
 import { fetchNewsFeedXml } from './platform/news-feed';
 import { initNewsView } from './news-view';
+import { renderExplore } from './journal-explore';
 import { createJournalActivity } from './journal-activity';
 import type { NewsItem } from '../../src/news';
 import { piperStored, piperDownload, piperRemove, piperSynthesize, piperCacheLookup, piperCacheDeleteBook, piperBatchSynthesize, type CachedChapter } from './platform/piper';
@@ -4543,6 +4544,7 @@ function renderJournal(): void {
   bar.dataset.seconds = String(s.totalSeconds);
   updateJournalGoal();
   journalActivity?.render(library, journalDay);
+  refreshExplore();
   let html = '';
 
   if (!s.books.length && !s.highlights.length && !s.notes.length && !s.words.length) {
@@ -4594,17 +4596,30 @@ function renderJournal(): void {
   el.journalAiAdd.hidden = !ai;
 }
 
-function showJournalEntries(entries: boolean) {
-  $('journal-activity').hidden = entries;
+let journalPanel = 'overview';
+function refreshExplore() {
+  if (!journalActivity || $('journal-explore').hidden) return;
+  renderExplore($('journal-explore'), journalPanel, journalDay, journalView(), library, journalActivity, key => {
+    setJournalDay(key);
+    showJournalPanel('timeline');
+  });
+}
+
+function showJournalPanel(panel: string) {
+  journalPanel = panel;
+  const entries = panel === 'entries';
+  $('journal-activity').hidden = panel !== 'overview';
+  $('journal-explore').hidden = entries || panel === 'overview';
   el.journalContent.hidden = !entries;
   el.journalReflection.closest<HTMLElement>('.journal-reflection')!.hidden = !entries;
-  $('journal-overview').setAttribute('aria-pressed', String(!entries));
-  $('journal-entries').setAttribute('aria-pressed', String(entries));
+  document.querySelectorAll('.journal-switch button').forEach(button =>
+    button.setAttribute('aria-pressed', String(button.id === 'journal-' + panel)));
+  refreshExplore();
 }
 
 function openJournal(): void {
   tickJournalActivity();
-  showJournalEntries(false);
+  showJournalPanel('overview');
   el.journalModal.querySelector('.journal-body')!.scrollTop = 0;
   journalDay = dayKey();
   el.journalModal.hidden = false;
@@ -4805,8 +4820,9 @@ function initJournal(): void {
     save('read.web.journalGoal', Number(goal.value));
     updateJournalGoal();
   };
-  $('journal-overview').onclick = () => showJournalEntries(false);
-  $('journal-entries').onclick = () => showJournalEntries(true);
+  document.querySelectorAll<HTMLButtonElement>('.journal-switch button').forEach(button => {
+    button.onclick = () => showJournalPanel(button.id.slice('journal-'.length));
+  });
   $('journal-scope').onchange = () => journalActivity?.render(library, journalDay);
   el.journalBtn.addEventListener('click', openJournal);
   document.querySelector('.sidebar-streak')?.addEventListener('click', openJournal);

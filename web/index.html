@@ -1068,8 +1068,13 @@
           </div>
           <div class="journal-switch">
             <button type="button" aria-pressed="true" id="journal-overview">Overview</button>
+            <button type="button" aria-pressed="false" id="journal-timeline">Timeline</button>
+            <button type="button" aria-pressed="false" id="journal-inbox">Inbox</button>
+            <button type="button" aria-pressed="false" id="journal-calendar">Calendar</button>
+            <button type="button" aria-pressed="false" id="journal-insights">Insights</button>
             <button type="button" aria-pressed="false" id="journal-entries">Entries &amp; reflection</button>
           </div>
+          <section id="journal-explore" hidden></section>
           <section id="journal-activity" class="articles-today" aria-label="Daily activity">
             <label>Show <select id="journal-scope"><option value="all">All formats</option><option value="articles">Articles</option><option value="books">Books &amp; documents</option></select></label>
             <span id="journal-finished"></span>

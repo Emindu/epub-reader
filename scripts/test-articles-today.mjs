@@ -61,7 +61,32 @@ try {
   });
   await page.reload();
   await page.locator('#library-journal-btn').click();
-  await page.locator('#journal-prev').click();
+  const explore = page.locator('#journal-explore');
+  await page.locator('#journal-timeline').click();
+  for (const mode of ['Reading ·', 'Listening ·', 'Idle ·', 'Daily total']) {
+    assert.ok((await explore.innerText()).includes(mode), mode);
+  }
+  await page.locator('#journal-inbox').click();
+  assert.equal(await explore.locator('.jx-row').count(), 1);
+  await explore.getByText('Unread', {exact:true}).click();
+  assert.equal(await explore.locator('.jx-row').count(), 0);
+  await page.locator('#journal-insights').click();
+  for (const n of [7,30,90]) {
+    await explore.getByText(n+' days', {exact:true}).click();
+    assert.equal(await explore.locator('.jx-bars button').count(), 2*n);
+  }
+  await explore.locator('.jx-local button').last().click();
+  assert.equal(await page.locator('#journal-timeline').getAttribute('aria-pressed'),'true');
+  await page.setViewportSize({width:320,height:850});
+  await page.locator('#journal-calendar').click();
+  assert.ok(await explore.evaluate(el => el.scrollWidth <= el.clientWidth+1));
+  await explore.getByLabel('Previous month').click();
+  assert.equal(await explore.locator('[data-date]').count(), 30);
+  await explore.getByLabel('Next month').click();
+  assert.ok(await explore.locator('[data-date="2026-12-22"]').isDisabled());
+  await explore.locator('[data-date="2026-12-20"]').click();
+  assert.ok(!(await explore.innerText()).includes('Listening ·'));
+  await page.locator('#journal-overview').click();
   await page.locator('[data-article-group=read] strong').waitFor();
   await page.locator('#journal-entries').click();
   assert.equal(await page.inputValue('#journal-reflection'), 'Existing reflection');
