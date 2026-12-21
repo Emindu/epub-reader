@@ -1,5 +1,5 @@
-import { dayKey, shiftDay } from './platform/journal';
-import type { Segment, History, Time } from './journal-activity';
+import { dayKey, shiftDay } from './journal';
+import type { Segment, History, Time } from './reading-activity';
 
 type Run = Omit<Segment,'id'|'remote'>;
 type Detail = Time & { book:string; runs:Run[] };

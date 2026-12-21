@@ -1,3 +1,5 @@
+import { createActivityClock } from './reading-activity';
+import { activitySnapshots, boundedDay, remoteActivity, sharesActivity, shareActivity } from './journal-sync';
 import { open, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { readFile, writeFile, mkdir, remove, exists, BaseDirectory } from '@tauri-apps/plugin-fs';
 import { invoke } from '@tauri-apps/api/core';
@@ -997,6 +999,7 @@ function goToScreen(name: 'library' | 'reader') {
   if (name === 'library') {
     if (desktop && !el.dictPopover.hidden) hideDictPopover();
     el.html.dataset.chrome = 'visible';
+    if (desktop) updateStatsUI();
     renderLibrary();
   }
 }
@@ -1382,6 +1385,7 @@ function renderLibrary() {
   renderSubjectBar();
   renderSourceBar();
   refreshLibraryVocabButton();
+  if (desktop) refreshReadingTimes();
   renderContinueReading();
   renderFormatCounts();
 
@@ -1744,8 +1748,26 @@ function libraryItems(): BookRecord[] {
   return library.filter(b => !b.newsTemp);
 }
 
+// Sync arrival time is not a reading event. Keep display-only activity
+// separate from mutable BookRecords used by the reader and progress sync.
+const readingTimes = new Map<string,number>();
+function refreshReadingTimes(days = journalView()) {
+  readingTimes.clear();
+  for (const day of Object.values(days)) for (const b of Object.values(day.books)) {
+    if (b.lastAt > (readingTimes.get(b.id) || 0)) readingTimes.set(b.id,b.lastAt);
+  }
+}
+function lastRead(b: BookRecord) {
+  return Math.max(b.lastOpenedAt || 0,readingTimes.get(b.id) || 0);
+}
 function recencyOf(b: BookRecord): number {
-  return Math.max(b.lastOpenedAt || 0, b.updatedAt || 0, b.addedAt || 0);
+  if (!desktop) return Math.max(b.lastOpenedAt || 0,b.updatedAt || 0,b.addedAt || 0);
+  return lastRead(b) || (b.progress && !b.cloudOnly ? b.updatedAt : 0) || b.addedAt || 0;
+}
+function recentFirst(a:BookRecord,b:BookRecord) {
+  if (!desktop) return recencyOf(b)-recencyOf(a);
+  return Number(!!lastRead(b))-Number(!!lastRead(a)) || recencyOf(b)-recencyOf(a) ||
+    (a.contentKey || a.id).localeCompare(b.contentKey || b.id);
 }
 
 function getVisibleLibrary(): BookRecord[] {
@@ -1764,7 +1786,7 @@ function getVisibleLibrary(): BookRecord[] {
   list = [...list].sort((a, b) => {
     if (librarySort === 'title') return (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' });
     if (librarySort === 'author') return (a.author || '').localeCompare(b.author || '', undefined, { sensitivity: 'base' });
-    return recencyOf(b) - recencyOf(a);
+    return recentFirst(a,b);
   });
   return list;
 }
@@ -1804,8 +1826,8 @@ function coverPalette(key: string): { bg: string; font: string } {
 function renderContinueReading(): void {
   if (!el.continueReading) return;
   const started = libraryItems()
-    .filter(b => b.progress > 0 && !b.finishedAt)
-    .sort((a, b) => recencyOf(b) - recencyOf(a));
+    .filter(b => (b.progress > 0 || (desktop && lastRead(b))) && (!desktop || b.progress < 1) && !b.finishedAt)
+    .sort(recentFirst);
 
   if (started.length === 0) {
     el.continueReading.hidden = true;
@@ -1825,6 +1847,7 @@ function renderContinueReading(): void {
   el.continueHeading.textContent = book.title;
   // Phones show the percentage once, beside the bar (as in the design).
   el.continueMeta.textContent = IS_PHONE ? (book.author || 'Unknown') : `${book.author || 'Unknown'} · ${pct}% read`;
+  if (desktop && lastRead(book)) el.continueMeta.textContent += ' · Last active '+new Date(lastRead(book)).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
   // Desktop also samples the cover for the continue-reading background.
   el.continueCover.classList.toggle('has-image', IS_PHONE && !!book.coverDataUrl);
   if (!desktop) el.continueCover.style.backgroundImage = IS_PHONE && book.coverDataUrl ? `url("${book.coverDataUrl}")` : '';
@@ -1845,7 +1868,7 @@ function renderContinueReading(): void {
   el.continueUpNextList.innerHTML = '';
   const upNext = [...library]
     .filter(b => b.id !== book.id && !b.finishedAt)
-    .sort((a, b) => recencyOf(b) - recencyOf(a))
+    .sort(recentFirst)
     .slice(0, 4);
 
   if (upNext.length === 0) {
@@ -2674,7 +2697,7 @@ interface MarkRow { book: BookRecord; mark: Highlight | Bookmark; }
 function collectMarks(kind: MarksKind, applyFilters: boolean): { book: BookRecord; items: (Highlight | Bookmark)[] }[] {
   const q = applyFilters ? marksQuery.trim().toLowerCase() : '';
   const out: { book: BookRecord; items: (Highlight | Bookmark)[] }[] = [];
-  const books = [...libraryItems()].sort((a, b) => recencyOf(b) - recencyOf(a));
+  const books = [...libraryItems()].sort(recentFirst);
   for (const book of books) {
     const m = load<BookMarks>(KEY_MARKS(book.id), { bookmarks: [], highlights: [] });
     const all: (Highlight | Bookmark)[] = kind === 'highlights' ? (m.highlights || []) : (m.bookmarks || []);
@@ -4297,6 +4320,9 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
       }
     }, true);
 
+    if (desktop) for (const event of ['pointerdown','keydown','scroll','touchstart']) {
+      contents.document.addEventListener(event,markReadingActive,{capture:true,passive:true});
+    }
     installFocusTracker(contents.document, contents.window?.frameElement ?? null);
     doc.addEventListener('click', (e: MouseEvent) => onReaderTap(e, contents.window?.frameElement ?? null));
 
@@ -6694,7 +6720,7 @@ function journalPosition(rec:BookRecord) {
     progress:rec.progress || 0};
 }
 
-function journalTick(ms: number,now=Date.now()): void {
+function journalTick(ms: number,now=Date.now(),listening=ttsOn && !ttsPaused): void {
   const rec = currentBookRecord;
   if (!rec) return;
   const day=dayKey(new Date(now-1));
@@ -6704,7 +6730,7 @@ function journalTick(ms: number,now=Date.now()): void {
     ms=now-midnight;
   }
   if (ms<=0) return;
-  desktopJournal?.workspace.tick(day,journalPosition(rec),ttsOn && !ttsPaused?'listen':
+  desktopJournal?.workspace.tick(day,journalPosition(rec),listening?'listen':
     focusModeOn && !focusPaused?'focus':'read',ms,now);
   recordReading(journal, day, {
     id: rec.id, title: rec.title, author: rec.author || '', format: activeFormat, progress: rec.progress || 0,
@@ -6845,6 +6871,17 @@ function renderJournal(): void {
     html += '<h4>New words</h4><ul class="journal-words">' + s.words.map(w =>
       `<li><strong>${escapeHtml(w.word)}</strong>${w.definition ? ` — ${escapeHtml(w.definition)}` : ''}</li>`
     ).join('') + '</ul>';
+  }
+  if (desktopClock && sharesActivity(sync?.readerAccount)) {
+    const combined = otherActivity.combine(sync?.readerAccount,
+      new Map(syncedBooks().map(b=>[b.contentKey!,b.id])),desktopClock.history,desktopClock.segments);
+    const times = Object.values(combined.history[journalDay] || {});
+    const runs = combined.segments.filter(r=>r.remote && r.day===journalDay).sort((a,b)=>a.start-b.start);
+    const duration = (ms:number)=>desktopJournal?.workspace.duration(ms/1000) ?? formatDuration(ms/1000);
+    const totals = (['reading','listening','idle'] as const).map(k=>duration(times.reduce((sum,t)=>sum+t[k],0))+' '+k);
+    html += '<details class="journal-read" id="shared-activity"><summary>Across devices · '+totals.join(' · ')+'</summary>'+
+      '<p class="journal-muted">Detailed activity from participating devices. Focus counts as reading. These times overlap Journal totals.</p>'+
+      runs.map(r=>'<p>'+escapeHtml(new Date(r.start).toLocaleTimeString()+' · '+r.mode+' · '+duration(r.end-r.start)+' · '+(library.find(b=>b.id===r.id)?.title||'Title'))+'</p>').join('')+'</details>';
   }
   el.journalContent.innerHTML = html;
   desktopJournal?.workspace.render(s);
@@ -7844,6 +7881,8 @@ function hideFootnotePopover() {
    and capping per-tick credit so a long background pause doesn't over-count
    when the tab wakes up.
    ============================================================ */
+const otherActivity = remoteActivity();
+let desktopClock:ReturnType<typeof createActivityClock> | undefined;
 let activeReadingTimer: number | undefined;
 let lastActiveAt = 0;
 let lastAccountedAt = 0;
@@ -7851,26 +7890,35 @@ let readingAccumulatorMs = 0;
 let statsListenersInstalled = false;
 
 function finishJournalSegment() {
-  if (!desktopJournal || !currentBookRecord || activeReadingTimer===undefined) return;
+  if (!currentBookRecord || activeReadingTimer===undefined) return;
   tickReadingStats();
-  desktopJournal.workspace.boundary(journalPosition(currentBookRecord));
+  desktopJournal?.workspace.boundary(journalPosition(currentBookRecord));
 }
 
 function endDesktopSession() {
-  if (!desktopJournal) return;
+  if (!desktop) return;
   finishJournalSegment();
+  desktopClock?.stop();
+  if (journalSaveTimer) { persistJournalNow(); sync?.noteChanged(1500); }
   clearInterval(activeReadingTimer);
   activeReadingTimer=undefined;
-  desktopJournal.workspace.boundary();
+  desktopJournal?.workspace.boundary();
 }
 
-const markReadingActive = () => { lastActiveAt = Date.now(); };
+const markReadingActive = () => {
+  lastActiveAt = Date.now();
+  if (el.journalModal.hidden) desktopClock?.input(lastActiveAt);
+};
 
 function startReadingStats() {
   updateStatsUI();
 
   if (!statsListenersInstalled) {
     window.addEventListener('mousemove', markReadingActive);
+    if (desktop) {
+      window.addEventListener('pointerdown',markReadingActive);
+      window.addEventListener('pagehide',()=>desktopClock?.flush());
+    }
     window.addEventListener('keydown', markReadingActive);
     window.addEventListener('scroll', markReadingActive, true);
     window.addEventListener('touchstart', markReadingActive, { passive: true });
@@ -7883,7 +7931,8 @@ function startReadingStats() {
 
   clearInterval(activeReadingTimer);
   if (currentBookRecord) desktopJournal?.workspace.boundary(journalPosition(currentBookRecord));
-  activeReadingTimer = window.setInterval(tickReadingStats, 5000);
+  if (desktop && currentBookRecord) desktopClock?.start(currentBookRecord.id,now);
+  activeReadingTimer = window.setInterval(tickReadingStats, desktop ? 1000 : 5000);
 }
 
 function tickReadingStats() {
@@ -7892,28 +7941,27 @@ function tickReadingStats() {
   lastAccountedAt = now;
 
   if (el.html.dataset.screen !== 'reader') return;
-  // Listening and paced reading can continue without keyboard or mouse activity.
-  const playing = desktop && ((ttsOn && !ttsPaused && (window.speechSynthesis?.speaking ||
-    (piperAudio && !piperAudio.paused) || (cachedPlayback && !cachedPlayback.audio.paused))) ||
-    (focusModeOn && !focusPaused));
-  if (!playing && desktopJournal && (!el.journalModal.hidden || document.hidden || !document.hasFocus())) {
-    desktopJournal.workspace.boundary();
+  if (desktopClock) {
+    const audio = cachedPlayback?.audio || piperAudio;
+    const listening = ttsOn && !ttsPaused && (audio
+      ? !audio.paused && !audio.ended && audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+      : !!window.speechSynthesis?.speaking && !window.speechSynthesis.paused);
+    const focus = focusModeOn && !focusPaused;
+    const foreground = el.journalModal.hidden && !document.hidden && document.hasFocus();
+    if (focus) desktopClock.input(now);
+    desktopClock.tick(listening,foreground || focus,now);
+    if (!listening && !focus && (!foreground || now-lastActiveAt>=60000)) desktopJournal?.workspace.boundary();
     return;
   }
-  if (!playing && now - lastActiveAt >= 15000) {
-    desktopJournal?.workspace.boundary();
-    return;
-  }
+  if (now-lastActiveAt<15000) creditTime(Math.min(elapsed,10000),now,false);
+}
 
-  // Cap per-tick credit: if the tab was backgrounded / the machine slept,
-  // `elapsed` can be arbitrarily large. Credit at most one tick's worth
-  // (a bit above the 5s interval to absorb jitter).
-  readingAccumulatorMs += Math.min(elapsed, 10000);
-  journalTick(Math.min(elapsed, 10000),now);
-
+function creditTime(ms:number,now:number,listening:boolean) {
+  readingAccumulatorMs += ms;
+  journalTick(ms,now,listening);
   // Day rollover — only fires on the first tick after midnight, once the user
   // is actively reading again.
-  const today = new Date().toISOString().split('T')[0];
+  const today = desktop ? dayKey(new Date(now-1)) : new Date().toISOString().split('T')[0];
   if (stats.todayDate !== today) {
     if (stats.todayDate) {
       const diffDays = Math.round(
@@ -7936,22 +7984,26 @@ function tickReadingStats() {
   }
 }
 
-function updateStatsUI() {
-  el.statsMins.textContent = `${stats.todayMins}m`;
-  el.statsStreak.textContent = `${stats.streakDays}d`;
-  if (el.sidebarStreakTitle) {
-    el.sidebarStreakTitle.textContent = `${stats.streakDays}-day streak`;
-  }
-  if (el.sidebarStreakToday) {
-    el.sidebarStreakToday.textContent = `${stats.todayMins} min today`;
-  }
-  renderStreakWeek();
+function journalStreak(days: Journal, day: string) {
+  let streak = 0;
+  for (let key = day; days[key] && Object.values(days[key].books).some(b => b.seconds > 0); key = shiftDay(key,-1)) streak++;
+  return streak;
 }
 
-// The persisted stats only store a running day-count, not a history. Render a
-// seven-day glance where the trailing `streakDays` columns are filled and
-// today is emphasised when any reading happened.
-function renderStreakWeek(): void {
+function updateStatsUI() {
+  const days = desktop ? journalView() : {};
+  const today = dayKey();
+  const seconds = Object.values(days[today]?.books || {}).reduce((sum,b)=>sum+b.seconds,0);
+  const mins = !desktop ? stats.todayMins : seconds ? Math.round(seconds / 60) : stats.todayDate === today ? stats.todayMins : 0;
+  const streak = Object.keys(days).length ? journalStreak(days,today) : stats.streakDays;
+  el.statsMins.textContent = `${mins}m`;
+  el.statsStreak.textContent = `${streak}d`;
+  if (el.sidebarStreakTitle) el.sidebarStreakTitle.textContent = `${streak}-day streak`;
+  if (el.sidebarStreakToday) el.sidebarStreakToday.textContent = `${mins} min today`;
+  renderStreakWeek(days);
+}
+
+function renderStreakWeek(days:Journal): void {
   if (!el.sidebarStreakWeek) return;
   const labels = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
   const today = new Date();
@@ -7962,7 +8014,7 @@ function renderStreakWeek(): void {
     const date = new Date(today);
     date.setDate(today.getDate() - offset);
     const isToday = offset === 0;
-    const filled = isToday ? stats.todayMins > 0 : offset < streak;
+    const filled = desktop ? Object.values(days[dayKey(date)]?.books || {}).some(b=>b.seconds>0) : isToday ? stats.todayMins > 0 : offset < streak;
 
     const day = document.createElement('div');
     day.className = 'streak-day' + (filled ? ' is-filled' : '') + (isToday ? ' is-today' : '');
@@ -13720,7 +13772,28 @@ function setupMinimalLayout() {
    ============================================================ */
 /* Other devices' reading logs, by `${day}|${deviceId}` (see mergeJournals). */
 const KEY_JOURNAL_REMOTE = 'read.journal.remote';
-let journalRemote: Record<string, DeviceDay> = load<Record<string, DeviceDay>>(KEY_JOURNAL_REMOTE, {});
+let journalRemote: Record<string, DeviceDay> = load(KEY_JOURNAL_REMOTE,{});
+let journalOwner: string | undefined;
+// Bind the pre-upgrade cache once. A subsequent sign-in must not adopt it.
+const legacyOwnerKey = KEY_JOURNAL_REMOTE+'.legacyOwner';
+if (localStorage.getItem(KEY_JOURNAL_REMOTE) && !localStorage.getItem(legacyOwnerKey)) {
+  const state = load<{uid?:string}>('read.sync.state',{});
+  const auth = load<{uid?:string}>('read.sync.auth',{});
+  try { save(legacyOwnerKey,state?.uid && state.uid === auth?.uid ? state.uid : null); } catch {}
+}
+function selectJournalAccount() {
+  const uid = sync?.readerAccount;
+  if (!desktop) return false;
+  if (uid === journalOwner) { if (!uid) journalRemote = {}; return false; }
+  journalOwner = uid;
+  journalRemote = {};
+  if (uid) {
+    const key = KEY_JOURNAL_REMOTE+'.'+uid;
+    const useLegacy = load<string|null>(legacyOwnerKey,null) === uid && !localStorage.getItem(key);
+    journalRemote = load(useLegacy ? KEY_JOURNAL_REMOTE : key,{});
+  }
+  return true;
+}
 
 const syncedBooks = () => library.filter(b => b.contentKey && !b.newsTemp);
 
@@ -13745,14 +13818,19 @@ function syncItems(): SyncItem[] {
     }
   }
   const own = sync!.deviceId;
-  for (const [day, d] of Object.entries(journal)) {
+  const snapshots = desktopClock && sharesActivity(sync?.readerAccount)
+    ? activitySnapshots(desktopClock.history,desktopClock.segments,keyOf) : new Map();
+  for (const day of new Set([...Object.keys(journal), ...snapshots.keys()])) {
+    const d = journal[day] || {books:{},reflection:''};
     const mine = deviceDay(d, id => keyOf.get(id));
-    if (Object.keys(mine.books).length) out.push({ kind: 'journal', book: GLOBAL, key: `${day}|${own}`, data: { ...mine } });
+    if (Object.keys(mine.books).length || snapshots.has(day)) out.push({
+      kind:'journal',book:GLOBAL,key:`${day}|${own}`,data:boundedDay(mine.books,snapshots.get(day))
+    });
     if (d.reflection || d.aiReflection) {
       out.push({ kind: 'reflection', book: GLOBAL, key: day, data: { reflection: d.reflection || '', aiReflection: d.aiReflection || '' } });
     }
   }
-  for (const [key, d] of Object.entries(journalRemote)) out.push({ kind: 'journal', book: GLOBAL, key, data: { ...d } });
+  // Other devices own their journal snapshots. Never republish a cached copy.
   for (const [day, d] of Object.entries(readText)) {
     for (const c of readTextChunks(d, id => keyOf.get(id))) {
       out.push({ kind: 'readtext', book: GLOBAL, key: `${day}|${own}|${c.book}|${c.n}`, data: { ...c.chunk } });
@@ -13764,6 +13842,7 @@ function syncItems(): SyncItem[] {
 
 /** Store changes that arrived from other devices, then refresh what's on screen. */
 function applySyncChanges(changes: SyncChange[]): void {
+  selectJournalAccount();
   const byKey = new Map(syncedBooks().map(b => [b.contentKey!, b]));
   const marks = new Map<string, BookMarks>();
   const vocab = new Map<string, VocabJournal>();
@@ -13812,7 +13891,8 @@ function applySyncChanges(changes: SyncChange[]): void {
         else delete readTextRemote[c.key];
         textChanged = true;
       } else if (c.kind === 'journal' && !c.key.endsWith(`|${sync!.deviceId}`)) {
-        if (c.data) journalRemote[c.key] = c.data as unknown as DeviceDay; else delete journalRemote[c.key];
+        if (desktop && sync?.readerAccount) otherActivity.receive(sync.readerAccount,c.key,c.data?.webActivity);
+        if (c.data) journalRemote[c.key] = {books:c.data.books as DeviceDay['books']}; else delete journalRemote[c.key];
         remoteChanged = true;
       }
       continue;
@@ -13849,7 +13929,7 @@ function applySyncChanges(changes: SyncChange[]): void {
     for (const [id, v] of vocab) save(KEY_VOCAB(id), v);
     if (libraryChanged) persistLibrary();
     if (journalChanged) persistJournalNow();
-    if (remoteChanged) { try { save(KEY_JOURNAL_REMOTE, journalRemote); } catch { /* storage full */ } }
+    if (remoteChanged) { try { save(desktop ? KEY_JOURNAL_REMOTE+'.'+journalOwner : KEY_JOURNAL_REMOTE, journalRemote); if (desktop) otherActivity.save(); } catch { /* storage full */ } }
     if (textChanged) { try { save(KEY_JOURNAL_TEXT_REMOTE, readTextRemote); } catch { /* storage full: shown next time it fits */ } }
   } finally {
     syncWriting = false;
@@ -13861,13 +13941,15 @@ function applySyncChanges(changes: SyncChange[]): void {
     refreshVocabPanelIfOpen();
     scheduleVocabHighlightRefresh();
   }
-  if (libraryChanged && document.documentElement.dataset.screen === 'library') renderLibrary();
+  if (desktop && remoteChanged) updateStatsUI();
+  if ((libraryChanged || (desktop && remoteChanged)) && document.documentElement.dataset.screen === 'library') renderLibrary();
   // Don't rewrite the reflection box under someone who is typing in it.
   if ((journalChanged || remoteChanged || textChanged) && !el.journalModal.hidden && document.activeElement !== el.journalReflection) renderJournal();
 }
 
 /** The journal as shown: this device's days plus other devices' reading. */
 function journalView(): Journal {
+  selectJournalAccount();
   if (!Object.keys(journalRemote).length) return journal;
   const keyOf = new Map(library.filter(b => b.contentKey).map(b => [b.id, b.contentKey!]));
   const idOf = new Map(library.filter(b => b.contentKey).map(b => [b.contentKey!, b.id]));
@@ -13967,6 +14049,11 @@ async function saveConnectDocument(title:string,markdown:string){
 
 let checkLiveAccount:(()=>void)|undefined;
 function renderSyncSettings(): void {
+  if (selectJournalAccount()) {
+    updateStatsUI();
+    if (el.html.dataset.screen === 'library') renderLibrary();
+    if (!el.journalModal.hidden) renderJournal();
+  }
   checkLiveAccount?.();
   if (!sync) return;
   const email = sync.email;
@@ -13982,6 +14069,10 @@ function renderSyncSettings(): void {
   $<HTMLElement>('sync-signed-in').hidden = !email;
   if (!email) return;
   $('sync-account').textContent = email;
+  const activityToggle = $<HTMLInputElement>('sync-activity');
+  activityToggle.checked = sharesActivity(sync.readerAccount);
+  activityToggle.disabled = sync.busy;
+
   $<HTMLInputElement>('sync-pdf').checked = sync.pdfEnabled;
   $<HTMLInputElement>('sync-pdf').disabled = sync.busy;
   const status = $<HTMLElement>('sync-status');
@@ -13997,6 +14088,8 @@ function renderSyncSettings(): void {
 function wireSync(): void {
   if (!sync) return;
   if (import.meta.env.TAURI_ENV_PLATFORM !== 'ios' && import.meta.env.TAURI_ENV_PLATFORM !== 'android') {
+    $('sync-activity-option').hidden = false;
+    $('sync-activity-help').hidden = false;
     $('sync-pdf-option').hidden = false;
     void import('./connect/live').then(({installLive})=>{
       if(!sync)return;
@@ -14069,6 +14162,12 @@ function wireSync(): void {
       say(err instanceof Error ? err.message : String(err));
     }
   });
+  $<HTMLInputElement>('sync-activity').onchange = event => {
+    if (!sync.readerAccount) return;
+    shareActivity(sync.readerAccount,(event.target as HTMLInputElement).checked);
+    if (!el.journalModal.hidden) renderJournal();
+    void sync.syncNow();
+  };
   $('sync-now').addEventListener('click', () => { void sync.syncNow(); });
   const feedFields = ['sync-feed-url', 'sync-feed-user', 'sync-feed-pass'];
   const clearFeedFields = () => {
@@ -14110,6 +14209,7 @@ function wireSync(): void {
   $('sync-feed-copy-url').addEventListener('click', () => { void copyFeedField('sync-feed-url', 'URL'); });
   $('sync-feed-copy-pass').addEventListener('click', () => { void copyFeedField('sync-feed-pass', 'Password'); });
   $('sync-signout').addEventListener('click', () => {
+    if (desktop && sync.readerAccount) shareActivity(sync.readerAccount,false);
     sync.signOut();
     toast('Signed out — your notes stay on this device');
   });
@@ -14177,6 +14277,7 @@ async function startReader() {
   if (import.meta.env.TAURI_ENV_PLATFORM !== 'ios' && import.meta.env.TAURI_ENV_PLATFORM !== 'android'
       && !IS_IOS && !IS_PHONE && !/Android/i.test(navigator.userAgent)) {
     desktop = await import('./desktop');
+    desktopClock = createActivityClock((ms,_date,at,listening)=>creditTime(ms,at+ms,listening));
     desktop.install({
       render: renderLibrary,
       refresh: () => { refreshHighlightColors(); applyReaderSettings(); },

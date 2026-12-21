@@ -33,7 +33,10 @@ try {
   }]}));
   await page.addInitScript(bytes => {
     localStorage.setItem('read.tts', JSON.stringify({engine:'system',vocaDefaulted:true}));
-    speechSynthesis.speak = utterance => { window.spoken = utterance.text; window.utterance=utterance; };
+    let playing=false;
+    Object.defineProperty(speechSynthesis,'speaking',{get:()=>playing});
+    speechSynthesis.cancel=()=>{playing=false;};
+    speechSynthesis.speak = utterance => { playing=true; window.spoken = utterance.text; window.utterance=utterance; };
     window.__TAURI_INTERNALS__ = {
       transformCallback: () => 1,
       invoke: async (cmd, args) => {

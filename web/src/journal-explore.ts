@@ -56,13 +56,13 @@ export function renderExplore(root: HTMLElement, panel: string, date: string, jo
     }
     for (const event of events.sort((a,b) => a.at-b.at)) row(event.id, clock(event.at), event.detail);
     if (!events.length) add(root, 'p', 'No timed events for this date.');
-    add(root, 'p', 'Times use this browser’s clock. Up to 2,000 intervals are retained locally. Other browsers contribute when detailed sync is enabled. Daily totals below include synced and older entries.', 'journal-muted');
+    add(root, 'p', 'Times use this browser’s clock. Up to 2,000 intervals are retained locally. Other devices contribute when detailed sync is enabled. Daily totals below include synced and older entries.', 'journal-muted');
     const local = activity.history[date] || {};
     for (const id of new Set([...Object.keys(books), ...Object.keys(local)])) {
       const b = books[id];
       const t = local[id];
       row(id, 'Daily total', b ? [duration(b.seconds*1000), ...b.sections].join(' · ') :
-        duration(t.reading + t.listening) + ' active on web');
+        duration(t.reading + t.listening) + ' active across devices');
     }
     return;
   }
@@ -165,7 +165,7 @@ export function renderExplore(root: HTMLElement, panel: string, date: string, jo
     }
     return totals;
   });
-  add(root,'h3','Web activity');
+  add(root,'h3','Device activity');
   const modes = ['reading','listening','idle'] as const;
   const legend = add(root,'div','','jx-options');
   for (const mode of modes) {
@@ -180,7 +180,7 @@ export function renderExplore(root: HTMLElement, panel: string, date: string, jo
     for (const mode of modes) add(bar,'span','','jx-'+mode).style.height = t[mode]/localPeak*100+'%';
     bar.onclick = () => select(keys[i]);
   });
-  add(root,'p','Breakdowns include other web devices when detailed sync is enabled. Older journal time may have no breakdown.', 'journal-muted');
+  add(root,'p','Breakdowns include other devices when detailed sync is enabled. Older journal time may have no breakdown.', 'journal-muted');
   const hours = Array<number>(24).fill(0);
   for (const r of activity.segments) {
     if (r.mode === 'idle' || (r.day ? !keys.includes(r.day) : r.start < from || r.start >= end)) continue;

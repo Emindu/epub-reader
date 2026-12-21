@@ -20,7 +20,7 @@ import { fetchNewsFeedXml } from './platform/news-feed';
 import { initNewsView } from './news-view';
 import { renderKnowledge } from './journal-knowledge';
 import { renderExplore } from './journal-explore';
-import { activitySnapshots, boundedDay, remoteActivity, sharesActivity, shareActivity } from './journal-sync';
+import { activitySnapshots, boundedDay, remoteActivity, sharesActivity, shareActivity } from '../../src/journal-sync';
 import { createJournalActivity } from './journal-activity';
 import type { NewsItem } from '../../src/news';
 import { piperStored, piperDownload, piperRemove, piperSynthesize, piperCacheLookup, piperCacheDeleteBook, piperBatchSynthesize, type CachedChapter } from './platform/piper';
@@ -4631,7 +4631,7 @@ function activityLibrary(history:ReturnType<typeof activityView>['history']) {
 }
 function renderActivityOverview() {
   if (!journalActivity) return;
-  $('activity-source').textContent = sharesActivity(sync?.readerAccount) ? 'Web activity across devices' : 'Activity on this browser';
+  $('activity-source').textContent = sharesActivity(sync?.readerAccount) ? 'Activity across devices' : 'Activity on this browser';
   const {history} = activityView();
   journalActivity.render(activityLibrary(history), journalDay, history, journalView()[journalDay]?.books);
 }
