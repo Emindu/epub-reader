@@ -31,10 +31,15 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  if (!SHELL.includes(url.pathname) && !/^\/assets\/[^/]+-[\w-]{8}\.[\w]+$/.test(url.pathname)) return;
+  const shellAsset = SHELL.includes(url.pathname);
+  if (!shellAsset && !/^\/assets\/[^/]+-[\w-]{8}\.[\w]+$/.test(url.pathname)) return;
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
-    const cached = await cache.match(request);
+    // The browser adds an Origin header to module requests. Shell files are
+    // public static assets and have the same bytes as the install request.
+    const cached = shellAsset
+      ? await cache.match(url.pathname, { ignoreVary: true })
+      : await cache.match(request);
     if (cached) return cached;
     const response = await fetch(request);
     // Large voice and OCR downloads can exceed browser storage quotas.

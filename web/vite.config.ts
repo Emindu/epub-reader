@@ -22,7 +22,7 @@ const offlineShell = (): Plugin => ({
   apply: 'build',
   enforce: 'post',
   generateBundle(_options, bundle) {
-    const shell = new Set(['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png']);
+    const shell = new Set(['/', '/manifest.webmanifest', '/icon.png', '/icon-192.png', '/icon-512.png']);
     const visit = (file: string) => {
       if (shell.has('/' + file)) return;
       const output = bundle[file];
@@ -31,7 +31,8 @@ const offlineShell = (): Plugin => ({
       if (output.type === 'chunk') output.imports.forEach(visit);
     };
     for (const output of Object.values(bundle)) {
-      if ((output.type === 'chunk' && output.isEntry) || output.fileName.endsWith('.css')) visit(output.fileName);
+      if ((output.type === 'chunk' && (output.isEntry || /^(live|sync|passage)-/.test(output.fileName.split('/').at(-1) || ''))) ||
+          output.fileName.endsWith('.css')) visit(output.fileName);
     }
     const template = readFileSync(new URL('./pwa-sw.js', import.meta.url), 'utf8');
     const files = JSON.stringify([...shell].sort());
