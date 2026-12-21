@@ -81,6 +81,12 @@ export function createArticleToday(view: HTMLElement, open: (id: string) => void
     for (const key of ['reading', 'listening', 'idle'] as const) {
       view.querySelector(`[data-article-time="${key}"]`)!.textContent = duration(totals[key]);
     }
+    const active = totals.reading + totals.listening;
+    const total = active + totals.idle;
+    view.querySelector('#today-active')!.textContent = duration(active);
+    view.querySelector('.today-ring')!.toggleAttribute('data-empty', !total);
+    view.style.setProperty('--reading-end', (total ? 100 * totals.reading / total : 0) + '%');
+    view.style.setProperty('--active-end', (total ? 100 * active / total : 0) + '%');
     const groups = {
       added: articles.filter(a => dayKey(new Date(a.addedAt)) === today).sort((a, b) => b.addedAt - a.addedAt),
       read: articles.filter(a => times[a.id]?.lastAt).sort((a, b) => times[b.id].lastAt - times[a.id].lastAt),
@@ -89,6 +95,7 @@ export function createArticleToday(view: HTMLElement, open: (id: string) => void
     };
     for (const [group, records] of Object.entries(groups)) {
       const list = view.querySelector(`[data-article-group="${group}"]`)!;
+      list.previousElementSibling!.setAttribute('data-count', String(records.length));
       list.replaceChildren();
       if (!records.length) {
         const empty = document.createElement('p');
@@ -104,11 +111,29 @@ export function createArticleToday(view: HTMLElement, open: (id: string) => void
         title.textContent = article.title;
         const meta = document.createElement('span');
         const time = times[article.id];
-        const position = article.finishedAt ? 'Finished' : `${Math.round((article.progress || 0) * 100)}% position`;
-        meta.textContent = [article.author, position, ...(time ? [
-          `${duration(time.reading)} reading`, `${duration(time.listening)} listening`, `${duration(time.idle)} idle`,
-        ] : [])].filter(Boolean).join(' · ');
-        row.append(title, meta);
+        const percent = article.finishedAt ? 100 : Math.round((article.progress || 0) * 100);
+        const copy = document.createElement('span');
+        copy.className = 'today-copy';
+        let source = '';
+        try { source = new URL(article.sourceUrl!).hostname.replace(/^www\./, ''); } catch {}
+        meta.textContent = Array.from(new Set([article.author, source].filter(Boolean))).join(' · ');
+        copy.append(title, meta);
+        if (time) {
+          const breakdown = document.createElement('small');
+          breakdown.textContent = `${duration(time.reading)} reading · ${duration(time.listening)} listening · ${duration(time.idle)} idle`;
+          copy.append(breakdown);
+        }
+        const progress = document.createElement('span');
+        progress.className = 'today-progress';
+        progress.textContent = article.finishedAt ? 'Finished' : percent + '%';
+        progress.style.setProperty('--position', percent + '%');
+        row.append(copy, progress);
+        if (group === 'resume' && article === records[0]) {
+          row.classList.add('today-feature');
+          const action = document.createElement('span');
+          action.textContent = 'Resume reading  \u2192';
+          row.append(action);
+        }
         row.onclick = () => open(article.id);
         list.append(row);
       }

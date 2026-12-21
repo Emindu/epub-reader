@@ -185,15 +185,25 @@
             </div>
             <button id="articles-today-back" class="library-action-btn" type="button">Library</button>
           </header>
-          <dl class="article-today-totals">
-            <div><dt>Reading</dt><dd data-article-time="reading">0s</dd></div>
-            <div><dt>Listening</dt><dd data-article-time="listening">0s</dd></div>
-            <div><dt>Idle</dt><dd data-article-time="idle">0s</dd></div>
-          </dl>
-          <p class="article-today-note">Activity on this browser. Reading switches to idle after one minute without interaction while the reader is in view.</p>
-          <section><h2>Added today</h2><div class="article-today-list" data-article-group="added"></div></section>
-          <section><h2>Read today</h2><div class="article-today-list" data-article-group="read"></div></section>
-          <section><h2>Continue reading</h2><div class="article-today-list" data-article-group="resume"></div></section>
+          <div class="today-grid">
+            <section><h2>Continue reading</h2><div class="article-today-list" data-article-group="resume"></div></section>
+            <div class="today-side">
+              <section>
+                <h2>Article activity</h2>
+                <div class="today-chart">
+                  <div class="today-ring"><strong id="today-active"></strong>Active</div>
+                  <dl class="article-today-totals">
+                    <div><dt>Reading</dt><dd data-article-time="reading">0s</dd></div>
+                    <div><dt>Listening</dt><dd data-article-time="listening">0s</dd></div>
+                    <div><dt>Idle</dt><dd data-article-time="idle">0s</dd></div>
+                  </dl>
+                </div>
+                <details><summary>How time is counted</summary>Active time includes reading and listening on this browser. Reading becomes idle after one minute without interaction while the reader is visible.</details>
+              </section>
+              <section><h2>Added today</h2><div class="article-today-list" data-article-group="added"></div></section>
+              <section><h2>Read today</h2><div class="article-today-list" data-article-group="read"></div></section>
+            </div>
+          </div>
         </section>
         <section id="news-view" class="news-view" aria-label="News" hidden>
           <header class="news-head">

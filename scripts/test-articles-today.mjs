@@ -53,7 +53,14 @@ try {
   assert.ok(time.listening >= 2500 && time.listening <= 5000, JSON.stringify(time));
   await page.reload();
   await page.locator('[data-library-nav=articles]').click();
-  await page.locator('[data-article-group=read]').getByText('Test article', { exact: true }).click();
+  await page.locator('.today-feature').waitFor();
+  assert.match(await page.locator('#today-active').innerText(), /1m/);
+  for (const width of [1440, 375, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.locator('#articles-today').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    if (process.env.TODAY_SCREEN) await page.screenshot({ path: process.env.TODAY_SCREEN + width + '.png' });
+  }
+  await page.locator('.today-feature').click();
   await page.locator('#text-container').getByText('Birds return', { exact: false }).first().waitFor();
   console.log('Articles Today groups, persisted reading/listening/idle time, and resume passed', time);
 } finally {
