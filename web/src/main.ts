@@ -2986,9 +2986,13 @@ let pendingSelectionCfi: string | null = null;
 let pendingSelectionText = '';
 type DictionaryMode = 'on-demand' | 'quick' | 'automatic' | 'off';
 const DICTIONARY_MODE_KEY = 'read.web.dictionaryMode';
-const savedDictionaryMode = load<string>(DICTIONARY_MODE_KEY, 'on-demand');
-let dictionaryMode: DictionaryMode = savedDictionaryMode === 'quick' || savedDictionaryMode === 'automatic' || savedDictionaryMode === 'off'
-  ? savedDictionaryMode : 'on-demand';
+// Use the primary input so resizing a desktop window doesn't enable tap lookup.
+// Only an explicit settings change writes the preference.
+const defaultDictionaryMode = matchMedia('(pointer: coarse)').matches ? 'quick' : 'on-demand';
+const savedDictionaryMode = load<string>(DICTIONARY_MODE_KEY, defaultDictionaryMode);
+let dictionaryMode: DictionaryMode = savedDictionaryMode === 'on-demand' || savedDictionaryMode === 'quick'
+  || savedDictionaryMode === 'automatic' || savedDictionaryMode === 'off'
+  ? savedDictionaryMode : defaultDictionaryMode;
 let selectionAnchor = { x: 0, y: 0 };
 
 function dictionaryWord(text: string): string {

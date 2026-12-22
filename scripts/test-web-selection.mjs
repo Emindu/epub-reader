@@ -55,13 +55,25 @@ try {
     const box=await page.locator('#dict-popover').boundingBox();
     if(mobile && Math.abs(box.y+box.height-844)>2)throw Error(JSON.stringify(box));
   };
+  const expected=mobile?'quick':'on-demand';
+  if(await page.inputValue('#dictionary-mode')!==expected)throw Error('Expected '+expected);
+  if(await page.evaluate(()=>localStorage.getItem('read.web.dictionaryMode')!==null))throw Error('Default was persisted');
   await click('#import-url-btn');
   await page.locator('#url-import-form input').fill('https://example.com/test');
   await click('#url-import-form button[type=submit]');
   const paragraph=page.locator('#text-container p').filter({hasText:'Birds return'}).first();
+  await word(paragraph,'garden',mobile?'tap':'click');
+  if(mobile){
+    await verify('garden');
+    await page.tap('#dict-close');
+    requests.length=0;
+  }else{
+    await page.waitForTimeout(450);
+    if(requests.length)throw Error('Desktop click triggered lookup');
+  }
   await word(paragraph,'garden',mobile?'select':'dblclick');
   await page.locator('#popover-define').waitFor();
-  if(requests.length)throw Error('Default must be on demand');
+  if(requests.length)throw Error('Selection triggered automatic lookup');
   if(mobile)await page.tap('#popover-define');else await page.keyboard.press('d');
   await verify('garden');
   await page.click('#dict-vocab-btn');
@@ -128,6 +140,14 @@ try {
     console.log(format,'passed',mobile,requests);
     await click('#back-to-library-btn');
   }
+  for(const saved of ['on-demand','automatic','off','quick']){
+    await mode(saved);
+    await page.reload({waitUntil:'domcontentloaded'});
+    if(await page.inputValue('#dictionary-mode')!==saved ||
+       await page.evaluate(()=>JSON.parse(localStorage['read.web.dictionaryMode']))!==saved)
+      throw Error('Lost saved preference '+saved);
+  }
+  console.log('Default and saved settings passed',expected);
   await page.close();
   }
 } finally {await browser.close();await server?.close();}
