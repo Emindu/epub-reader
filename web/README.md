@@ -22,6 +22,16 @@ Use public links only. The source URL and query are visible in browser history a
 After building the web app, run `node scripts/test-web-prefix.mjs` from the repository root.
 Pass the hosted origin as an optional argument to exercise the deployed UI with fixture article responses and simulated speech.
 
+### Bookmarklet and phone sharing
+
+Open **Save article → Read from another website** and drag **Read this** to the bookmarks bar. Alternatively, copy the code into a bookmark's URL field. On a public article, the bookmarklet opens a new Read tab with the article address. Sites that block bookmarklets can use **Paste & preview**.
+
+On Android, install the PWA from a supported browser and select **Share → Read** from an article. The manifest sends the URL or shared text to `/share`. Share a single public URL. Shared text can appear in request logs. For iPhone, **Save article → Share from your phone** includes instructions for making an Apple Shortcut and a button to copy its destination prefix. An encoded URL follows `/share#url=` for both the shortcut and bookmarklet.
+
+The reader's **Share Read link** action shares the article title and a link or copies the link when the native sheet is unavailable. Recipients use their own account and reading position.
+
+Run `node scripts/test-web-share.mjs` after a web build with Edge and Playwright WebKit installed. An optional origin selects a deployed build. The tests simulate share payloads and clipboard access. Native OS share registration requires a device check.
+
 ## Run it
 
 ```bash

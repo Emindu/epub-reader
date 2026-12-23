@@ -23,7 +23,7 @@ self.addEventListener('fetch', event => {
 
   if (request.mode === 'navigate') {
     // Saved articles can reopen offline through the same prefix links.
-    if (url.pathname === '/' || /^\/(?:https?[:%]|(?:save|listen|read)\/|(?:[\w-]+\.)+[a-z]{2,}\/)/i.test(url.pathname)) {
+    if (url.pathname === '/' || url.pathname === '/share' || /^\/(?:https?[:%]|(?:save|listen|read)\/|(?:[\w-]+\.)+[a-z]{2,}\/)/i.test(url.pathname)) {
       event.respondWith(fetch(request).catch(async () => {
         const cache = await caches.open(CACHE);
         return (await cache.match('/')) || Response.error();

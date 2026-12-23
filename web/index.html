@@ -260,6 +260,9 @@
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
             </button>
             <button id="save-news-preview" class="topbar-icon-btn" type="button" title="Save to library" aria-label="Save to library" hidden>＋</button>
+            <button id="share-article" type="button" class="topbar-icon-btn" title="Share Read link" aria-label="Share Read link" hidden>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3m-5 5 5-5 5 5M5 12H3v9h18v-9h-2"/></svg>
+            </button>
             <button id="open-original-btn" class="topbar-icon-btn" title="Open original article in your browser" hidden>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>
             </button>
@@ -966,6 +969,31 @@
               <span id="url-import-submit-label">Save</span>
             </button>
           </form>
+          <div id="article-shortcuts">
+            <button type="button" id="paste-article" class="ghost-btn">Paste &amp; preview</button>
+            <details id="bookmark-help">
+              <summary>Read from another website</summary>
+              <p>Drag <strong>Read this</strong> to your bookmarks bar. Click it on an article to open a preview in Read.</p>
+              <div class="bookmark-row">
+                <a id="read-bookmarklet" draggable="true">Read this</a>
+                <button type="button" class="ghost-btn" id="copy-bookmarklet">Copy bookmark code</button>
+              </div>
+              <p>If dragging is unavailable, edit a bookmark and replace its address with the copied code. Some sites block bookmarklets. Use Paste &amp; preview instead.</p>
+            </details>
+            <details id="mobile-share-help">
+              <summary>Share from your phone</summary>
+              <p><strong>Android</strong> · Install Read from Chrome. Open an article, tap Share and choose Read. If Read is missing, copy the link and use Paste &amp; preview.</p>
+              <p><strong>iPhone</strong> · Copy the article link, then use Paste &amp; preview. For a Share Sheet shortcut, create a shortcut in Shortcuts, enable Show in Share Sheet and accept URLs.</p>
+              <ol>
+                <li>URL Encode the Shortcut Input.</li>
+                <li>Add a Text action with the prefix below followed immediately by the encoded result.</li>
+                <li>Add Open URLs, then name the shortcut Read this.</li>
+              </ol>
+              <code id="shortcut-prefix"></code>
+              <button type="button" class="ghost-btn" id="copy-shortcut">Copy shortcut prefix</button>
+            </details>
+            <p id="capture-status" role="status"></p>
+          </div>
           <details id="prefix-help"><summary>Open articles from the address bar</summary>
             <p>Put this prefix before a public article URL to preview it. Add save/ or listen/ after the prefix for those actions. Avoid private links with access tokens.</p>
             <code id="prefix-example"></code>

@@ -1,4 +1,4 @@
-import { articleLink, type ArticleLink } from './article-prefix';
+import { articleLink, bookmarklet, shareUrl, type ArticleLink } from './article-prefix';
 import {styleArticle} from './article';
 import ePub, { Book, Rendition, Location, NavItem } from 'epubjs';
 import { blobDelete, blobGet, blobPut, requestPersistentStorage } from './platform/storage';
@@ -1658,6 +1658,7 @@ let urlImportInFlight = false;
 let newsPreview: { record: BookRecord; bytes: Uint8Array } | undefined;
 
 function openUrlImportModal() {
+  $('capture-status').textContent = '';
   el.urlImportModal.hidden = false;
   el.urlImportInput.value = '';
   el.urlImportStatus.hidden = true;
@@ -1748,6 +1749,54 @@ async function openArticleLink(link: ArticleLink) {
 }
 
 function wireArticleLinks() {
+  // A second shortcut can reuse this tab and change only the fragment.
+  // Re-enter through boot so the previous reader and narration are cleared.
+  window.addEventListener('hashchange', () => {
+    if (location.pathname === '/share' && location.hash.startsWith('#url=')) location.reload();
+  });
+  const status = $('capture-status');
+  const bookmark = $<HTMLAnchorElement>('read-bookmarklet');
+  bookmark.href = bookmarklet();
+  bookmark.onclick = event => {
+    event.preventDefault();
+    status.textContent = 'Drag Read this to your bookmarks bar or copy the code.';
+  };
+  $('shortcut-prefix').textContent = shareUrl('');
+  for (const [id, value] of [['copy-shortcut', shareUrl('')], ['copy-bookmarklet', bookmarklet()]]) {
+    $(id).onclick = async () => {
+      status.textContent = await writeClipboardText(value) ? 'Copied to clipboard.' : 'Clipboard access unavailable.';
+    };
+  }
+  $('paste-article').onclick = async () => {
+    if (urlImportInFlight) return;
+    try {
+      const text = el.urlImportInput.value.trim() || await readClipboardText();
+      if (el.urlImportModal.hidden || urlImportInFlight) return;
+      const link = articleLink(new URL('/share?text=' + encodeURIComponent(text), location.origin));
+      if (!link) return;
+      closeUrlImportModal();
+      history.replaceState(null, '', shareUrl(link.url));
+      incoming = link;
+      void openArticleLink(link);
+    } catch {
+      status.textContent = 'Paste one public article link in the field above, then choose Paste & preview.';
+      el.urlImportInput.focus();
+    }
+  };
+  $('share-article').onclick = async () => {
+    const record = currentBookRecord;
+    if (!record?.sourceUrl) return;
+    const url = shareUrl(record.sourceUrl);
+    if (navigator.share) {
+      try {
+        await navigator.share({title: record.title, url});
+        return;
+      } catch (error) {
+        if ((error as Error).name === 'AbortError') return;
+      }
+    }
+    toast(await writeClipboardText(url) ? 'Read link copied' : 'Could not copy link');
+  };
   $('prefix-example').textContent = location.origin + '/';
   $('article-dismiss').onclick = () => { $('article-actions').hidden = true; };
   $('article-save').onclick = () => $('save-news-preview').click();
@@ -1772,6 +1821,7 @@ function wireArticleLinks() {
   };
   try {
     incoming = articleLink(new URL(location.href));
+    if (incoming && location.pathname === '/share') history.replaceState(null, '', shareUrl(incoming.url));
     if (incoming) void openArticleLink(incoming);
   } catch (error) {
     linkStatus('Invalid article link', (error as Error).message);
@@ -2617,6 +2667,7 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
   el.bookTitle.textContent = record.title;
   if (el.readerChapterTitle) el.readerChapterTitle.textContent = '';
   el.openOriginalBtn.hidden = !record.sourceUrl;
+  $('share-article').hidden = !record.sourceUrl;
   $('save-news-preview').hidden = newsPreview?.record !== record;
   goToScreen('reader');
   resetReflowTracking();
