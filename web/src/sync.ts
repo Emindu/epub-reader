@@ -502,6 +502,21 @@ export class Sync {
     if (this.host.books().some(b => !present.has(b))) this.again = true;
   }
 
+  /** Recheck cloud storage after restoring an article, even when an older
+      sync marked the file uploaded. The upload endpoint preserves existing files. */
+  async retryUpload(key:string) {
+    const uid=this.readerAccount;
+    if(!uid)return;
+    await this.running;
+    const state=this.state();
+    if(this.readerAccount!==uid || load<Auth>(KEY_AUTH)?.uid!==uid)return;
+    if(state?.uid===uid && state.uploaded?.includes(key)){
+      state.uploaded=state.uploaded.filter(id=>id!==key);
+      store(KEY_STATE,state);
+    }
+    this.noteChanged(0);
+  }
+
   /** Download a library item's file from the cloud (first open of a book added on another device). */
   async downloadFile(key: string): Promise<Uint8Array> {
     if (!this.auth) throw new Error('Sign in (Settings → Sync) to download this book');

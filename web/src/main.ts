@@ -1556,12 +1556,19 @@ function bookStorageKey(id: string, fmt: BookFormat): string {
 /** First open of a book added on another device: fetch it from the cloud and keep a copy here. */
 async function downloadCloudBook(record: BookRecord): Promise<Uint8Array> {
   if (!sync || !record.contentKey) throw new Error('Sync is not set up on this device');
+  const account = sync.readerAccount;
   toast(`Downloading "${record.title}"…`);
   const bytes = await sync.downloadFile(record.contentKey);
+  if (!bytes.byteLength) throw Error('The cloud file is empty.');
+  if (account !== sync.readerAccount) throw Error('Sync account changed. Reopen the article.');
   // Books are keyed by their hash: refuse a file that isn't the one we expect.
   if (record.contentKey.startsWith('sha256:') && await sha256Key(bytes) !== record.contentKey) {
     throw new Error('The downloaded file doesn\'t match this book');
   }
+  return cacheBookCopy(record,bytes);
+}
+
+async function cacheBookCopy(record: BookRecord, bytes: Uint8Array) {
   const key = bookStorageKey(record.id, record.format || getBookFormat(record.filePath));
   await blobPut(key, bytes);
   record.storedRelPath = key;
@@ -1572,7 +1579,23 @@ async function downloadCloudBook(record: BookRecord): Promise<Uint8Array> {
   return bytes;
 }
 
-async function readBookBytes(record: BookRecord): Promise<Uint8Array> {
+async function readBookBytes(record: BookRecord, opening=false): Promise<Uint8Array> {
+  if (opening && record.sourceUrl) {
+    // Library metadata and the offline file are stored separately. A browser
+    // can evict the file while the record still claims it's downloaded.
+    const key = bookStorageKey(record.id,record.format || 'md');
+    for (const path of new Set([record.storedRelPath,key])) {
+      if (!path) continue;
+      const bytes = await blobGet(path);
+      if (bytes?.byteLength) {
+        if (record.cloudOnly || record.storedRelPath !== path) return cacheBookCopy(record,bytes);
+        return bytes;
+      }
+    }
+    if (!navigator.onLine) throw Error('This article is not downloaded here. Reconnect to download it.');
+    record.contentKey ||= articleKey(record.sourceUrl);
+    return downloadCloudBook(record);
+  }
   if (record.cloudOnly) return downloadCloudBook(record);
   if (record.storedRelPath) {
     const bytes = await blobGet(record.storedRelPath);
@@ -1783,6 +1806,7 @@ function clearArticleLink() {
 }
 
 function linkStatus(title: string, message: string, retry = '') {
+  $('article-restore').hidden = true;
   $('article-link-title').textContent = title;
   $('article-link-status').textContent = message;
   $('article-retry').hidden = !retry;
@@ -1790,15 +1814,30 @@ function linkStatus(title: string, message: string, retry = '') {
   if (!linkDialog.open) linkDialog.showModal();
 }
 
-async function openArticleLink(link: ArticleLink) {
+function articleOpenError(link:ArticleLink,error:unknown,restore=false) {
+  const host=new URL(link.url).hostname;
+  let message=error instanceof Error ? error.message : String(error);
+  const login=!!sync && /sign in|sign-in|token expired|HTTP 401/i.test(message);
+  const missing=/no stored file|HTTP 404|cloud file is empty/i.test(message);
+  if(missing)message='The article is listed in Sync, but its file is missing. Sync the device where you saved it, then retry.';
+  if(/failed to fetch|load failed|networkerror/i.test(message))message='The download failed. Check your connection and retry.';
+  const offer=restore && !login && navigator.onLine && /^https?:$/i.test(new URL(link.url).protocol);
+  linkStatus(login?'Sign in to open this article':'Couldn’t open article',
+    login?'Sign in to Sync to open the article from '+host+'. Read will reopen it after sign-in.':
+      message+(offer?' You can also fetch a new copy from '+host+'. The text may have changed. Your notes and saved position will be kept.':''),
+    login?'Sign in':'Try again');
+  $('article-restore').hidden=!offer;
+}
+
+async function openArticleLink(link: ArticleLink,restore=false) {
   const host = new URL(link.url).hostname;
   linkStatus('Opening article', host);
   try {
     await sync?.pendingSync;
     if (incoming !== link) return;
-    await saveArticleFromUrl(link.url, undefined, link);
+    await saveArticleFromUrl(link.url, undefined, link,restore);
     if (incoming !== link) return;
-    if (!currentBookRecord || el.html.dataset.screen !== 'reader') throw Error('Try Sync now to download the saved copy.');
+    if (!currentBookRecord || el.html.dataset.screen !== 'reader') throw Error('The reader could not display this article.');
     linkDialog.close();
     const saved = !!currentBookRecord.storedRelPath || library.includes(currentBookRecord);
     $('article-source').textContent = (saved ? 'Saved · ' : 'Preview · ') + host;
@@ -1811,11 +1850,7 @@ async function openArticleLink(link: ArticleLink) {
     if (link.action === 'summary' || link.action === 'map') studyArticle(link.action);
   } catch (error) {
     if (incoming !== link) return;
-    const message = error instanceof Error ? error.message : String(error);
-    const login = !!sync && /sign in to Read/i.test(message);
-    linkStatus(login ? 'Sign in to open this article' : 'Couldn’t open article',
-      login ? 'Sign in to Sync to preview the article from ' + host + '. Read will reopen it after sign-in.' : message,
-      login ? 'Sign in' : 'Try again');
+    articleOpenError(link,error,!restore && !!findArticle(link.url));
   }
 }
 
@@ -1911,6 +1946,7 @@ function wireArticleLinks() {
   };
   el.ttsBtn.addEventListener('click', () => { $('article-actions').hidden = true; });
   $('article-cancel').onclick = clearArticleLink;
+  $('article-restore').onclick = () => { if(incoming) void openArticleLink(incoming,true); };
   linkDialog.oncancel = clearArticleLink;
   new MutationObserver(() => {
     if (waitingForLogin && el.settingsModal.hidden) clearArticleLink();
@@ -1933,7 +1969,7 @@ function wireArticleLinks() {
   }
 }
 
-async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: ArticleLink) {
+async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: ArticleLink, restore=false) {
   if (urlImportInFlight) return;
   const url = normalizeArticleUrl(rawUrl);
 
@@ -1947,11 +1983,13 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: Art
 
   // Already saved — open the existing copy instead of re-fetching.
   const existing = findArticle(url);
-  if (existing) {
+  const account=sync?.readerAccount;
+  if (existing && !restore) {
     el.urlImportModal.hidden = true;
-    await openFromLibrary(existing);
+    await openFromLibrary(existing,link);
     return;
   }
+  if(restore && !existing)throw Error('The article was removed from your library.');
 
   if (!link) setUrlImportBusy(true);
   if (preview) toast('Opening article…');
@@ -2011,6 +2049,16 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: Art
     const byline = (preview?.author || article?.byline || article?.siteName || hostname).trim();
     const markdown = `# ${escapeMarkdown(title)}\n\n*${escapeMarkdown(byline)} — [${hostname}](<${url}>)*\n\n${markdownBody}\n`;
 
+    if(restore && existing) {
+      if(account!==sync?.readerAccount || !library.includes(existing))throw Error('Library changed. Reopen the article.');
+      const bytes=new TextEncoder().encode(markdown);
+      existing.format='md';
+      existing.contentKey ||= articleKey(url);
+      await cacheBookCopy(existing,bytes);
+      sync?.retryUpload(existing.contentKey);
+      if(incoming===link)await openReader(existing,bytes.buffer);
+      return;
+    }
     const id = safeUuid();
     const record: BookRecord = {
       id,
@@ -2107,18 +2155,22 @@ async function urlToDataUrl(url: string): Promise<string> {
 /* ============================================================
    Opening a book into the reader
    ============================================================ */
-async function openFromLibrary(record: BookRecord) {
+async function openFromLibrary(record: BookRecord,link?:ArticleLink) {
   let fileData: Uint8Array;
   try {
-    fileData = await readBookBytes(record);
+    fileData = await readBookBytes(record,true);
+    if (link && incoming !== link) return;
   } catch (err) {
-    console.error('First open attempt failed:', err);
-    toast(record.sourceUrl ? `Couldn't load "${record.title}". Try Sync now.`
-      : `Couldn't load "${record.title}". Select Add book and choose the original file to restore its copy.`);
-    if (!record.sourceUrl) {
-      clearTimeout(toastTimer);
-      toastTimer = window.setTimeout(() => { el.toast.hidden = true; }, 6500);
+    if (link) throw err;
+    if (record.sourceUrl) {
+      incoming={url:record.sourceUrl,action:'read'};
+      articleOpenError(incoming,err,true);
+      return;
     }
+    console.error('First open attempt failed:', err);
+    toast(`Couldn't load "${record.title}". Select Add book and choose the original file to restore its copy.`);
+    clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => { el.toast.hidden = true; }, 6500);
     return;
   }
 
