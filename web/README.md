@@ -15,12 +15,22 @@ The hosted importer requires a permitted Sync account. After sign-in, Read retur
 | `/https://example.org/story` or `/example.org/story` | Preview the article, or resume its saved copy |
 | `/save/https://example.org/story` | Preview and choose **Confirm save** |
 | `/listen/https://example.org/story` | Choose **Start listening** to begin narration |
+| `/summary/https://example.org/story` | Review the AI provider and generate a summary |
+| `/map/https://example.org/story` | Generate an interactive mind map, then save locally or export SVG |
 
 Opening a link alone never adds a new library item. Save to retain progress across visits and use the existing Sync account. Downloaded copies can reopen offline once the updated service worker is active.
 Use public links only. The source URL and query are visible in browser history and may appear in server logs. The importer cannot use a publisher login from your browser.
 
 After building the web app, run `node scripts/test-web-prefix.mjs` from the repository root.
 Pass the hosted origin as an optional argument to exercise the deployed UI with fixture article responses and simulated speech.
+
+### Article AI and Read Connect
+
+Use **AI** on an article preview or in the reader tools. Opening a link does not call a model to generate a result. **Generate** uses the enabled Cloud AI configuration first, otherwise an available local model. Long articles use section notes and a final synthesis within the configured context budget. The panel reports the request count. Summaries save separately as library documents. Maps saved in the panel reopen from the same article on this browser under the same Sync account.
+
+For Claude or ChatGPT, expand **Read Connect**, choose **Copy article + prompt**, and paste into a connected chat. This copies the extracted text and URL, including any source query string. The assistant can use `send_document` or `create_mind_map` to propose a draft. Enable incoming drafts and review the result in **Connect Inbox**. An assistant cannot be invoked directly by the reader through MCP.
+
+Run `node scripts/test-web-article-ai.mjs` with an optional hosted origin to test both AI routes with simulated model responses.
 
 ### Bookmarklet and phone sharing
 

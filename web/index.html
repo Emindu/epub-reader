@@ -260,6 +260,7 @@
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
             </button>
             <button id="save-news-preview" class="topbar-icon-btn" type="button" title="Save to library" aria-label="Save to library" hidden>＋</button>
+            <button id="article-ai" type="button" class="topbar-icon-btn" title="Article summary and mind map" aria-label="Article summary and mind map" hidden>AI</button>
             <button id="share-article" type="button" class="topbar-icon-btn" title="Share Read link" aria-label="Share Read link" hidden>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3m-5 5 5-5 5 5M5 12H3v9h18v-9h-2"/></svg>
             </button>
@@ -282,6 +283,7 @@
         <span id="article-source"></span>
         <button type="button" id="article-save" class="pill-btn">Save to library</button>
         <button type="button" id="article-listen" class="ghost-btn">Listen</button>
+        <button type="button" id="article-study" class="ghost-btn" title="Article summary and mind map">AI</button>
         <button type="button" id="article-dismiss" class="ghost-btn" aria-label="Hide article actions">×</button>
       </aside>
       <div class="reader-stage">
@@ -995,7 +997,7 @@
             <p id="capture-status" role="status"></p>
           </div>
           <details id="prefix-help"><summary>Open articles from the address bar</summary>
-            <p>Put this prefix before a public article URL to preview it. Add save/ or listen/ after the prefix for those actions. Avoid private links with access tokens.</p>
+            <p>Put this prefix before a public article URL to preview it. Add save/, listen/, summary/ or map/ after the prefix. AI runs only when you choose Generate. Avoid private links with access tokens.</p>
             <code id="prefix-example"></code>
           </details>
           <div id="url-import-status" class="url-import-status" hidden></div>

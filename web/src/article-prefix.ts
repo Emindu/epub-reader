@@ -1,4 +1,4 @@
-export type ArticleLink = { url: string; action: 'read' | 'save' | 'listen' };
+export type ArticleLink = { url: string; action: 'read' | 'save' | 'listen' | 'summary' | 'map' };
 
 // Android apps often send the link inside text instead of the URL field.
 // Keep the source in the fragment for links we generate ourselves.
@@ -28,7 +28,7 @@ function sharedSource(page: URL): string {
 // path delimiters. Accept a fully encoded URL and HTTPS shorthand too.
 export function articleLink(page: URL): ArticleLink | null {
   const shared = page.pathname === '/share';
-  const route = /^\/(?:(save|listen|read)\/)?(.*)$/i.exec(page.pathname);
+  const route = /^\/(?:(save|listen|read|summary|map)\/)?(.*)$/i.exec(page.pathname);
   if (!route) return null;
   const action = (route[1]?.toLowerCase() || 'read') as ArticleLink['action'];
   let raw = shared ? sharedSource(page) : route[2];

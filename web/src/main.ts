@@ -1,4 +1,5 @@
 import { articleLink, bookmarklet, shareUrl, type ArticleLink } from './article-prefix';
+import {openArticleStudy} from './article-study';
 import {styleArticle} from './article';
 import ePub, { Book, Rendition, Location, NavItem } from 'epubjs';
 import { blobDelete, blobGet, blobPut, requestPersistentStorage } from './platform/storage';
@@ -1738,6 +1739,7 @@ async function openArticleLink(link: ArticleLink) {
     $('article-listen').textContent = link.action === 'listen' ? 'Start listening' : 'Listen';
     $('article-save').textContent = link.action === 'save' ? 'Confirm save' : 'Save to library';
     $('article-actions').hidden = false;
+    if (link.action === 'summary' || link.action === 'map') studyArticle(link.action);
   } catch (error) {
     if (incoming !== link) return;
     const message = error instanceof Error ? error.message : String(error);
@@ -1748,7 +1750,41 @@ async function openArticleLink(link: ArticleLink) {
   }
 }
 
+async function studyArticle(mode:'summary'|'map') {
+  const record=currentBookRecord;
+  const text=currentTextElement?.innerText.trim();
+  if(!record?.sourceUrl || !text) return toast('Open an article with readable text first.');
+  if(!isCloudReady() && !llmStatus) await startupModels;
+  if(record!==currentBookRecord || document.querySelector('.article-study[open]'))return;
+  const model=currentLlmModel();
+  const cloud=isCloudReady();
+  const account=sync?.readerAccount;
+  openArticleStudy({
+    title:record.title,url:record.sourceUrl,text,account,
+    engine:cloud ? {
+      name:'Cloud AI · '+byokCfg.model+' ('+byokCfg.baseUrl.split('/')[2]+')',
+      limit:byokCfg.maxContextTokens,
+      run:cloudComplete,
+    } : model ? {
+      name:(model.path.startsWith('server:')?'AI server · ':'On-device AI · ')+model.name,limit:2000,
+      run:(prompt,maxTokens)=>complete(llmTargetFor(model),[{role:'user',content:prompt}],maxTokens),
+    } : undefined,
+    copy:writeClipboardText,
+    save:(title,markdown)=>{
+      if(account!==sync?.readerAccount)throw Error('Account changed. Reopen the article.');
+      return saveConnectDocument(title,markdown);
+    },
+    settings:()=>{openSettings();document.querySelector<HTMLButtonElement>('[data-settings-target="settings-cloud-ai"]')?.click()},
+    inbox:()=>{
+      const launch=$('connect-inbox');
+      if(!launch.hidden && launch.onclick)launch.click();
+      else {openSettings();$('settings-sync-nav').click();toast('Sign in to Sync to use Connect Inbox.')}
+    },
+  },mode);
+}
+
 function wireArticleLinks() {
+  $('article-ai').onclick=$('article-study').onclick=()=>studyArticle('summary');
   // A second shortcut can reuse this tab and change only the fragment.
   // Re-enter through boot so the previous reader and narration are cleared.
   window.addEventListener('hashchange', () => {
@@ -2668,6 +2704,7 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
   if (el.readerChapterTitle) el.readerChapterTitle.textContent = '';
   el.openOriginalBtn.hidden = !record.sourceUrl;
   $('share-article').hidden = !record.sourceUrl;
+  $('article-ai').hidden = !record.sourceUrl;
   $('save-news-preview').hidden = newsPreview?.record !== record;
   goToScreen('reader');
   resetReflowTracking();
@@ -4182,9 +4219,9 @@ function checkSessionCap(extraTokens: number): void {
 }
 
 /** One-shot (non-chat) completion used by "Explain in context" and word examples. */
-async function cloudComplete(prompt: string, maxTokens: number): Promise<string> {
+async function cloudComplete(prompt: string, maxTokens: number, signal?:AbortSignal): Promise<string> {
   checkSessionCap(estimateTokens(prompt) + maxTokens);
-  const out = await byokChat(byokCfg, byokKey, [{ role: 'user', content: prompt }], { maxTokens, temperature: 0.2 });
+  const out = await byokChat(byokCfg, byokKey, [{ role: 'user', content: prompt }], { maxTokens, temperature: 0.2, signal });
   byokSessionTokens += estimateTokens(prompt) + estimateTokens(out);
   return out;
 }
@@ -7109,6 +7146,7 @@ interface LlmStatus {
   models: LlmModel[];   // models that can be used right now
 }
 let llmStatus: LlmStatus | null = null;
+let startupModels: Promise<LlmStatus | null>;
 
 type LlmProviderKind = 'webllm' | 'server';
 interface LlmConfig { provider: LlmProviderKind; serverUrl: string; }
@@ -10445,7 +10483,8 @@ function boot() {
   // simply never appears. The chat toolbar button (unlike the per-lookup
   // AI buttons) is persistent chrome, so it needs an explicit refresh once
   // the probe resolves.
-  refreshLlmStatus().then(() => refreshChatButtonVisibility());
+  startupModels=refreshLlmStatus();
+  startupModels.then(() => refreshChatButtonVisibility());
   void webgpuAvailable().then(ok => { webgpuOk = ok; });
   wireSync();
   wireArticleLinks();

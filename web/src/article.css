@@ -104,3 +104,19 @@
 #article-source {margin:0 12px;font-size:13px;max-width:30vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-muted)}
 #article-dismiss {font-size:22px}
 @media(max-width:620px){#article-source{display:none}}
+.article-study section {min-width:0}
+.article-study section>strong {font:600 20px/1.35 var(--font-display)}
+.article-study details {margin-top:16px;padding:14px;border:1px solid var(--border);border-radius:14px;background:var(--surface)}
+.article-study [data-status] {font-size:14px}
+.article-study .ci-map header h2 {display:none}
+.article-study .ci-map footer {max-height:130px;overflow:auto}
+.article-study .study-summary {font-size:16px;line-height:1.65}
+.article-study .study-summary :is(ul,ol) {padding-left:1.4em}
+.article-study .study-summary :is(h1,h2,h3,h4) {font-size:1.15em;margin-top:1em}
+@media(max-width:620px){
+  #article-actions button {padding:0 9px}
+  #article-actions {gap:2px;flex-wrap:wrap;justify-content:center}
+  .article-study.ci-dialog section {padding:14px}
+  .article-study.ci-dialog button {min-height:44px;padding:8px 10px}
+  .article-study .ci-map header {gap:4px}
+}
