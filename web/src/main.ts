@@ -191,7 +191,9 @@ let syncWriting = false;
 // Created in the Sync section; declared here because save() runs during start-up.
 let sync: Sync | null = null;
 const save = (k: string, v: unknown) => {
-  localStorage.setItem(k, JSON.stringify(v));
+  const encoded = JSON.stringify(v);
+  localStorage.setItem(k, encoded);
+  if (k === KEY_LIBRARY) librarySnapshot = encoded;
   if (syncWriting || !sync) return;
   // Notes and words go out within seconds; progress and journal time change
   // constantly while reading, so they ride along at most every half minute.
@@ -210,6 +212,7 @@ if (['light', 'sepia', 'dark'].includes(settings.theme as any)) {
 }
 
 let library: BookRecord[] = load<BookRecord[]>(KEY_LIBRARY, []);
+let librarySnapshot = localStorage.getItem(KEY_LIBRARY);
 
 /* Covers live one per key, written only when they change. Inside read.library they
    made every progress save rewrite ~0.5 MB, and WebKit's storage log grew by that
@@ -222,8 +225,44 @@ for (const b of library) {
   if (c) b.coverDataUrl = c;
   coversWritten.set(b.id, c);
 }
+// Bookmarklets and share targets open separate tabs. Merge changes against
+// the last snapshot before writing, even if the storage event hasn't arrived.
+// Preserve object identity because an open reader holds its record by reference.
+function refreshSharedLibrary(): boolean {
+  const raw = localStorage.getItem(KEY_LIBRARY);
+  if (raw === librarySnapshot || raw === null) return false;
+  let previous: BookRecord[], latest: BookRecord[];
+  try {
+    previous = JSON.parse(librarySnapshot || '[]');
+    latest = JSON.parse(raw);
+  } catch { return false; }
+  if (!Array.isArray(previous) || !Array.isArray(latest)) return false;
+  const before = new Map(previous.map(b => [b.id,b]));
+  const records = new Map(library.map(b => [b.id,b]));
+  const ids = new Set(latest.map(b => b.id));
+  library = library.filter(b => !before.has(b.id) || ids.has(b.id));
+  for (const incoming of latest) {
+    const old = before.get(incoming.id);
+    const local = records.get(incoming.id);
+    if (!local && !old) {
+      incoming.coverDataUrl ||= localStorage.getItem(KEY_COVER(incoming.id));
+      coversWritten.set(incoming.id,incoming.coverDataUrl || null);
+      library.push(incoming);
+    } else if (local && old) {
+      for (const field of new Set([...Object.keys(old),...Object.keys(incoming)] as (keyof BookRecord)[])) {
+        if (field === 'coverDataUrl' || local[field] !== old[field]) continue;
+        if (field in incoming) Object.assign(local,{[field]:incoming[field]});
+        else Reflect.deleteProperty(local,field);
+      }
+    }
+  }
+  librarySnapshot = raw;
+  return true;
+}
+
 /** Write the library list without covers, plus any cover that changed since it was last written. */
 function saveLibraryRecords(): void {
+  refreshSharedLibrary();
   for (const b of library) {
     const c = b.coverDataUrl ?? null;
     if (coversWritten.get(b.id) === c) continue;
@@ -1044,6 +1083,7 @@ function renderLibrary() {
   refreshReadingTimes();
   renderContinueReading();
   renderFormatCounts();
+  renderRecentArticles();
 
   const visible = getVisibleLibrary();
 
@@ -1075,11 +1115,38 @@ function renderLibrary() {
 }
 
 type LibraryFilter = 'all' | 'epub' | 'pdf' | 'web' | 'read';
-type LibrarySort = 'recent' | 'title' | 'author';
+type LibrarySort = 'recent' | 'added' | 'title' | 'author';
 
 let libraryQuery = '';
 let libraryFilter: LibraryFilter = 'all';
 let librarySort: LibrarySort = 'recent';
+
+function addedFirst(a: BookRecord,b: BookRecord) {
+  return (b.addedAt || 0) - (a.addedAt || 0) || (a.title || '').localeCompare(b.title || '');
+}
+
+function renderRecentArticles() {
+  const section = $('recent-articles');
+  const articles = library.filter(b=>b.sourceUrl).sort(addedFirst).slice(0,3);
+  section.hidden = !articles.length || libraryFilter !== 'all' || !!libraryQuery.trim();
+  if (section.hidden) return;
+  const list = $('recent-article-list');
+  list.replaceChildren();
+  for (const book of articles) {
+    const item=document.createElement('button');
+    item.type='button';
+    const title=document.createElement('strong');
+    title.textContent=book.title;
+    const meta=document.createElement('small');
+    let host=book.author;
+    try {host=new URL(book.sourceUrl!).hostname.replace(/^www\./,'');} catch { /* older imports */ }
+    const date=new Date(book.addedAt);
+    meta.textContent=[host,date.toLocaleDateString(undefined,{month:'short',day:'numeric'}),date.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})].filter(Boolean).join(' · ');
+    item.append(title,meta);
+    item.onclick=()=>void openFromLibrary(book);
+    list.append(item);
+  }
+}
 
 function bookFormatOf(book: BookRecord): string {
   return book.format || getBookFormat(book);
@@ -1116,6 +1183,7 @@ function getVisibleLibrary(): BookRecord[] {
   });
 
   list = [...list].sort((a, b) => {
+    if (librarySort === 'added') return addedFirst(a,b);
     if (librarySort === 'title') return (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' });
     if (librarySort === 'author') return (a.author || '').localeCompare(b.author || '', undefined, { sensitivity: 'base' });
     return recentFirst(a,b);
@@ -1700,6 +1768,7 @@ let incoming: ArticleLink | null = null;
 let waitingForLogin = false;
 
 function findArticle(url: string) {
+  refreshSharedLibrary();
   const key = articleKey(url);
   return library.find(b => b.sourceUrl && articleKey(b.sourceUrl) === key);
 }
@@ -9434,6 +9503,7 @@ function wire() {
       ensurePersistentStorage();
       await blobPut(key, bytes);
       record.storedRelPath = key;
+      record.addedAt = record.updatedAt = Date.now();
       record.contentKey = articleKey(record.sourceUrl!);
       library.push(record);
       persistLibrary();
@@ -9477,11 +9547,25 @@ function wire() {
     });
   });
 
+  const updateFromOtherTab = () => {
+    if (refreshSharedLibrary() && el.html.dataset.screen === 'library') renderLibrary();
+  };
+  window.addEventListener('storage', event => {
+    if (event.key === KEY_LIBRARY) updateFromOtherTab();
+  });
+  window.addEventListener('pageshow', updateFromOtherTab);
+  window.addEventListener('focus', updateFromOtherTab);
+  $('recent-articles-all').onclick=()=>{
+    librarySort='added';
+    el.librarySortLabel.textContent='Recently added';
+    document.querySelector<HTMLButtonElement>('.format-tab[data-filter="web"]')?.click();
+  };
   el.librarySortBtn?.addEventListener('click', () => {
-    const order: LibrarySort[] = ['recent', 'title', 'author'];
+    const order: LibrarySort[] = ['recent', 'added', 'title', 'author'];
     librarySort = order[(order.indexOf(librarySort) + 1) % order.length];
     el.librarySortLabel.textContent = librarySort === 'recent'
       ? 'Recently opened'
+      : librarySort === 'added' ? 'Recently added'
       : librarySort === 'title' ? 'Title A–Z' : 'Author A–Z';
     renderLibrary();
   });
