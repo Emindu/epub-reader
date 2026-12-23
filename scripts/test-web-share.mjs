@@ -25,7 +25,13 @@ async function test(engine,mobile){
    Object.defineProperty(navigator,'share',{configurable:true,value:async v=>window.shared=v});
  },source);
  const page=await context.newPage();
- const go=url=>page.goto(url,{waitUntil:'domcontentloaded',timeout:45000});
+ // Let background Sync and live-reader imports finish before replacing the
+ // document. WebKit reports canceled module downloads as uncaught errors.
+ const settle=async()=>{if(engine===webkit)await page.waitForLoadState('networkidle')};
+ const go=async url=>{
+   await page.goto(url,{waitUntil:'domcontentloaded',timeout:45000});
+   await settle();
+ };
  const ready=async p=>{
    await p.waitForSelector('#article-actions');
    assert.equal(p.url(),share);
@@ -76,9 +82,11 @@ async function test(engine,mobile){
  const before=calls.length;
  await page.reload({waitUntil:'domcontentloaded'});
  await page.waitForSelector('#article-listen');
+ await settle();
  assert.equal(await page.isVisible('#article-save'),false);
  await go(base+'/share#url='+encodeURIComponent('https://example.org/second'));
  await page.waitForSelector('#article-save');
+ await settle();
  assert.equal(calls.at(-1),'https://example.org/second');
  for(const input of ['url=javascript:alert(1)','text=no-link','url=https://127.0.0.1/test','text=https://a.test+https://b.test']){
    await go(base+'/share?'+input);
