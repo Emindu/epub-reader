@@ -5,6 +5,23 @@ focus mode, dictionary, vocabulary/SRS, reading stats, neural TTS and local AI
 as the desktop app, and runs in any modern browser — including as an installed
 (PWA) app.
 
+## Open an article from the address bar
+
+Put `https://read-web-82386277894.asia-south1.run.app/` before a public article URL.
+The hosted importer requires a permitted Sync account. After sign-in, Read returns to the pending link.
+
+| Path after the Read domain | Action |
+| --- | --- |
+| `/https://example.org/story` or `/example.org/story` | Preview the article, or resume its saved copy |
+| `/save/https://example.org/story` | Preview and choose **Confirm save** |
+| `/listen/https://example.org/story` | Choose **Start listening** to begin narration |
+
+Opening a link alone never adds a new library item. Save to retain progress across visits and use the existing Sync account. Downloaded copies can reopen offline once the updated service worker is active.
+Use public links only. The source URL and query are visible in browser history and may appear in server logs. The importer cannot use a publisher login from your browser.
+
+After building the web app, run `node scripts/test-web-prefix.mjs` from the repository root.
+Pass the hosted origin as an optional argument to exercise the deployed UI with fixture article responses and simulated speech.
+
 ## Run it
 
 ```bash

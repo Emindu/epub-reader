@@ -1,3 +1,4 @@
+import { articleLink, type ArticleLink } from './article-prefix';
 import {styleArticle} from './article';
 import ePub, { Book, Rendition, Location, NavItem } from 'epubjs';
 import { blobDelete, blobGet, blobPut, requestPersistentStorage } from './platform/storage';
@@ -1692,7 +1693,92 @@ function normalizeArticleUrl(raw: string): string {
   return `https://${trimmed}`;
 }
 
-async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem) {
+const linkDialog = $<HTMLDialogElement>('article-link');
+let incoming: ArticleLink | null = null;
+let waitingForLogin = false;
+
+function findArticle(url: string) {
+  const key = articleKey(url);
+  return library.find(b => b.sourceUrl && articleKey(b.sourceUrl) === key);
+}
+
+function clearArticleLink() {
+  if (!incoming && !linkDialog.open) return;
+  incoming = null;
+  waitingForLogin = false;
+  linkDialog.close();
+  $('article-actions').hidden = true;
+  history.replaceState(null, '', '/');
+}
+
+function linkStatus(title: string, message: string, retry = '') {
+  $('article-link-title').textContent = title;
+  $('article-link-status').textContent = message;
+  $('article-retry').hidden = !retry;
+  $('article-retry').textContent = retry;
+  if (!linkDialog.open) linkDialog.showModal();
+}
+
+async function openArticleLink(link: ArticleLink) {
+  const host = new URL(link.url).hostname;
+  linkStatus('Opening article', host);
+  try {
+    await sync?.pendingSync;
+    if (incoming !== link) return;
+    await saveArticleFromUrl(link.url, undefined, link);
+    if (incoming !== link) return;
+    if (!currentBookRecord || el.html.dataset.screen !== 'reader') throw Error('Try Sync now to download the saved copy.');
+    linkDialog.close();
+    const saved = !!currentBookRecord.storedRelPath || library.includes(currentBookRecord);
+    $('article-source').textContent = (saved ? 'Saved · ' : 'Preview · ') + host;
+    $('article-save').hidden = saved;
+    $('article-save').className = link.action === 'listen' ? 'ghost-btn' : 'pill-btn';
+    $('article-listen').className = link.action === 'listen' || saved ? 'pill-btn' : 'ghost-btn';
+    $('article-listen').textContent = link.action === 'listen' ? 'Start listening' : 'Listen';
+    $('article-save').textContent = link.action === 'save' ? 'Confirm save' : 'Save to library';
+    $('article-actions').hidden = false;
+  } catch (error) {
+    if (incoming !== link) return;
+    const message = error instanceof Error ? error.message : String(error);
+    const login = !!sync && /sign in to Read/i.test(message);
+    linkStatus(login ? 'Sign in to open this article' : 'Couldn’t open article',
+      login ? 'Sign in to Sync to preview the article from ' + host + '. Read will reopen it after sign-in.' : message,
+      login ? 'Sign in' : 'Try again');
+  }
+}
+
+function wireArticleLinks() {
+  $('prefix-example').textContent = location.origin + '/';
+  $('article-dismiss').onclick = () => { $('article-actions').hidden = true; };
+  $('article-save').onclick = () => $('save-news-preview').click();
+  $('article-listen').onclick = () => {
+    $('article-actions').hidden = true;
+    if (!isTtsOn()) startTts();
+  };
+  el.ttsBtn.addEventListener('click', () => { $('article-actions').hidden = true; });
+  $('article-cancel').onclick = clearArticleLink;
+  linkDialog.oncancel = clearArticleLink;
+  new MutationObserver(() => {
+    if (waitingForLogin && el.settingsModal.hidden) clearArticleLink();
+  }).observe(el.settingsModal, { attributes: true, attributeFilter: ['hidden'] });
+  $('article-retry').onclick = () => {
+    if (!incoming) return;
+    if ($('article-retry').textContent === 'Sign in') {
+      waitingForLogin = true;
+      linkDialog.close();
+      openSettings();
+      $('settings-sync-nav').click();
+    } else void openArticleLink(incoming);
+  };
+  try {
+    incoming = articleLink(new URL(location.href));
+    if (incoming) void openArticleLink(incoming);
+  } catch (error) {
+    linkStatus('Invalid article link', (error as Error).message);
+  }
+}
+
+async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: ArticleLink) {
   if (urlImportInFlight) return;
   const url = normalizeArticleUrl(rawUrl);
 
@@ -1705,16 +1791,16 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem) {
   }
 
   // Already saved — open the existing copy instead of re-fetching.
-  const existing = library.find(b => b.sourceUrl === url);
+  const existing = findArticle(url);
   if (existing) {
     el.urlImportModal.hidden = true;
-    openFromLibrary(existing);
+    await openFromLibrary(existing);
     return;
   }
 
-  setUrlImportBusy(true);
+  if (!link) setUrlImportBusy(true);
   if (preview) toast('Opening article…');
-  else showUrlImportStatus('busy', 'Fetching and cleaning up the page…');
+  else if (!link) showUrlImportStatus('busy', 'Fetching and cleaning up the page…');
 
   try {
     let html: string;
@@ -1726,6 +1812,7 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem) {
       html = '';
     }
 
+    if (link && incoming !== link) return;
     const doc = new DOMParser().parseFromString(html, 'text/html');
     // Readability resolves relative image/link URLs against the document's
     // base; a DOMParser document defaults to about:blank, so point it at the
@@ -1742,6 +1829,7 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem) {
     const article = new Readability(doc).parse();
     const readable = article?.content && (article.textContent || '').trim().length >= 200;
     if (!readable && !preview) {
+      if (link) throw Error('No readable article was found. This page may require a subscription or JavaScript.');
       showUrlImportStatus(
         'error',
         "Couldn't find a readable article on that page — it may be paywalled, script-rendered, or not article content."
@@ -1784,12 +1872,12 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem) {
       contentKey: articleKey(url),
     };
 
-    if (preview) {
+    if (preview || link) {
       const bytes = new TextEncoder().encode(markdown);
       delete record.contentKey;
       newsPreview = { record, bytes };
       await openReader(record, bytes.buffer);
-      setUrlImportBusy(false);
+      if (!link) setUrlImportBusy(false);
       return;
     }
     ensurePersistentStorage();
@@ -1806,6 +1894,7 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem) {
     openFromLibrary(record);
     toast('Article saved to your library');
   } catch (err) {
+    if (link) throw err;
     console.error('saveArticleFromUrl failed:', err);
     if (preview) {
       if (el.html.dataset.screen === 'reader') el.backBtn.click();
@@ -2294,7 +2383,11 @@ async function openTextReader(record: BookRecord, buffer: ArrayBuffer) {
       .join('');
   }
 
-  container.innerHTML = renderedHtml;
+  // Markdown rendering can reintroduce HTML after the importer cleaned the source.
+  container.innerHTML = record.sourceUrl ? DOMPurify.sanitize(renderedHtml, {
+    FORBID_TAGS: ['style','form','input','button','iframe','object','embed'],
+    FORBID_ATTR: ['style'],
+  }) : renderedHtml;
   paintTextHighlights();
   const article=!!record.sourceUrl&&fmt==='md';
   if(article){
@@ -9236,7 +9329,15 @@ function wire() {
   const savePreview = $<HTMLButtonElement>('save-news-preview');
   savePreview.addEventListener('click', async () => {
     const preview = newsPreview;
-    if (!preview || preview.record !== currentBookRecord) return;
+    if (!preview || preview.record !== currentBookRecord || library.includes(preview.record)) return;
+    const existing = findArticle(preview.record.sourceUrl!);
+    if (existing) {
+      $('article-actions').hidden = true;
+      newsPreview = undefined;
+      await openFromLibrary(existing);
+      return;
+    }
+    $<HTMLButtonElement>('article-save').disabled = true;
     savePreview.disabled = true;
     try {
       const { record, bytes } = preview;
@@ -9249,11 +9350,14 @@ function wire() {
       persistLibrary();
       if (currentBookRecord === record) journalActivity?.start(record.id);
       sync?.noteChanged(4000);
+      newsPreview = undefined;
+      $('article-actions').hidden = true;
       savePreview.hidden = true;
       toast('Article saved to your library');
     } catch (error) {
       toast(`Couldn't save this article: ${String(error)}`);
     } finally {
+      $<HTMLButtonElement>('article-save').disabled = false;
       savePreview.disabled = false;
     }
   });
@@ -9361,6 +9465,7 @@ function wire() {
   });
 
   el.backBtn.addEventListener('click', () => {
+    clearArticleLink();
     stopJournalActivity();
     newsPreview = undefined;
     if(activeFormat==='pdf')cleanupCurrentReader();
@@ -10166,6 +10271,11 @@ function wireSync(): void {
     try {
       await sync.signIn(email.value, password.value, create);
       password.value = '';
+      if (waitingForLogin && incoming) {
+        waitingForLogin = false;
+        el.settingsModal.hidden = true;
+        void openArticleLink(incoming);
+      }
       say('');
       toast(create ? 'Account created — your notes are syncing' : 'Signed in — your notes are syncing');
     } catch (err) {
@@ -10287,6 +10397,7 @@ function boot() {
   refreshLlmStatus().then(() => refreshChatButtonVisibility());
   void webgpuAvailable().then(ok => { webgpuOk = ok; });
   wireSync();
+  wireArticleLinks();
   // Hashing reads every stored book once, so let first paint happen first.
   window.setTimeout(() => { void backfillContentKeys(); }, 3000);
 }

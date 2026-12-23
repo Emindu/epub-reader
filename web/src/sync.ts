@@ -201,6 +201,9 @@ export class Sync {
   }
 
   /** Sync now if signed in, then every few minutes and when the app comes back to the front. */
+  // A deep link can wait for the startup pull without queuing a second sync.
+  get pendingSync() { return this.running; }
+
   start(): void {
     if (!this.configured) return;
     window.setInterval(() => { if (this.auth) void this.syncNow(); }, AUTO_INTERVAL);

@@ -275,6 +275,12 @@
       </header>
 
       <!-- Reader canvas -->
+      <aside id="article-actions" hidden aria-label="Article actions">
+        <span id="article-source"></span>
+        <button type="button" id="article-save" class="pill-btn">Save to library</button>
+        <button type="button" id="article-listen" class="ghost-btn">Listen</button>
+        <button type="button" id="article-dismiss" class="ghost-btn" aria-label="Hide article actions">×</button>
+      </aside>
       <div class="reader-stage">
         <div id="viewer" class="viewer"></div>
         <button id="prev-btn" class="edge-nav prev" aria-label="Previous">
@@ -933,6 +939,12 @@
     </div>
 
     <!-- Save Article (web page reader mode) Modal -->
+    <dialog id="article-link" aria-labelledby="article-link-title">
+      <h2 id="article-link-title">Opening article</h2>
+      <p id="article-link-status" role="status"></p>
+      <button type="button" class="pill-btn" id="article-retry" hidden>Try again</button>
+      <button type="button" class="ghost-btn" id="article-cancel">Library</button>
+    </dialog>
     <div id="url-import-modal" class="modal-backdrop" hidden>
       <div class="modal-container url-import-container">
         <div class="modal-header">
@@ -954,6 +966,10 @@
               <span id="url-import-submit-label">Save</span>
             </button>
           </form>
+          <details id="prefix-help"><summary>Open articles from the address bar</summary>
+            <p>Put this prefix before a public article URL to preview it. Add save/ or listen/ after the prefix for those actions. Avoid private links with access tokens.</p>
+            <code id="prefix-example"></code>
+          </details>
           <div id="url-import-status" class="url-import-status" hidden></div>
         </div>
       </div>
