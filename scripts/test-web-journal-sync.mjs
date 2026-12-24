@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
 import {preview} from 'vite';
@@ -73,7 +74,19 @@ async function check(page,expected){
   await page.locator('#close-journal-btn').click();
 }
 try{
+  const book='sha256:'+'b'.repeat(64), key='koreader:'+'a'.repeat(64);
+  for(const [kind,name,data] of [
+    ['highlight',key,{cfi:key,text:'Kindle fixture highlight',chapter:'KOReader',createdAt:Date.now(),color:'yellow'}],
+    ['progress','',{lastCfi:'pdf-page-7',progress:0.7,finishedAt:null}],
+  ]){
+    const id=createHash('sha256').update([kind,book,name].join('|')).digest('hex');
+    items.set(id,{kind,book,key:name,data,id,seq:++seq,updatedAt:Date.now()});
+  }
   const a=await device('one',10);
+  assert.equal(await a.evaluate(()=>JSON.parse(localStorage['read.library']).find(b=>b.id==='one').lastCfi),'pdf-page-7');
+  await a.locator('#library-journal-btn').click();
+  await a.getByText('Kindle fixture highlight',{exact:false}).first().waitFor({state:'attached'});
+  await a.locator('#close-journal-btn').click();
   assert.ok(![...items.values()].some(i=>i.data?.webActivity));
   await enable(a);
   const b=await device('two',20);

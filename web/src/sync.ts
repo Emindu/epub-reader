@@ -312,6 +312,10 @@ export class Sync {
     });
   }
 
+  kindle(action: 'pair' | 'revoke' | 'send', book?: string) {
+    return this.api('/v1/kindle', {action, book});
+  }
+
   private async api(path: string, body?: unknown): Promise<any> {
     const res = await fetch(this.config.serviceUrl.replace(/\/$/, '') + path, {
       method: body ? 'POST' : 'GET',

@@ -270,6 +270,9 @@
             <button id="share-article" type="button" class="topbar-icon-btn" title="Share Read link" aria-label="Share Read link" hidden>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3m-5 5 5-5 5 5M5 12H3v9h18v-9h-2"/></svg>
             </button>
+            <button id="send-kindle" class="topbar-icon-btn" type="button" title="Send to Kindle via KOReader" aria-label="Send to Kindle via KOReader" hidden>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="2" width="16" height="20" rx="3"/><path d="M12 6v9m-4-4 4 4 4-4M10 19h4"/></svg>
+            </button>
             <button id="open-original-btn" class="topbar-icon-btn" title="Open original article in your browser" hidden>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>
             </button>
@@ -920,6 +923,16 @@
                 <div class="sync-feed">
                   <h4>Read on a Kindle or other e-reader</h4>
                   <small class="byok-hint">Browse your synced books in KOReader over Wi-Fi. Only books whose file has finished uploading are listed. The password lets anyone who has it download your books (and nothing else) until it expires or you revoke it. Creating a new one replaces the old.</small>
+                  <details>
+                    <summary>KOReader progress and Journal highlights</summary>
+                    <p>Enable Use server filenames in OPDS. Download articles as EPUB or books from Library for KOReader sync. Keep their filenames.</p>
+                    <p><a href="/readsync.zip" download>Download plugin</a> and unzip readsync.koplugin into koreader/plugins/. Pair below and copy the private readsync.json into koreader/settings/. Restart KOReader.</p>
+                    <p>In a book, open Read sync to upload position and highlights or load your Read position. Article and EPUB positions are approximate. Pairing grants permission to read and update progress and add highlights for 90 days.</p>
+                    <div class="piper-actions">
+                      <button id="kindle-pair" class="pill-btn ghost" type="button">Pair KOReader</button>
+                      <button id="kindle-revoke" class="pill-btn ghost" type="button">Revoke plugin</button>
+                    </div>
+                  </details>
                   <small id="sync-feed-status" class="byok-hint"></small>
                   <div class="piper-actions">
                     <button id="sync-feed-create" class="pill-btn ghost" type="button">Create e-reader password</button>

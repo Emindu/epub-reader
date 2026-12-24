@@ -4,13 +4,17 @@
   "private": true,
   "description": "Cloud Run service that syncs Read notes, vocabulary, progress and journal across devices",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server.mjs",
     "dev": "SYNC_STORE=memory node server.mjs",
     "test": "node --test"
   },
   "dependencies": {
-    "firebase-admin": "^13.0.0"
+    "fflate": "^0.8.2",
+    "firebase-admin": "^13.0.0",
+    "markdown-it": "^14.4.0"
   }
 }

@@ -2766,7 +2766,25 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
     renderVocabHighlightsForDoc(contents.document);
   });
 
-  await currentRendition.display(record.lastCfi || undefined);
+  // KOReader sends a fraction for reflowable books. Resolve it before
+  // displaying page one, which would overwrite the imported position.
+  let target = record.lastCfi || undefined;
+  const opening = currentBook;
+  if (!target && record.progress > 0 && opening) {
+    try {
+      await opening.ready;
+      const locations = opening.locations;
+      const cached = localStorage.getItem(KEY_LOCATIONS(record.id));
+      if (cached) locations.load(cached);
+      else {
+        await locations.generate(1600);
+        try { localStorage.setItem(KEY_LOCATIONS(record.id), locations.save()); } catch {}
+      }
+      target = locations.cfiFromPercentage(Math.min(1, record.progress)) || undefined;
+    } catch (err) { console.warn('Could not restore percentage', err); }
+    if (opening !== currentBook || !currentRendition) return;
+  }
+  await currentRendition.display(target);
 
   currentBook.loaded.navigation.then((nav) => {
     flatToc = [];
@@ -2824,6 +2842,7 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
   el.bookTitle.textContent = record.title;
   if (el.readerChapterTitle) el.readerChapterTitle.textContent = '';
   el.openOriginalBtn.hidden = !record.sourceUrl;
+  $('send-kindle').hidden = !record.sourceUrl;
   $('share-article').hidden = !record.sourceUrl;
   $('article-ai').hidden = !record.sourceUrl;
   $('save-news-preview').hidden = newsPreview?.record !== record;
@@ -2913,6 +2932,7 @@ function updateProgress() {
 // (same encoding openTextReader's scroll handler writes into lastCfi) — this
 // routes to whichever navigation the format actually has.
 function navigateToCfi(cfi: string) {
+  if (cfi.startsWith('koreader:')) { toast('Exact highlight location is available in KOReader'); return; }
   if (cfi.startsWith('scroll-') && currentTextElement) {
     const pct = parseFloat(cfi.slice('scroll-'.length));
     if (!Number.isNaN(pct)) {
@@ -5471,6 +5491,7 @@ function reapplyHighlights() {
     pink:   'rgba(251, 207, 232, 0.55)',
   };
   for (const h of currentMarks.highlights) {
+    if (h.cfi.startsWith('koreader:')) continue;
     try {
       currentRendition.annotations.add('highlight', h.cfi, {}, undefined, `hl-${h.color}`, {
         'background-color': hex[h.color],
@@ -9537,7 +9558,7 @@ function wire() {
     openArticle: item => saveArticleFromUrl(item.link, item),
   });
   const savePreview = $<HTMLButtonElement>('save-news-preview');
-  savePreview.addEventListener('click', async () => {
+  async function savePreviewArticle() {
     const preview = newsPreview;
     if (!preview || preview.record !== currentBookRecord || library.includes(preview.record)) return;
     const existing = findArticle(preview.record.sourceUrl!);
@@ -9571,7 +9592,26 @@ function wire() {
       $<HTMLButtonElement>('article-save').disabled = false;
       savePreview.disabled = false;
     }
-  });
+  }
+  const sendKindle = $<HTMLButtonElement>('send-kindle');
+  sendKindle.onclick = async () => {
+    if (!sync?.email) return toast('Sign in under Settings > Sync first');
+    const article = currentBookRecord;
+    if (!article?.sourceUrl) return;
+    sendKindle.disabled = true;
+    try {
+      if (!library.includes(article) && !savePreview.disabled && confirm('Save this preview and queue it for KOReader?')) {
+        await savePreviewArticle();
+      }
+      if (currentBookRecord !== article || !library.includes(article)) return;
+      await sync.syncNow();
+      if (!article.contentKey) return toast('Wait for the article to sync and try again');
+      await sync.kindle('send', article.contentKey);
+      toast('Queued in the Send to Kindle shelf in KOReader');
+    } catch (err) { toast(String(err)); }
+    finally { sendKindle.disabled = false; }
+  };
+  savePreview.addEventListener('click', savePreviewArticle);
 
   // --- Library redesign: search, format filter, sort -----------------------
   el.librarySearch?.addEventListener('input', () => {
@@ -10537,6 +10577,25 @@ function wireSync(): void {
     try { await navigator.clipboard.writeText(field.value); toast(what + ' copied'); }
     catch { field.select(); toast('Press Ctrl+C to copy'); }
   };
+  for (const action of ['pair', 'revoke'] as const) {
+    const button = $<HTMLButtonElement>('kindle-' + action);
+    button.onclick = async () => {
+      if (!confirm(action === 'pair' ? 'Download a private 90-day key? This replaces any previous plugin key.' : 'Disconnect the KOReader plugin? Catalog access stays active.')) return;
+      button.disabled = true;
+      try {
+        const result = await sync.kindle(action);
+        if (action === 'pair') {
+          const link = document.createElement('a');
+          link.href = URL.createObjectURL(new Blob([JSON.stringify({credential: result.credential})], {type:'application/json'}));
+          link.download = 'readsync.json';
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        }
+        toast(action === 'pair' ? 'Keep readsync.json private. Copy it into koreader/settings/' : 'Plugin disconnected');
+      } catch (err) { toast(String(err)); }
+      finally { button.disabled = false; }
+    };
+  }
   $('sync-feed-create').addEventListener('click', async () => {
     const btn = $<HTMLButtonElement>('sync-feed-create');
     btn.disabled = true;

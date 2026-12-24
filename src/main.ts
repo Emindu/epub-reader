@@ -4332,7 +4332,25 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
     renderVocabHighlightsForDoc(contents.document);
   });
 
-  await currentRendition.display(record.lastCfi || undefined);
+  // KOReader sends a fraction for reflowable books. Resolve it before
+  // displaying page one, which would overwrite the imported position.
+  let target = record.lastCfi || undefined;
+  const opening = currentBook;
+  if (!target && record.progress > 0 && opening) {
+    try {
+      await opening.ready;
+      const locations = opening.locations;
+      const cached = localStorage.getItem(KEY_LOCATIONS(record.id));
+      if (cached) locations.load(cached);
+      else {
+        await locations.generate(1600);
+        try { localStorage.setItem(KEY_LOCATIONS(record.id), locations.save()); } catch {}
+      }
+      target = locations.cfiFromPercentage(Math.min(1, record.progress)) || undefined;
+    } catch (err) { console.warn('Could not restore percentage', err); }
+    if (opening !== currentBook || !currentRendition) return;
+  }
+  await currentRendition.display(target);
 
   if (currentRendition!==reader) return;
   epub.loaded.navigation.then((nav) => {
@@ -4441,6 +4459,7 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
   if (activeFormat === 'epub' && (record.progress || 0) > 0.01 && prevSeen && Date.now() - prevSeen > 10 * 60 * 1000) {
     showResumeNote(prevSeen);
   }
+  $('send-kindle').hidden = !record.sourceUrl;
   el.openOriginalBtn.hidden = !record.sourceUrl;
   refreshNewsSaveButton();
   goToScreen('reader');
@@ -4655,6 +4674,7 @@ function decorateTocProgress() {
 // (same encoding openTextReader's scroll handler writes into lastCfi) — this
 // routes to whichever navigation the format actually has.
 function navigateToCfi(cfi: string) {
+  if (cfi.startsWith('koreader:')) { toast('Exact highlight location is available in KOReader'); return; }
   if (desktop && currentTextElement) window.clearTimeout(restoreTextTimer);
   if (cfi.startsWith('scroll-') && currentTextElement) {
     const pct = parseFloat(cfi.slice('scroll-'.length));
@@ -7447,6 +7467,7 @@ function reapplyHighlights() {
   if (!currentRendition) return;
   const hex = HL_RGBA;
   for (const h of currentMarks.highlights) {
+    if (h.cfi.startsWith('koreader:')) continue;
     try {
       currentRendition.annotations.add('highlight', h.cfi, {}, undefined, `hl-${h.color}`, {
         'background-color': hex[h.color],
@@ -13038,6 +13059,21 @@ function wire() {
   el.pasteTextModal.addEventListener('click', (e) => { if (e.target === el.pasteTextModal) el.pasteTextModal.hidden = true; });
   el.pasteTextForm.addEventListener('submit', (e) => { e.preventDefault(); void savePastedText(true); });
   el.pasteTextSave.addEventListener('click', () => { void savePastedText(false); });
+  const sendKindle = $<HTMLButtonElement>('send-kindle');
+  sendKindle.onclick = async () => {
+    if (!sync?.email) return toast('Sign in under Settings > Sync first');
+    const article = currentBookRecord;
+    if (!article?.sourceUrl) return;
+    sendKindle.disabled = true;
+    try {
+      if (!library.includes(article)) return toast('Save the article first');
+      await sync.syncNow();
+      if (!article.contentKey) return toast('Wait for the article to sync and try again');
+      await sync.kindle('send', article.contentKey);
+      toast('Queued in the Send to Kindle shelf in KOReader');
+    } catch (err) { toast(String(err)); }
+    finally { sendKindle.disabled = false; }
+  };
   el.openOriginalBtn.addEventListener('click', () => {
     if (currentBookRecord?.sourceUrl) openUrl(currentBookRecord.sourceUrl);
   });
