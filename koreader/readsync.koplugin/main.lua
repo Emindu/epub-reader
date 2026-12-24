@@ -93,9 +93,9 @@ local function request(credential, path, body, options)
     local content
     if not sink then sink, content = responseSink(MAX_JSON) end
     socketutil:set_timeout(10, options.timeout or 45)
-    -- LuaSocket returns code, headers, status text. Keep all three: treating the
-    -- headers as the status breaks real requests even when a two-value mock passes.
-    local ok, code, headers, status = pcall(http.request, {
+    -- Table-form LuaSocket requests return 1, HTTP code, headers, status line.
+    -- pcall adds its own success flag before all four values.
+    local ok, completed, code, headers = pcall(http.request, {
         url="https://"..HOST..":443"..path,
         method="POST", redirect=false, create=connect,
         headers={authorization="ReadDevice "..credential, ["content-type"]="application/json",
@@ -103,9 +103,9 @@ local function request(credential, path, body, options)
         source=ltn12.source.string(encoded), sink=sink,
     })
     socketutil:reset_timeout()
-    if not ok then error("Secure network request failed", 0) end
+    if not ok or not completed then error("Secure network request failed", 0) end
     code = tonumber(code)
-    if not code then error(status or "Network request failed", 0) end
+    if not code then error("Invalid HTTP status", 0) end
     local result = {status=code, headers=headers or {}}
     if content then
         local raw = content()
@@ -772,12 +772,18 @@ end
 
 function Read:refreshDashboard(account, credential)
     if not self:fullAccess() then return self.state:account(account).dashboard end
-    if not Network:isOnline() then return self.state:account(account).dashboard end
+    if not Network:isOnline() then
+        self.state:setStatus(account, "Offline. Connect Wi-Fi and reopen Read dashboard.")
+        return self.state:account(account).dashboard
+    end
     local body = {action="dashboard"}
     for key, value in pairs(dayRequest()) do body[key] = value end
     local ok, result = pcall(request, credential, "/v1/kindle/sync", body)
-    if not ok or result.status ~= 200 or not result.body or result.body.error then
-        self.state:setStatus(account, "Dashboard unavailable; showing the last offline copy.")
+    if not ok or result.status ~= 200 or type(result.body) ~= "table" or type(result.body.books) ~= "table" or result.body.error then
+        local reason = not ok and "Check Wi-Fi and device clock." or
+            (result.status == 401 and "Pair again in Read." or
+            (result.status == 403 and "Full pairing required." or "HTTP "..tostring(result.status)))
+        self.state:setStatus(account, "Dashboard unavailable. "..reason)
         return self.state:account(account).dashboard
     end
     local value = self.state:account(account)
@@ -986,7 +992,8 @@ function Read:showDashboard()
         return info("Core pairing keeps original progress and highlight import only. Re-pair in Read with full access enabled for the dashboard and downloads.")
     end
     local value = self.state:account(account)
-    local dashboard = self:refreshDashboard(account, credential) or value.dashboard or {books={},continue={},inbox=0,today={seconds=0,highlights=0}}
+    local dashboard = self:refreshDashboard(account, credential) or value.dashboard
+    if not dashboard then return info(self:statusText(value)) end
     local seconds = dashboard.today and dashboard.today.seconds or 0
     if self.ui.statistics and self.ui.statistics.getTodayBookStats then
         local ok, localSeconds = pcall(self.ui.statistics.getTodayBookStats, self.ui.statistics)

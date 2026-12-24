@@ -161,7 +161,7 @@ http.request = function(request)
     local response = table.remove(responses, 1) or {status=200, body={accepted=1, marks={}, updatedAt=body.updatedAt or 1}}
     if response.networkError then return nil, "offline", "offline" end
     reqSink(request, response)
-    return response.status or 200, response.headers or {["content-type"]="application/json"}, tostring(response.status or 200)
+    return 1, response.status or 200, response.headers or {["content-type"]="application/json"}, tostring(response.status or 200)
 end
 function reqSink(request, response)
     request.sink(response.raw or json.encode(response.body or {}))
@@ -243,7 +243,7 @@ local function findButton(widget, text)
     end
 end
 
--- File Manager + reader menu and a real three-value LuaSocket response.
+-- File Manager + reader menu and a table-form LuaSocket response.
 reset()
 local menu = {}
 plugin:addToMainMenu(menu)
