@@ -307,8 +307,8 @@ export class Sync {
     });
   }
 
-  kindle(action: 'pair' | 'revoke' | 'send', book?: string) {
-    return this.api('/v1/kindle', {action, book});
+  kindle(action: 'pair' | 'revoke' | 'send', book?: string, fullAccess = false) {
+    return this.api('/v1/kindle', {action, book, fullAccess: action === 'pair' ? fullAccess : undefined});
   }
 
   private async api(path: string, body?: unknown): Promise<any> {

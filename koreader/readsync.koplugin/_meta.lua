@@ -1,1 +1,1 @@
-return { name = "readsync", fullname = "Read sync", description = "Exchange reading positions and send highlights to Read." }
+return { name = "readsync", fullname = "Read sync", description = "Read dashboard, account-bound downloads, progress and KOReader-owned highlight sync." }

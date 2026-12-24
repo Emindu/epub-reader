@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
 import {preview} from 'vite';
+import JSZip from 'jszip';
+import {readFile} from 'node:fs/promises';
 const server=process.argv[2]?null:await preview({root:'web',preview:{host:'127.0.0.1',port:0}});
 const url=process.argv[2]||'http://127.0.0.1:'+server.httpServer.address().port;
 const browser=await chromium.launch({channel:'msedge'});
@@ -16,8 +18,9 @@ try {
     const ok=json=>route.fulfill({headers,json});
     if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
     if(target.pathname==='/v1/kindle'){
-      actions.push(req.postDataJSON());
-      return ok({credential:'fixture',queued:true});
+      const body=req.postDataJSON();actions.push(body);
+      if(body.action==='pair')return ok({credential:'fixture-'+actions.length,scope:body.fullAccess?'full':'core',expiresAt:Date.now()+90*86400000});
+      return ok(body.action==='revoke'?{revoked:true}:{queued:true});
     }
     if(target.pathname==='/v1/files/upload')return ok({exists:true});
     if(target.pathname==='/v1/sync')return req.method()==='GET'?ok({items:[],cursor:0,more:false}):ok({results:req.postDataJSON().items.map(i=>({id:i.id,status:'ok'}))});
@@ -33,11 +36,35 @@ try {
   await page.waitForFunction(()=>!document.querySelector('#send-kindle').disabled);
   assert.equal(actions[0]?.action,'send');
   assert.equal(actions[0].book,await page.evaluate(()=>JSON.parse(localStorage['read.library'])[0].contentKey));
+  assert.equal(await page.locator('#kindle-full').isChecked(),false,'full access is opt-in and unchecked by default');
   const download=page.waitForEvent('download');
   await click('kindle-pair');
-  assert.equal((await download).suggestedFilename(),'readsync.json');
+  const coreDownload=await download;
+  assert.equal(coreDownload.suggestedFilename(),'readsync.json');
+  const coreConfig=JSON.parse(await readFile(await coreDownload.path(),'utf8'));
+  assert.equal(coreConfig.scope,'core');
+  assert.equal(actions[1].fullAccess,false);
+  assert.equal(await page.locator('#kindle-full').isChecked(),false,'pairing resets the opt-in checkbox');
+  await page.waitForFunction(()=>!document.querySelector('#kindle-pair').disabled);
+  await click('kindle-full');
+  assert.equal(await page.locator('#kindle-full').isChecked(),true);
+  const fullDownloadPromise=page.waitForEvent('download');
+  await click('kindle-pair');
+  const fullDownload=await fullDownloadPromise;
+  const fullConfig=JSON.parse(await readFile(await fullDownload.path(),'utf8'));
+  assert.equal(fullConfig.scope,'full');
+  assert.equal(actions[2].fullAccess,true);
+  assert.equal(await page.locator('#kindle-full').isChecked(),false);
   await click('kindle-revoke');
   await page.waitForFunction(()=>!document.querySelector('#kindle-revoke').disabled);
-  assert.deepEqual(actions.map(a=>a.action),['send','pair','revoke']);
-  console.log('Save preview, queue article, pair and revoke passed with simulated account');
+  assert.deepEqual(actions.map(a=>a.action),['send','pair','pair','revoke']);
+  const pluginResponse=await page.request.get(url+'/readsync.zip');
+  assert.equal(pluginResponse.status(),200);
+  const zip=await JSZip.loadAsync(await pluginResponse.body());
+  const expected=['main.lua','_meta.lua','readsync_state.lua','readsync_highlights.lua','readsync_download.lua','google.pem']
+    .map(file=>'readsync.koplugin/'+file).sort();
+  for(const file of expected)assert.ok(zip.file(file),'plugin ZIP contains '+file);
+  assert.deepEqual(Object.keys(zip.files).filter(file=>!zip.files[file].dir).sort(),expected);
+  assert.equal(zip.file('readsync.koplugin/readsync.json'),null,'pairing material is never packaged');
+  console.log('Save preview, queue article, pair/revoke and plugin ZIP passed with simulated account');
 } finally { await browser.close();server?.httpServer.close(); }

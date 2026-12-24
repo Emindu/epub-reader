@@ -12,8 +12,11 @@
 //   GET  /v1/feed                               -> { active, expiresAt }
 //   POST /v1/feed/revoke                        -> { active: false }
 //   GET  /opds/ ...                             the library as an OPDS catalogue for KOReader, HTTP Basic auth (see opds.mjs)
+//   POST /v1/kindle/sync                       device dashboard/progress/owned highlights (ReadDevice auth)
+//   POST /v1/kindle/download                   one account-owned book stream (ReadDevice auth)
 //
-// Every /v1 request needs `Authorization: Bearer <Firebase ID token>`.
+// Other /v1 requests need `Authorization: Bearer <Firebase ID token>`. OPDS and
+// ReadDevice credentials are separate and cannot be used interchangeably.
 //
 // Environment:
 //   PORT              set by Cloud Run (default 8080)
@@ -28,11 +31,12 @@
 //   GOOGLE_CLOUD_PROJECT / credentials: picked up automatically on Cloud Run
 
 import http from 'node:http';
+import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { MemoryStore, FirestoreStore, QuotaError } from './store.mjs';
 import { MemoryFiles, GcsFiles } from './files.mjs';
 import { createOpds, hashToken, newFeedToken, FEED_USER } from './opds.mjs';
-import {manageKindle,deviceUser,exchange} from './kindle.mjs';
+import {manageKindle,deviceAccess,exchange,deviceDownload} from './kindle.mjs';
 
 const MAX_BODY = 4 * 1024 * 1024;      // 4 MB per request (the app also splits pushes by size)
 const MAX_ITEMS = 200;                 // per push; keeps a Firestore transaction well under 500 writes
@@ -130,12 +134,29 @@ export function createApp({ store, files, verifyToken, allowedOrigins = DEFAULT_
       if (url.pathname === '/health') return send(res, 200, { ok: true });
       if (files.handle && await files.handle(req, res, url)) return;
       if (await opdsHandler(req, res, url, { store, files, allowed })) return;
-      if(url.pathname==='/v1/kindle/sync'){
+      if(url.pathname==='/v1/kindle/sync'||url.pathname==='/v1/kindle/download'){
         if(req.method!=='POST')throw new HttpError(405,'method not allowed');
-        const device=await deviceUser(store,req.headers.authorization||'',allowed);
-        if(!device)throw new HttpError(401,'Pair this Kindle again.');
-        const result=await exchange(store,device,await readJson(req));
-        return send(res,result.error?400:200,result);
+        const access=await deviceAccess(store,req.headers.authorization||'',allowed);
+        if(!access)throw new HttpError(401,'Pair this Kindle again.');
+        const device=access.uid,scope=access.scope;
+        const body=await readJson(req);
+        if(url.pathname==='/v1/kindle/download'){
+          const result=await deviceDownload(store,files,device,body,scope);
+          if(result.status!==200)return send(res,result.status,{error:result.error});
+          res.statusCode=200;
+          res.setHeader('Content-Type',result.contentType);
+          res.setHeader('Content-Disposition',result.disposition);
+          res.setHeader('Cache-Control','no-store');
+          res.setHeader('X-Content-Type-Options','nosniff');
+          const size=result.body?.length??result.size;
+          if(size!==undefined)res.setHeader('Content-Length',String(size));
+          if(result.body)return res.end(result.body);
+          try { await pipeline(result.stream,res); }
+          catch (err) { console.error('device download stream failed',err?.code||'stream_error');res.destroy(err); }
+          return;
+        }
+        const result=await exchange(store,files,device,body,scope);
+        return send(res,result.status??(result.error?400:200),result);
       }
       const routes = ['/v1/kindle','/v1/sync', '/v1/items', '/v1/files/upload', '/v1/files/download', '/v1/feed', '/v1/feed/revoke'];
       if (!routes.includes(url.pathname)) throw new HttpError(404, 'not found');

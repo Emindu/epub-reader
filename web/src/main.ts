@@ -10580,18 +10580,27 @@ function wireSync(): void {
   for (const action of ['pair', 'revoke'] as const) {
     const button = $<HTMLButtonElement>('kindle-' + action);
     button.onclick = async () => {
-      if (!confirm(action === 'pair' ? 'Download a private 90-day key? This replaces any previous plugin key.' : 'Disconnect the KOReader plugin? Catalog access stays active.')) return;
+      const fullAccess = action === 'pair' && $<HTMLInputElement>('kindle-full').checked;
+      const prompt = action === 'revoke' ? 'Disconnect the KOReader plugin? Catalog access stays active.'
+        : fullAccess ? 'Download a private 90-day FULL key with dashboard and file access? This replaces any previous plugin key.'
+        : 'Download a private 90-day CORE key for original progress and highlight import only? This replaces any previous plugin key.';
+      if (!confirm(prompt)) return;
       button.disabled = true;
       try {
-        const result = await sync.kindle(action);
+        const result = await sync.kindle(action, undefined, fullAccess);
+        let message = 'Plugin disconnected';
         if (action === 'pair') {
+          const scope = result.scope === 'full' ? 'full' : 'core';
           const link = document.createElement('a');
-          link.href = URL.createObjectURL(new Blob([JSON.stringify({credential: result.credential})], {type:'application/json'}));
+          link.href = URL.createObjectURL(new Blob([JSON.stringify({credential: result.credential, scope, expiresAt: result.expiresAt})], {type:'application/json'}));
           link.download = 'readsync.json';
           link.click();
           setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+          message = scope === 'full' ? 'Full pairing downloaded. Keep readsync.json private and copy it into koreader/settings/.'
+            : 'Core pairing downloaded. Original sync only; re-pair with Full pairing checked for dashboard or downloads.';
         }
-        toast(action === 'pair' ? 'Keep readsync.json private. Copy it into koreader/settings/' : 'Plugin disconnected');
+        $<HTMLInputElement>('kindle-full').checked = false;
+        toast(message);
       } catch (err) { toast(String(err)); }
       finally { button.disabled = false; }
     };

@@ -14,10 +14,16 @@ GET  /v1/items?book=<contentKey>   every live item for one book -> { items }
 POST /v1/feed                      new e-reader password       -> { token, user, path, expiresAt }
 GET  /v1/feed                      is one active?              -> { active, expiresAt }
 POST /v1/feed/revoke               stop the current one        -> { active: false }
+POST /v1/kindle                    pair/revoke a plugin or queue an article (Bearer auth)
+POST /v1/kindle/sync               dashboard, position and owned-highlight exchange (ReadDevice auth)
+POST /v1/kindle/download           stream one account-owned book (ReadDevice auth)
 GET  /opds/                        the library as an OPDS catalogue (KOReader), HTTP Basic auth
 ```
 
-Every `/v1` request needs `Authorization: Bearer <Firebase ID token>`.
+Every `/v1` request except `/v1/kindle/sync` and `/v1/kindle/download` needs
+`Authorization: Bearer <Firebase ID token>`. Those two device routes require
+`Authorization: ReadDevice <pair-credential>` instead. An OPDS password and a
+plugin credential are not interchangeable.
 
 ## How sync works
 
@@ -38,6 +44,44 @@ Data layout: `users/{uid}` holds `{ seq }`, and `users/{uid}/items/{id}` holds t
 Book files: `gs://<project>-books/users/{uid}/books/{sha256(contentKey)}` (env `BOOKS_BUCKET`).
 A `book` item (`book: '*'`, `key: contentKey`) is a library entry; pushing its delete
 removes the book on every device and deletes the stored file.
+
+## KOReader device API
+
+`POST /v1/kindle` with Bearer auth creates or revokes the 90-day plugin credential
+and manages the private Send to Kindle queue. Pair state is stored at
+`users/{uid}/devices/koreader`; the credential itself is never stored, only its
+hash, expiry, scope and private queue. `scope` is `core` unless the pairing
+request explicitly sends `fullAccess: true`; missing/legacy scopes are core.
+Creating a pair preserves the queue but replaces the old credential, and
+revocation does not revoke OPDS.
+
+Core credentials retain only original progress pull/push and content-derived
+legacy highlight import. Dashboard rows, file downloads, `downloaded` queue
+changes, `includeHighlights: true`, stable-ID edits/deletions and revision-checked
+behavior require a full pair; denied operations return 403 with re-pair guidance.
+Core pulls return only `progress` and `page`, and core pushes return `accepted`.
+
+A full-pair dashboard returns account-scoped rows, continue/inbox and today totals.
+Recurring reads are bounded to 100 library candidates, 100 file-existence checks,
+100 position keys and 1000 recent highlight/journal rows. `libraryLimited` and
+`todayLimited` report truncation; OPDS retains its original complete-library
+behavior as the manual fallback. Position pulls include the current revision. Automatic pushes carry
+`baseUpdatedAt` and `updatedAt`; a mismatched base returns 409 with the current
+position instead of overwriting it. Legacy manual pushes without a base retain
+the original last-write-wins behavior. An explicit current-revision backward
+choice is accepted so the plugin can ask the user before navigating.
+
+Highlights use stable `koreader:<64 hex>` identities. The device route can create
+and update only records marked `source: "koreader"` or legacy records whose
+chapter identifies KOReader. It cannot edit or delete ordinary Read highlights.
+Revision mismatches return 409, deletes remain tombstones, and pulls include
+those tombstones so owned local marks can be removed safely.
+
+With a full pair, `POST /v1/kindle/download` accepts a book-item ID, verifies that
+the item and file belong to the authenticated account, and streams the original file or converts
+Markdown/articles to EPUB through the service. It never redirects the device
+credential to Cloud Storage. `action: "downloaded"` removes an item from the
+Send to Kindle queue only after the plugin has safely published its local file.
 
 ## E-reader (OPDS) feed
 
@@ -127,3 +171,9 @@ To allow another web origin (e.g. a hosted copy of the web app), add
 
 With `--min-instances=0`, Cloud Run scales to zero between syncs. A single
 user's notes stay well inside the free tiers of Cloud Run and Firestore.
+Recurring device dashboards use the bounded `listBooksDevice`, `recentKindPage`
+and `positionsForBooks` methods rather than the OPDS whole-library `listBooks`,
+`positions`, `recentKind` or `files.names` scans. Firestore library/recent queries
+use single-field filters with limits; position keys are chunked 30 at a time for
+`IN` queries, with at most 100 keys per dashboard. Existing OPDS methods remain
+unchanged for backward compatibility and manual complete-library use.

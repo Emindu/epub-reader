@@ -1,15 +1,23 @@
 import { randomBytes } from 'node:crypto';
-import {hashToken} from './opds.mjs';
+import {hashToken,fileStem,disposition} from './opds.mjs';
+import {articleEpub} from './article-epub.mjs';
+import {markdownToEpub} from './epub.mjs';
 
+const ID_RE=/^[a-f0-9]{64}$/;
+const MARK_RE=/^[a-f0-9]{64}$/;
 const idFor=(kind,book,key='')=>hashToken(kind+'|'+book+'|'+key);
 const active=(row,kind)=>row?.kind===kind&&!row.deleted;
+const article=d=>!!d.sourceUrl&&['md','txt'].includes(d.format);
+const TYPES={epub:['epub','application/epub+zip'],pdf:['pdf','application/pdf'],txt:['txt','text/plain'],md:['md','text/markdown']};
+const fullRequired=feature=>({status:403,error:`Full pairing is required for ${feature}. Re-pair with full access enabled.`});
 
 export async function manageKindle(store,files,uid,body){
   if(body?.action==='pair'){
     const token=randomBytes(32).toString('base64url');
     const expiresAt=Date.now()+90*86400000;
-    await store.kindle(uid,s=>({...s,hash:hashToken(token),expiresAt}));
-    return {credential:Buffer.from(uid).toString('base64url')+'.'+token,expiresAt};
+    const scope=body?.fullAccess===true?'full':'core';
+    await store.kindle(uid,s=>({...s,hash:hashToken(token),expiresAt,scope}));
+    return {credential:Buffer.from(uid).toString('base64url')+'.'+token,expiresAt,scope};
   }
   if(body?.action==='revoke'){
     await store.kindle(uid,s=>({queue:s.queue||[]}));
@@ -25,56 +33,271 @@ export async function manageKindle(store,files,uid,body){
   return {error:'Unknown Kindle action'};
 }
 
-// Separate credentials: OPDS passwords cannot update a library.
-export async function deviceUser(store,authorization,allowed){
+// OPDS passwords and ReadDevice credentials remain separate. Missing scopes are
+// deliberately core: credentials issued before scopes existed gain no new access.
+export async function deviceAccess(store,authorization,allowed){
   const match=/^ReadDevice ([\w-]{1,180})\.([\w-]{43})$/.exec(authorization);
   if(!match)return;
   const uid=Buffer.from(match[1],'base64url').toString();
   if(!uid||uid.includes('/')||uid==='.'||uid==='..'||(allowed&&!allowed.has(uid)))return;
   const s=await store.kindle(uid);
-  if(s.expiresAt>Date.now()&&hashToken(match[2])===s.hash)return uid;
+  if(s.expiresAt>Date.now()&&hashToken(match[2])===s.hash)
+    return {uid,scope:s.scope==='full'?'full':'core'};
 }
 
-export async function exchange(store,uid,body){
-  if(!/^[a-f0-9]{64}$/.test(body?.id||'')||typeof body.id!=='string')return {error:'Invalid book'};
-  const row=await store.item(uid,body.id);
-  if(!active(row,'book'))return {error:'Book not found'};
-  const book=row.key;
-  const id=idFor('progress',book);
-  const current=await store.item(uid,id);
-  const previous=active(current,'progress')?current.data:null;
-  if(body.action==='pull')return {progress:previous?.progress??null,page:Number(previous?.lastCfi?.match?.(/^pdf-page-(\d+)$/)?.[1])||null};
-  if(body.action!=='push')return {error:'Invalid action'};
-  const now=Date.now(),items=[];
-  if(body.progress!==undefined){
-    const progress=body.progress;
-    if(!Number.isFinite(progress)||progress<0||progress>1)return {error:'Invalid progress'};
-    let lastCfi=null;
-    if(row.data.format==='pdf'){
-      if(!Number.isInteger(body.page)||body.page<1||body.page>1000000)return {error:'Invalid page'};
-      lastCfi='pdf-page-'+body.page;
-    }else if(row.data.format!=='epub')lastCfi='scroll-'+progress.toFixed(4);
-    items.push({id,kind:'progress',key:'',book,updatedAt:now,data:{lastCfi,progress,finishedAt:previous?.finishedAt??null}});
+export async function deviceUser(store,authorization,allowed){
+  const access=await deviceAccess(store,authorization,allowed);
+  return access?.uid;
+}
+
+async function ownedBook(store,uid,id){
+  if(typeof id!=='string'||!ID_RE.test(id))return;
+  const row=await store.item(uid,id);
+  return active(row,'book')?row:null;
+}
+
+const progressView=row=>{
+  const data=row?.data||{};
+  return {
+    progress:typeof data.progress==='number'?data.progress:null,
+    page:Number(data.lastCfi?.match?.(/^pdf-page-(\d+)$/)?.[1])||null,
+    location:typeof data.koreaderPosition==='string'?data.koreaderPosition:null,
+    updatedAt:row?.updatedAt||0,
+    finishedAt:data.finishedAt??null,
+    device:typeof data.device==='string'?data.device:null,
+  };
+};
+
+const highlightView=row=>({
+  markId:row.key.slice('koreader:'.length),
+  key:row.key,
+  updatedAt:row.updatedAt,
+  deleted:row.deleted===true,
+  data:row.deleted?null:row.data,
+});
+
+async function dashboard(store,files,uid,body){
+  const day=typeof body.day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(body.day)?body.day:null;
+  const since=Number(body.since),until=Number(body.until);
+  if(!day||!Number.isSafeInteger(since)||!Number.isSafeInteger(until)||since<=0||until<=since||until-since>36*3600000){
+    return {status:400,error:'Invalid dashboard day'};
   }
-  if(body.highlights!==undefined){
-    if(!Array.isArray(body.highlights)||body.highlights.length>50)return {error:'Invalid highlights'};
-    const seen=new Set();
-    for(const h of body.highlights){
-      if(!h||typeof h.text!=='string'||!h.text.trim()||h.text.length>12000||
-        !Number.isSafeInteger(h.createdAt)||h.createdAt<1||h.createdAt>now+86400000||
-        typeof h.anchor!=='string'||h.anchor.length>1024)return {error:'Invalid highlight'};
-      const key='koreader:'+hashToken(JSON.stringify([h.anchor,h.createdAt,h.text]));
-      if(seen.has(key))continue;
-      seen.add(key);
-      const note=typeof h.note==='string'?h.note.slice(0,4000):'';
-      const chapter='KOReader'+(typeof h.chapter==='string'&&h.chapter?' · '+h.chapter.slice(0,250):'');
-      // Use the annotation time, not transfer time. Re-imports cannot revive a deleted highlight.
-      items.push({id:idFor('highlight',book,key),kind:'highlight',book,key,updatedAt:Math.min(h.createdAt,now),
-        data:{cfi:key,text:h.text,color:'yellow',chapter,createdAt:h.createdAt,note}});
+  // Every recurring device-dashboard read is bounded. OPDS retains its original
+  // complete-library behavior as the manual fallback.
+  const [page,state,highlights,journals]=await Promise.all([
+    store.listBooksDevice(uid,100),store.kindle(uid),
+    store.recentKindPage(uid,'highlight',since,1000),store.recentKindPage(uid,'journal',since,1000),
+  ]);
+  const candidates=page.items.filter(b=>b.kind==='book'&&!b.deleted);
+  const available=await Promise.all(candidates.map(book=>files.exists(uid,book.key)));
+  const books=candidates.filter((_,index)=>available[index]);
+  const positions=await store.positionsForBooks(uid,books.map(book=>book.key));
+  const queue=Array.isArray(state.queue)?state.queue:[];
+  const queued=new Set(queue);
+  const byBook=new Map(positions.filter(p=>!p.deleted).map(p=>[p.book,p]));
+  const rows=books.map(book=>{
+    const d=book.data||{},convert=article(d)||d.format==='md';
+    const extension=convert?'epub':(TYPES[d.format]||TYPES.epub)[0];
+    const progress=byBook.get(book.key);
+    return {
+      id:book.id,title:String(d.title||'Untitled').slice(0,500),author:String(d.author||'').slice(0,300),
+      format:d.format,article:article(d),sourceUrl:typeof d.sourceUrl==='string',extension,
+      addedAt:Number(d.addedAt)||book.updatedAt,updatedAt:book.updatedAt,queued:queued.has(book.id),
+      progress:progress?progressView(progress):null,
+    };
+  });
+  const continueIds=rows.filter(b=>b.progress?.progress>0&&b.progress.progress<1&&!b.progress.finishedAt)
+    .sort((a,b)=>(b.progress.updatedAt||0)-(a.progress.updatedAt||0)).map(b=>b.id);
+  let seconds=0,highlightCount=0;
+  for(const row of journals.items){
+    if(row.deleted||!row.key.startsWith(day+'|')||!row.data?.books)continue;
+    for(const book of Object.values(row.data.books)){
+      const value=Number(book?.seconds);
+      if(Number.isFinite(value)&&value>0)seconds+=Math.min(value,86400);
     }
   }
-  if(!items.length)return {error:'Nothing to sync'};
-  const {results}=await store.push(uid,items);
-  if(results.some(r=>r.id===id&&r.status!=='ok'))return {error:'A newer position exists. Check device clocks and retry.'};
-  return {accepted:results.filter(r=>r.status==='ok').length};
+  for(const row of highlights.items){
+    const created=Number(row.data?.createdAt);
+    if(!row.deleted&&Number.isFinite(created)&&created>=since&&created<until)highlightCount++;
+  }
+  return {books:rows,continue:continueIds,inbox:queue.length,
+    libraryLimited:page.more,todayLimited:highlights.more||journals.more,
+    today:{seconds:Math.round(seconds),highlights:highlightCount}};
+}
+
+function conflict(row){return {status:409,error:'A newer sync exists. Resolve the conflict before retrying.',conflict:progressView(row)};}
+
+export async function exchange(store,files,uid,body,scope='core'){
+  const full=scope==='full';
+  if(body?.action==='dashboard'){
+    if(!full)return fullRequired('dashboard access');
+    return dashboard(store,files,uid,body);
+  }
+  if(body?.action==='downloaded'){
+    if(!full)return fullRequired('download-queue changes');
+    const book=await ownedBook(store,uid,body?.id);
+    if(!book)return {status:404,error:'Book not found'};
+    await store.kindle(uid,s=>({...s,queue:(s.queue||[]).filter(id=>id!==book.id)}));
+    return {removed:true};
+  }
+  if(!full&&body?.action==='push'&&Array.isArray(body.highlights)&&body.highlights.some(h=>h?.deleted)){
+    return fullRequired('highlight deletion');
+  }
+  const book=await ownedBook(store,uid,body?.id);
+  if(!book)return {status:404,error:'Book not found'};
+  const contentKey=book.key;
+  const progressId=idFor('progress',contentKey);
+  const current=await store.item(uid,progressId);
+  const previous=active(current,'progress')?current:null;
+
+  if(body.action==='pull'){
+    const result=progressView(previous);
+    if(body.includeHighlights===true){
+      if(!full)return fullRequired('remote highlight reads');
+      const rows=await store.forBook(uid,contentKey,5000,true);
+      result.highlights=rows.filter(row=>row.kind==='highlight'&&row.key.startsWith('koreader:')&&
+        (row.deleted||row.data?.source==='koreader'||(!row.data?.source&&String(row.data?.chapter||'').startsWith('KOReader')))).map(highlightView);
+    }
+    return full?result:{progress:result.progress,page:result.page};
+  }
+  if(body.action!=='push')return {status:400,error:'Invalid action'};
+  const now=Date.now(),items=[],markRows=[];
+  let progressRevision=false;
+  if(body.progress!==undefined){
+    const progress=body.progress;
+    if(!Number.isFinite(progress)||progress<0||progress>1)return {status:400,error:'Invalid progress'};
+    progressRevision=full&&(body.baseUpdatedAt!==undefined||body.updatedAt!==undefined);
+    if(progressRevision){
+      const base=body.baseUpdatedAt??0;
+      if(!Number.isSafeInteger(base)||base<0||(body.updatedAt!==undefined&&(!Number.isSafeInteger(body.updatedAt)||body.updatedAt<=0||body.updatedAt>now+300000))){
+        return {status:400,error:'Invalid progress revision'};
+      }
+      if(previous&&base!==previous.updatedAt)return conflict(previous);
+      if(!previous&&base!==0)return conflict(null);
+    }
+    let lastCfi=null;
+    if(book.data.format==='pdf'){
+      if(!Number.isInteger(body.page)||body.page<1||body.page>1000000)return {status:400,error:'Invalid page'};
+      lastCfi='pdf-page-'+body.page;
+    }else if(book.data.format!=='epub')lastCfi='scroll-'+progress.toFixed(4);
+    if(body.location!==undefined&&(typeof body.location!=='string'||body.location.length>4096))return {status:400,error:'Invalid location'};
+    if(body.device!==undefined&&(typeof body.device!=='string'||body.device.length>128))return {status:400,error:'Invalid device'};
+    items.push({id:progressId,kind:'progress',key:'',book:contentKey,updatedAt:progressRevision?(body.updatedAt??now):now,
+      data:{lastCfi,progress,finishedAt:previous?.data?.finishedAt??null,
+        koreaderPosition:full&&typeof body.location==='string'?body.location:null,
+        device:full&&typeof body.device==='string'?body.device:null}});
+  }
+  if(body.highlights!==undefined){
+    if(!Array.isArray(body.highlights)||body.highlights.length>50)return {status:400,error:'Invalid highlights'};
+    const seen=new Set();
+    for(const h of body.highlights){
+      if(!h||typeof h!=='object')return {status:400,error:'Invalid highlight'};
+      if(h.deleted!==undefined&&typeof h.deleted!=='boolean')return {status:400,error:'Invalid highlight deletion'};
+      let markId=full?h.markId:undefined,key;
+      if(markId!==undefined){
+        if(typeof markId!=='string'||!MARK_RE.test(markId))return {status:400,error:'Invalid highlight identity'};
+        key='koreader:'+markId;
+      }else{
+        if(h.deleted||typeof h.text!=='string'||!h.text.trim()||!Number.isSafeInteger(h.createdAt)||
+          typeof h.anchor!=='string')return {status:400,error:'Invalid highlight'};
+        key='koreader:'+hashToken(JSON.stringify([h.anchor,h.createdAt,h.text]));
+        markId=key.slice('koreader:'.length);
+      }
+      const id=idFor('highlight',contentKey,key);
+      if(seen.has(id))continue;
+      seen.add(id);
+      const existing=await store.item(uid,id);
+      if(existing?.deleted){
+        markRows.push({row:existing,markId,status:'deleted'});
+        continue;
+      }
+      if(existing&&(!active(existing,'highlight')||existing.book!==contentKey||existing.key!==key||
+        !(existing.data?.source==='koreader'||(existing.data?.cfi===key&&String(existing.data?.chapter||'').startsWith('KOReader'))))){
+        return {status:403,error:'This highlight is not owned by KOReader sync'};
+      }
+      const revisioned=full&&(h.baseUpdatedAt!==undefined||h.updatedAt!==undefined);
+      const base=h.baseUpdatedAt??0;
+      if(revisioned&&(!Number.isSafeInteger(base)||base<0||
+        (h.updatedAt!==undefined&&(!Number.isSafeInteger(h.updatedAt)||h.updatedAt<=0||h.updatedAt>now+300000)))){
+        return {status:400,error:'Invalid highlight revision'};
+      }
+      if(revisioned&&((existing&&base!==existing.updatedAt)||(!existing&&base!==0))){
+        return {status:409,error:'A newer highlight exists. Resolve the conflict before retrying.',conflict:existing?highlightView(existing):null};
+      }
+      if(h.deleted){
+        if(!existing){markRows.push({markId,status:'deleted'});continue;}
+        if(typeof h.markId!=='string')return {status:400,error:'Invalid highlight deletion'};
+        const updatedAt=revisioned?(h.updatedAt??now):now;
+        const item={id,kind:'highlight',book:contentKey,key,updatedAt,deleted:true};
+        items.push(item);markRows.push({item,markId});continue;
+      }
+      if(typeof h.text!=='string'||!h.text.trim()||h.text.length>12000||
+        !Number.isSafeInteger(h.createdAt)||h.createdAt<1||h.createdAt>now+86400000||
+        typeof h.anchor!=='string'||!h.anchor||h.anchor.length>1024)return {status:400,error:'Invalid highlight'};
+      const note=typeof h.note==='string'?h.note.slice(0,4000):'';
+      const chapter='KOReader'+(typeof h.chapter==='string'&&h.chapter?' · '+h.chapter.slice(0,250):'');
+      const updatedAt=revisioned?(h.updatedAt??now):Math.min(h.createdAt,now);
+      const item={id,kind:'highlight',book:contentKey,key,updatedAt,data:{
+        cfi:key,text:h.text,color:typeof h.color==='string'?h.color.slice(0,30):'yellow',chapter,
+        createdAt:h.createdAt,note,anchor:h.anchor,source:'koreader',
+        drawer:typeof h.drawer==='string'?h.drawer.slice(0,30):'lighten'}};
+      items.push(item);markRows.push({item,markId});
+    }
+  }
+  if(!items.length&&!markRows.length)return {status:400,error:'Nothing to sync'};
+  const {results}=items.length?await store.push(uid,items):{results:[]};
+  let accepted=0;
+  const marks=[];
+  for(const row of markRows){
+    if(row.status){marks.push({markId:row.markId,key:row.row?.key,updatedAt:row.row?.updatedAt||0,deleted:true,status:row.status});continue;}
+    const item=row.item,result=results.find(r=>r.id===item.id);
+    if(result?.status==='ok'){
+      accepted++;
+      marks.push({markId:row.markId,key:item.key,updatedAt:item.updatedAt,deleted:item.deleted===true,data:item.data,status:'ok'});
+    }else{
+      const stored=result?.item;
+      marks.push({markId:row.markId,key:stored?.key||item.key,updatedAt:stored?.updatedAt||0,deleted:stored?.deleted===true,data:stored?.data,status:'stale'});
+    }
+  }
+  if(body.progress!==undefined){
+    const result=results.find(r=>r.id===progressId);
+    if(result?.status==='stale'&&progressRevision)return conflict(result.item);
+    if(result?.status==='ok')accepted++;
+  }
+  if(!full)return {accepted};
+  const stale=marks.some(m=>m.status==='stale')&&body.highlights?.some(h=>h.baseUpdatedAt!==undefined||h.updatedAt!==undefined);
+  return {accepted,updatedAt:body.progress!==undefined?(items.find(i=>i.id===progressId)?.updatedAt??previous?.updatedAt??now):undefined,marks,
+    status:stale?409:200,error:stale?'A newer highlight exists. Resolve the conflict before retrying.':undefined};
+}
+
+async function readAll(stream,limit){
+  const chunks=[];let size=0;
+  for await(const chunk of stream){
+    size+=chunk.length;if(size>limit){stream.destroy();throw new Error('File too large to convert');}
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+export async function deviceDownload(store,files,uid,body,scope='core'){
+  if(scope!=='full')return fullRequired('file downloads');
+  const book=await ownedBook(store,uid,body?.id);
+  if(!book)return {status:404,error:'Book not found'};
+  const found=await files.read(uid,book.key);
+  if(!found)return {status:404,error:'This book has not finished uploading from the app yet.'};
+  const d=book.data||{},convert=article(d);
+  const [ext,mime]=convert||d.format==='md'?TYPES.epub:(TYPES[d.format]||TYPES.epub);
+  const filename=fileStem(d.title).slice(0,42).replace(/[\uD800-\uDBFF]$/,'')+'-read-'+book.id+'.'+ext;
+  const base={status:200,contentType:mime,filename,disposition:disposition(filename)};
+  if(convert){
+    try{return {...base,body:await articleEpub(book,found.stream)};}
+    catch{return {status:422,error:'Could not convert this article. Download the original format.'};}
+  }
+  if(d.format==='md'){
+    try{
+      const markdown=(await readAll(found.stream,8*1024*1024)).toString('utf8');
+      return {...base,body:await markdownToEpub({id:book.id,markdown,title:d.title,author:d.author,sourceUrl:d.sourceUrl,cover:d.cover,modified:book.updatedAt})};
+    }catch{return {status:422,error:'Could not convert this document.'};}
+  }
+  return {...base,stream:found.stream,size:found.size};
 }

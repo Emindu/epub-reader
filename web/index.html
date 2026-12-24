@@ -924,10 +924,12 @@
                   <h4>Read on a Kindle or other e-reader</h4>
                   <small class="byok-hint">Browse your synced books in KOReader over Wi-Fi. Only books whose file has finished uploading are listed. The password lets anyone who has it download your books (and nothing else) until it expires or you revoke it. Creating a new one replaces the old.</small>
                   <details>
-                    <summary>KOReader progress and Journal highlights</summary>
-                    <p>Enable Use server filenames in OPDS. Download articles as EPUB or books from Library for KOReader sync. Keep their filenames.</p>
-                    <p><a href="/readsync.zip" download>Download plugin</a> and unzip readsync.koplugin into koreader/plugins/. Pair below and copy the private readsync.json into koreader/settings/. Restart KOReader.</p>
-                    <p>In a book, open Read sync to upload position and highlights or load your Read position. Article and EPUB positions are approximate. Pairing grants permission to read and update progress and add highlights for 90 days.</p>
+                    <summary>KOReader dashboard, downloads, progress and highlights</summary>
+                    <p>Keep the read-only OPDS catalog as a manual fallback. For the native dashboard, <a href="/readsync.zip" download>download the plugin</a>, unzip readsync.koplugin into koreader/plugins/, pair below, and copy the private readsync.json into koreader/settings/. Restart KOReader.</p>
+                    <p>Open <strong>Read sync → Read dashboard</strong> in the file manager or a book. Automatic article downloads stay off until you confirm file access and choose a folder. Progress and highlight automation is limited to dashboard downloads bound to the current account; legacy OPDS files retain the manual load/overwrite actions.</p>
+                    <p>Position conflicts and backward moves ask first. Offline changes retry only when already online; the plugin never turns on Wi-Fi. Downloads verify bytes and use a recoverable exclusive-folder fallback on FAT storage. Blocked operations can be retried or removed individually without stopping other books or deleting completed downloads. The dashboard uses bounded library/today queries; OPDS remains the complete-library fallback. Full-pair highlight edits/deletions are limited to KOReader-owned marks. Revoke the plugin and catalog separately.</p>
+                    <label><input type="checkbox" id="kindle-full" autocomplete="off"> <strong>Full pairing</strong>: dashboard, library downloads, remote highlights and highlight edits/deletions</label>
+                    <small class="byok-hint">Leave unchecked for core pairing: original progress sync and legacy highlight import only. Existing keys are core. Re-pair to change scope; the new key replaces the old one. Full pairing is required for dashboard and file access.</small>
                     <div class="piper-actions">
                       <button id="kindle-pair" class="pill-btn ghost" type="button">Pair KOReader</button>
                       <button id="kindle-revoke" class="pill-btn ghost" type="button">Revoke plugin</button>

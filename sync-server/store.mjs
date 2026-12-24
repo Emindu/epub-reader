@@ -57,13 +57,34 @@ export class MemoryStore {
     return { items, cursor: items.length ? items[items.length - 1].seq : since, more: newer.length > limit };
   }
 
-  async forBook(uid, book, limit) {
-    return [...this.user(uid).items.values()].filter(i => i.book === book && !i.deleted).slice(0, limit);
+  async forBook(uid, book, limit, includeDeleted = false) {
+    return [...this.user(uid).items.values()].filter(i => i.book === book && (includeDeleted || !i.deleted)).slice(0, limit);
+  }
+
+  async recentKind(uid, kind, since) {
+    return [...this.user(uid).items.values()].filter(i => i.kind === kind && i.updatedAt >= since);
   }
 
   async listBooks(uid, limit) {
     return [...this.user(uid).items.values()].filter(i => i.kind === 'book' && !i.deleted)
       .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
+  }
+
+  async listBooksDevice(uid, limit) {
+    const rows = [...this.user(uid).items.values()].filter(i => i.kind === 'book' && !i.deleted)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    return { items: rows.slice(0, limit), more: rows.length > limit };
+  }
+
+  async positionsForBooks(uid, keys) {
+    const allowed = new Set(keys.slice(0, 100));
+    return [...this.user(uid).items.values()].filter(i => i.kind === 'progress' && !i.deleted && allowed.has(i.book));
+  }
+
+  async recentKindPage(uid, kind, since, limit) {
+    const rows = [...this.user(uid).items.values()].filter(i => i.kind === kind && i.updatedAt >= since)
+      .sort((a, b) => a.updatedAt - b.updatedAt);
+    return { items: rows.slice(0, limit), more: rows.length > limit };
   }
 
   async setFeedToken(uid, hash, expiresAt) {
@@ -137,10 +158,16 @@ export class FirestoreStore {
     return { items, cursor: items.length ? items[items.length - 1].seq : since, more: docs.length > limit };
   }
 
-  async forBook(uid, book, limit) {
-    // Equality on one field uses Firestore's automatic index; deleted markers are dropped here.
+  async forBook(uid, book, limit, includeDeleted = false) {
+    // Equality on one field uses Firestore's automatic index.
     const snap = await this.userRef(uid).collection('items').where('book', '==', book).limit(limit).get();
-    return snap.docs.map(d => d.data()).filter(i => !i.deleted);
+    return snap.docs.map(d => d.data()).filter(i => includeDeleted || !i.deleted);
+  }
+
+  async recentKind(uid, kind, since) {
+    // One range field uses an automatic index; no composite index is needed.
+    const snap = await this.userRef(uid).collection('items').where('updatedAt', '>=', since).get();
+    return snap.docs.map(d => d.data()).filter(i => i.kind === kind);
   }
 
   async listBooks(uid, limit) {
@@ -148,6 +175,29 @@ export class FirestoreStore {
     const snap = await this.userRef(uid).collection('items').where('kind', '==', 'book').get();
     return snap.docs.map(d => d.data()).filter(i => !i.deleted)
       .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
+  }
+
+  async listBooksDevice(uid, limit) {
+    const snap = await this.userRef(uid).collection('items').where('kind', '==', 'book').limit(limit + 1).get();
+    const docs = snap.docs.map(d => d.data());
+    const items = docs.filter(i => !i.deleted).slice(0, limit).sort((a, b) => b.updatedAt - a.updatedAt);
+    return { items, more: docs.length > limit };
+  }
+
+  async positionsForBooks(uid, keys) {
+    const allowed = [...new Set(keys)].slice(0, 100), rows = [];
+    for (let index = 0; index < allowed.length; index += 30) {
+      const chunk = allowed.slice(index, index + 30);
+      const snap = await this.userRef(uid).collection('items').where('book', 'in', chunk).get();
+      rows.push(...snap.docs.map(d => d.data()));
+    }
+    return rows.filter(i => i.kind === 'progress' && !i.deleted);
+  }
+
+  async recentKindPage(uid, kind, since, limit) {
+    const snap = await this.userRef(uid).collection('items').where('updatedAt', '>=', since).limit(limit + 1).get();
+    const docs = snap.docs.map(d => d.data());
+    return { items: docs.filter(i => i.kind === kind).slice(0, limit), more: docs.length > limit };
   }
 
   /** Feed links: feedTokens/{sha256(token)} -> { uid, expiresAt }; the user doc remembers the current one. */
