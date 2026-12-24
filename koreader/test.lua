@@ -658,4 +658,28 @@ respond(200, {removed=true})
 local before = #shown
 assert(plugin:download(bgOp, account, credential))
 assert(#opened == 3 and #shown == before)
+-- Dashboard rows with KOReader json.null (a function) progress must not crash the Library list.
+local nullFn = function() end
+local nullBooks = {}
+for i = 1, 72 do
+    local b = releasePaths(string.format("%064d", 1000+i), "Null "..i)
+    if i == 3 or i == 40 then b.progress = nullFn
+    elseif i == 5 then b.progress = {progress=nullFn}
+    elseif i == 6 then b.progress = {progress=0/0}
+    elseif i == 7 then b.progress = {progress=2}
+    elseif i == 8 then b.progress = {progress=0}
+    elseif i == 9 then b.progress = {progress=0.456} end
+    nullBooks[i] = b
+end
+plugin.state:account(account).dashboard = {books=nullBooks, continue=nullFn, today=nullFn}
+plugin:showBookList("library", account)
+local nullMenu = shown[#shown].item_table
+assert(#nullMenu == 72, "all 72 rows must show, got "..#nullMenu)
+assert(nullMenu[3].text == "Null 3 · inbox" and nullMenu[40].text == "Null 40 · inbox")
+assert(nullMenu[5].text == "Null 5 · inbox" and nullMenu[6].text == "Null 6 · inbox" and nullMenu[7].text == "Null 7 · inbox")
+assert(nullMenu[8].text == "Null 8 · 0% · inbox" and nullMenu[9].text == "Null 9 · 46% · inbox")
+respond(200, nil, "EPUB-BYTES", {["content-length"]="10"})
+respond(200, {removed=true})
+nullMenu[3].callback()
+assert(plugin.state:account(account).downloads[nullBooks[3].id], "menu callback must still work for a null-progress row")
 print("KOReader sync, FAT recovery, Read now, Later, offline reopen, auto-open and quiet background downloads passed")

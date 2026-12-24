@@ -985,26 +985,36 @@ function Read:statusText(value)
     return "Not synced yet · Queue: "..tostring(#value.queue)
 end
 
+-- KOReader's json.null is a function, so server nulls are not nil.
+local function progressPercent(book)
+    local progress = type(book.progress) == "table" and book.progress.progress
+    if type(progress) ~= "number" or progress ~= progress or progress < 0 or progress > 1 then return nil end
+    return math.floor(progress*100+0.5)
+end
+
+local function listOf(value) return type(value) == "table" and value or {} end
+
 function Read:showBookList(mode, account)
     local value = self.state:account(account)
-    local dashboard = value.dashboard or {books={}, continue={}}
+    local dashboard = type(value.dashboard) == "table" and value.dashboard or {books={}, continue={}}
     local continue = {}
-    for _, id in ipairs(dashboard.continue or {}) do continue[id] = true end
+    for _, id in ipairs(listOf(dashboard.continue)) do continue[id] = true end
     local items = {}
     if mode == "inbox" then
         items[#items+1] = {text="Download all queued articles", callback=function()
-            for _, book in ipairs(dashboard.books or {}) do
-                if book.queued and book.article then self.state:enqueue(account, {kind="download", id=book.id, book=book, manual=true}) end
+            for _, book in ipairs(listOf(dashboard.books)) do
+                if type(book) == "table" and book.queued and book.article then self.state:enqueue(account, {kind="download", id=book.id, book=book, manual=true}) end
             end
             self:flush(true)
         end}
     end
-    for _, book in ipairs(dashboard.books or {}) do
-        local record = value.downloads[book.id]
-        local include = mode == "library" or mode == "inbox" and book.queued
-            or mode == "continue" and continue[book.id] or mode == "downloaded" and record
+    for _, book in ipairs(listOf(dashboard.books)) do
+        local record = type(book) == "table" and value.downloads[book.id]
+        local include = type(book) == "table" and (mode == "library" or mode == "inbox" and book.queued
+            or mode == "continue" and continue[book.id] or mode == "downloaded" and record)
         if include then
-            local progress = book.progress and string.format(" · %d%%", math.floor(book.progress.progress*100+0.5)) or ""
+            local percent = progressPercent(book)
+            local progress = percent and string.format(" · %d%%", percent) or ""
             local state = record and " · downloaded" or book.queued and " · inbox" or ""
             items[#items+1] = {text=tostring(book.title)..progress..state, callback=function()
                 self:manualDownload(book, account)
@@ -1024,22 +1034,24 @@ function Read:showDashboard()
     end
     local value = self.state:account(account)
     local dashboard = self:refreshDashboard(account, credential) or value.dashboard
-    if not dashboard then return info(self:statusText(value)) end
-    local seconds = dashboard.today and dashboard.today.seconds or 0
+    if type(dashboard) ~= "table" then return info(self:statusText(value)) end
+    local today = type(dashboard.today) == "table" and dashboard.today or nil
+    local function count(list) return type(list) == "table" and #list or 0 end
+    local seconds = tonumber(today and today.seconds) or 0
     if self.ui.statistics and self.ui.statistics.getTodayBookStats then
         local ok, localSeconds = pcall(self.ui.statistics.getTodayBookStats, self.ui.statistics)
         if ok then seconds = math.max(seconds, tonumber(localSeconds) or 0) end
     end
-    local highlights = dashboard.today and dashboard.today.highlights or 0
-    if not dashboard.today then highlights = Highlights.todayCount(self:annotations()) end
+    local highlights = tonumber(today and today.highlights) or 0
+    if not today then highlights = Highlights.todayCount(self:annotations()) end
     local downloaded = 0
     for _ in pairs(value.downloads) do downloaded = downloaded + 1 end
     local items = {
         {text="Sync: "..self:statusText(value), callback=function() self:flush(true) end},
         {text=string.format("Today: %s · %d highlights", duration(seconds), highlights)},
-        {text="Continue reading ("..tostring(#(dashboard.continue or {}))..")", callback=function() self:showBookList("continue", account) end},
+        {text="Continue reading ("..tostring(count(dashboard.continue))..")", callback=function() self:showBookList("continue", account) end},
         {text="Article inbox ("..tostring(dashboard.inbox or 0)..")", callback=function() self:showBookList("inbox", account) end},
-        {text="Library ("..tostring(#(dashboard.books or {}))..")", callback=function() self:showBookList("library", account) end},
+        {text="Library ("..tostring(count(dashboard.books))..")", callback=function() self:showBookList("library", account) end},
         {text="Downloaded ("..tostring(downloaded)..")", callback=function() self:showBookList("downloaded", account) end},
         {text="Manual sync", callback=function()
             local ok, message = self:flush(true)
