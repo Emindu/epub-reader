@@ -121,7 +121,7 @@ package.loaded["ui/widget/menu"] = widgetModule()
 package.loaded["ui/event"] = {new=function(_, name, value) return {name=name, value=value} end}
 package.loaded["ui/network/manager"] = Network
 package.loaded["datastorage"] = {getSettingsDir=function() return settingsDir end}
-package.loaded["apps/reader/readerui"] = {showReader=function(path) opened[#opened+1] = path end}
+package.loaded["apps/reader/readerui"] = {showReader=function(_, path) opened[#opened+1] = path end}
 package.loaded["ui/downloadmgr"] = {new=function(_, value)
     value.chooseDir = function(self) self.onConfirm(downloadsDir) end
     return value
@@ -617,4 +617,45 @@ assert(calls[2].url:match("/v1/kindle/download") and releaseContent(startupRoot)
 local startupRecord = plugin.state:account(account).downloads[startupBook.id]
 assert(startupRecord.path == startupRoot and #plugin.state:account(account).queue == 0)
 
-print("KOReader mocked events, scopes, TLS, conflicts, queue recovery, FAT downloads, offline retry and startup sync passed")
+-- The original row stays on screen after Later. Tap it again without a network.
+reset()
+assert(not plugin.settings.autoOpenArticles and #opened == 0)
+local function selectArticle(id, title)
+    local item = releasePaths(string.rep(id,64), title)
+    plugin.state:account(account).dashboard = {books={item}}
+    plugin:showBookList("library", account)
+    local tap = shown[#shown].item_table[1].callback
+    respond(200, nil, "EPUB-BYTES", {["content-length"]="10"})
+    respond(200, {removed=true})
+    tap()
+    return tap, plugin.state:account(account).downloads[item.id].path
+end
+lfs.link = nil
+local tap, laterPath = selectArticle("5", "Read later")
+local prompt = shown[#shown]
+assert(prompt.ok_text == "Read now" and prompt.cancel_text == "Later" and #opened == 0)
+Manager:close(prompt)
+Network.online = false
+local prior = #calls
+tap()
+assert(#calls == prior and #opened == 1 and opened[1] == laterPath)
+Network.online = true
+local _, nowPath = selectArticle("6", "Read now")
+shown[#shown].ok_callback()
+assert(#opened == 2 and opened[2] == nowPath)
+lfs.link = originalLink
+for _, option in ipairs(plugin:settingsItems()) do
+    if option.text_func and option.text_func():match("^Auto%-open") then option.callback() end
+end
+assert(State.new(settingsDir):settings().autoOpenArticles)
+local _, autoOpenPath = selectArticle("7", "Open directly")
+assert(#opened == 3 and opened[3] == autoOpenPath)
+local bg, bgOp = releasePaths(string.rep("8",64), "Background")
+bgOp.manual = false
+plugin.settings.autoDownload, plugin.settings.downloadAccount = true, account
+respond(200, nil, "EPUB-BYTES")
+respond(200, {removed=true})
+local before = #shown
+assert(plugin:download(bgOp, account, credential))
+assert(#opened == 3 and #shown == before)
+print("KOReader sync, FAT recovery, Read now, Later, offline reopen, auto-open and quiet background downloads passed")

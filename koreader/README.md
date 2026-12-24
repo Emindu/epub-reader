@@ -21,6 +21,10 @@ OPDS remains read-only: its password can browse and download library files, but 
 3. Open **Read sync → Read dashboard** from either the file manager menu or the reader menu with a full pair. The dashboard shows continue reading, the queued-article inbox, up to 100 library rows from a bounded server query, downloaded files, sync/queue status, and today's time/highlight totals when account journal data or KOReader statistics are available. `libraryLimited`/`todayLimited` indicate truncated totals; the read-only OPDS catalog remains the complete-library manual fallback.
 4. Use **Settings** in that menu for manual sync, queued downloads, progress/highlight toggles and pairing help. Revoke the plugin and catalog separately if the device is lost.
 
+## Opening an article
+
+Tap an article to download it. Choose **Read now** to open the saved EPUB or **Later** to stay in the list. Tapping the same title again opens the local copy, including offline. To skip the prompt, enable **Read sync → Settings → Auto-open articles after manual download**. It defaults to off. Background, batch and offline queue downloads stay silent.
+
 ## Automatic article downloads
 
 Automatic downloads are **off by default** and require a full pair. Enable **Automatic article downloads**, confirm the file-access prompt, and choose a folder. Consent is bound to that account's hash and must be confirmed again after an account switch. While the device is already online, queued articles from **Send to Kindle** then download as EPUB, including during plugin startup and reconnect. **Download queued articles now** and individual dashboard library items provide manual downloads without enabling automation. Core pairs keep the original manual sync actions but suppress these full-access operations and explain how to re-pair.

@@ -7,6 +7,7 @@ State.__index = State
 
 local DEFAULT_SETTINGS = {
     autoDownload = false,
+    autoOpenArticles = false,
     autoProgress = true,
     autoHighlights = true,
     downloadDir = nil,
@@ -65,6 +66,7 @@ function State:settings()
     end
     value.downloadDir = stored.downloadDir
     value.autoDownload = value.autoDownload == true
+    value.autoOpenArticles = value.autoOpenArticles == true
     value.autoProgress = value.autoProgress ~= false
     value.autoHighlights = value.autoHighlights ~= false
     value.periodicSeconds = math.max(60, tonumber(value.periodicSeconds) or 300)

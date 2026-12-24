@@ -877,13 +877,44 @@ function Read:download(op, account, credential)
     return Downloads.acknowledge(op, credential)
 end
 
-function Read:manualDownload(book)
+-- Menu rows can outlive a download. Resolve the account and file again at tap time.
+function Read:localBookPath(account, id)
+    local record = self.state:account(account).downloads[id]
+    if not record or record.pending or record.account ~= account or type(record.path) ~= "string" then return end
+    local bytes = verifiedBytes(record.path, record.bytes)
+    if bytes and bytes > 0 then return record.path end
+end
+
+function Read:openLocalBook(account, id)
+    Manager:nextTick(function()
+        local _, current = self:credentials()
+        if current ~= account or not self:fullAccess() then return info("Pairing changed. Reopen the Read dashboard.") end
+        local path = self:localBookPath(account, id)
+        if not path then return info("The local file is unavailable. Check Downloaded and retry.") end
+        if self.bookMenu then Manager:close(self.bookMenu); self.bookMenu = nil end
+        if self.dashboardMenu then Manager:close(self.dashboardMenu); self.dashboardMenu = nil end
+        ReaderUI:showReader(path)
+    end)
+end
+
+function Read:manualDownload(book, expectedAccount)
     local credential, account = self:credentials()
     if not credential then return info("Pair this Kindle in Read Sync settings.") end
+    if expectedAccount and expectedAccount ~= account then return info("Pairing changed. Reopen the Read dashboard.") end
     if not self:fullAccess() then return info("Downloads require full pairing. Re-pair in Read with full access enabled; original progress sync remains available.") end
-    self.state:enqueue(account, {kind="download", id=book.id, book=book, manual=true})
-    local ok, message = self:flush(true)
-    info(ok and "Download complete." or (message or "Download queued; sync when online."))
+    if self:localBookPath(account, book.id) then return self:openLocalBook(account, book.id) end
+    local queued, err = self.state:enqueue(account, {kind="download", id=book.id, book=book, manual=true})
+    if not queued then return info(err) end
+    local _, message = self:flush(true)
+    -- Acknowledgement can fail after the file is already safely published.
+    if not self:localBookPath(account, book.id) then return info(message or "Download queued; sync when online.") end
+    if not book.article then return info("Download complete.") end
+    if self.settings.autoOpenArticles then return self:openLocalBook(account, book.id) end
+    Manager:show(ConfirmBox:new{
+        text="Download complete.\n\n"..tostring(book.title or "Article"),
+        ok_text="Read now", cancel_text="Later",
+        ok_callback=function() self:openLocalBook(account, book.id) end,
+    })
 end
 
 function Read:exchange(push)
@@ -976,13 +1007,13 @@ function Read:showBookList(mode, account)
             local progress = book.progress and string.format(" · %d%%", math.floor(book.progress.progress*100+0.5)) or ""
             local state = record and " · downloaded" or book.queued and " · inbox" or ""
             items[#items+1] = {text=tostring(book.title)..progress..state, callback=function()
-                if record and lfs.attributes(record.path, "mode") == "file" then ReaderUI:showReader(record.path)
-                else self:manualDownload(book) end
+                self:manualDownload(book, account)
             end}
         end
     end
     if #items == 0 then items[1] = {text="Nothing here yet"} end
-    Manager:show(Menu:new{title=({continue="Continue reading",inbox="Article inbox",library="Read library",downloaded="Downloaded"})[mode] or "Read", item_table=items})
+    self.bookMenu = Menu:new{title=({continue="Continue reading",inbox="Article inbox",library="Read library",downloaded="Downloaded"})[mode] or "Read", item_table=items}
+    Manager:show(self.bookMenu)
 end
 
 function Read:showDashboard()
@@ -1022,7 +1053,8 @@ function Read:showDashboard()
             self:showBlockedOperations(account)
         end}
     end
-    Manager:show(Menu:new{title="Read", item_table=items})
+    self.dashboardMenu = Menu:new{title="Read", item_table=items}
+    Manager:show(self.dashboardMenu)
 end
 
 function Read:chooseFolder(callback)
@@ -1069,6 +1101,14 @@ function Read:settingsItems()
         end,
             callback=function() self:toggleAutomaticDownloads() end, keep_menu_open=true},
         {text="Choose download folder", callback=function() self:chooseFolder() end, keep_menu_open=true},
+        {text_func=function() return "Auto-open articles after manual download: "..(self.settings.autoOpenArticles and "on" or "off") end,
+            callback=function()
+                self.settings.autoOpenArticles = not self.settings.autoOpenArticles
+                if not self.state:saveSettings() then
+                    self.settings.autoOpenArticles = not self.settings.autoOpenArticles
+                    info("Could not save the auto-open setting.")
+                end
+            end, keep_menu_open=true},
         {text_func=function() return "Automatic progress sync: "..(self.settings.autoProgress and "on" or "off") end,
             callback=function()
                 self.settings.autoProgress = not self.settings.autoProgress
