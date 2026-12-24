@@ -21,7 +21,7 @@ function add(kind,book,key,data){
 }
 add('book','*',book,{title:'Probability',cover:'excluded'});
 add('progress',book,'',{progress:0.5});
-add('journal','*',day+'|desktop',{books:{[book]:{seconds:15}}});
+add('journal','*',day+'|desktop',{books:{[book]:{seconds:15}},webActivity:[{book,reading:12000,listening:3000,idle:5000,runs:[{mode:'reading',start:1,end:12001}]}]});
 add('reflection','*',day,{reflection:'today'});
 add('readtext','*',day+'|desktop|'+book+'|0',{title:'Probability',sections:[{label:'Intro',parts:['a'.repeat(13000)]}]});
 add('highlight',book,'page',{text:'topic'});
@@ -47,7 +47,7 @@ const db={
   async get(user,id){assert.equal(user,uid);return rows.find(r=>r.id===id)||memory.get(user,id);},
   async list(user,f,cursor,count){
     assert.equal(user,uid);
-    const all=rows.filter(r=>f.day?r.key.startsWith(f.day):f.kind?r.kind===f.kind:r.book===f.book);
+    const all=rows.filter(r=>f.day?r.key>=f.day&&r.key<(f.through||f.day)+'~':f.kind?r.kind===f.kind:r.book===f.book);
     const start=cursor?all.findIndex(r=>r.id===cursor)+1:0;
     return all.slice(start,start+count);
   },
@@ -91,8 +91,8 @@ test('authorization, PKCE, client isolation, read-only and draft tools and revoc
   }));
   t.after(()=>client.close());
   const {tools}=await client.listTools();
-  assert.equal(tools.length,24);
-  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,18);
+  assert.equal(tools.length,27);
+  assert.equal(tools.filter(t=>t.annotations.readOnlyHint).length,20);
   const call=async(name,args={})=>{
     const r=await client.callTool({name,arguments:args});
     assert.ok(!r.isError,JSON.stringify(r.content));
@@ -101,6 +101,12 @@ test('authorization, PKCE, client isolation, read-only and draft tools and revoc
   const library=await call('list_library');
   assert.deepEqual(library.items,[{book,title:'Probability',progress:0.5}]);
   assert.equal((await call('get_daily_journal',{day})).items.length,2);
+  assert.equal((await call('get_reading_timeline',{day})).items[0].books[0].intervals[0].mode,'reading');
+  const stats=(await call('get_journal_insights',{from:'2026-12-15',to:day})).items;
+  assert.equal(stats.length,1);
+  assert.equal(stats[0].journalSeconds,15);
+  assert.deepEqual(stats[0].webMs,{reading:12000,listening:3000,idle:5000});
+  assert.ok((await client.callTool({name:'get_journal_insights',arguments:{from:'2026-01-01',to:day}})).isError);
   const part=await call('get_reading_passages',{day});
   const next=await call('get_reading_passages',{day,offset:part.nextOffset});
   assert.equal(JSON.parse(part.items[0].jsonFragment+next.items[0].jsonFragment).sections[0].parts[0].length,13000);

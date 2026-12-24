@@ -22,6 +22,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { objectName } from './files.mjs';
 import { markdownToEpub } from './epub.mjs';
+import {articleEpub} from './article-epub.mjs';
 
 const BOOK_LIMIT = 5000;
 const TYPES = {
@@ -136,7 +137,10 @@ function originOf(req) {
   return `${proto}://${req.headers.host}`;
 }
 
-function entryXml(book, base) {
+const shelves={kindle:'Send to Kindle',recent:'Recently added articles',unread:'Unread articles',continue:'Continue reading',library:'Library for KOReader sync'};
+const article=d=>!!d.sourceUrl && ['md','txt'].includes(d.format);
+const deviceName=(book,ext)=>fileStem(book.data.title).slice(0,42).replace(/[\uD800-\uDBFF]$/,'')+'-read-'+book.id+'.'+ext;
+function entryXml(book, base, device) {
   const d = book.data || {};
   const [ext, mime] = servedTypeOf(d.format);
   const name = `${fileStem(d.title)}.${ext}`;
@@ -144,6 +148,13 @@ function entryXml(book, base) {
   const links = [
     `<link rel="http://opds-spec.org/acquisition" href="${esc(`${base}/get/${book.id}/${encodeURIComponent(name)}`)}" type="${mime}"/>`,
   ];
+  if(article(d)||device){
+    const convert=article(d);
+    const filename=deviceName(book,convert?'epub':ext);
+    const link=base+'/device/'+book.id+'/'+encodeURIComponent(filename);
+    const acquisition='<link rel="http://opds-spec.org/acquisition" href="'+esc(link)+'" type="'+(convert?TYPES.epub[1]:mime)+'"/>';
+    if(convert)links.unshift(acquisition);else links[0]=acquisition;
+  }
   if (typeof d.cover === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(d.cover)) {
     const cover = esc(`${base}/cover/${book.id}`);
     links.push(`<link rel="http://opds-spec.org/image" href="${cover}" type="image/jpeg"/>`,
@@ -156,15 +167,18 @@ function entryXml(book, base) {
     `<dc:format>${mime}</dc:format><summary>${esc(note)}</summary>${links.join('')}</entry>`;
 }
 
-export function catalogXml(books, base) {
+export function catalogXml(books, base, shelf='') {
   const updated = new Date(books.reduce((m, b) => Math.max(m, b.updatedAt || 0), 0) || Date.now()).toISOString();
   return `<?xml version="1.0" encoding="UTF-8"?>\n` +
     `<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/terms/" xmlns:opds="http://opds-spec.org/2010/catalog">` +
-    `<id>urn:read:library</id><title>My Read library</title><updated>${updated}</updated>` +
+    `<id>urn:read:library${shelf?':'+shelf:''}</id><title>${shelves[shelf]||'My Read library'}</title><updated>${updated}</updated>` +
     `<author><name>Read</name></author>` +
-    `<link rel="self" href="${esc(base + '/')}" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>` +
+    `<link rel="self" href="${esc(base + '/' + shelf)}" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>` +
     `<link rel="start" href="${esc(base + '/')}" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>` +
-    books.map(b => entryXml(b, base)).join('') + `</feed>`;
+    (shelf?'':Object.entries(shelves).map(([key,title])=>
+      '<entry><id>urn:read:shelf:'+key+'</id><title>'+title+'</title><updated>'+updated+'</updated>'+
+      '<link rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=acquisition" href="'+esc(base+'/'+key)+'"/></entry>').join(''))+
+    books.map(b => entryXml(b, base,!!shelf)).join('') + `</feed>`;
 }
 
 /**
@@ -208,19 +222,34 @@ export function createOpds({ maxFailures = 10, windowMs = 10 * 60_000, globalFai
     const base = `${originOf(req)}${prefix}`;
 
     const [action = '', id = ''] = rest;
-    if (action === '') {
+    if (action === '' || Object.hasOwn(shelves,action)) {
       const have = await files.names(uid);
-      const books = (await store.listBooks(uid, BOOK_LIMIT)).filter(b => have.has(objectName(uid, b.key)));
+      let books = (await store.listBooks(uid, BOOK_LIMIT)).filter(b => have.has(objectName(uid, b.key)));
+      if(action==='kindle'){
+        const {queue=[]}=await store.kindle(uid);
+        const byId=new Map(books.map(b=>[b.id,b]));
+        books=queue.map(k=>byId.get(k)).filter(Boolean);
+      }
+      if(action==='recent'||action==='unread')books=books.filter(b=>b.data.sourceUrl)
+        .sort((a,b)=>(b.data.addedAt||b.updatedAt)-(a.data.addedAt||a.updatedAt));
+      if(action==='continue'||action==='unread'){
+        const positions=new Map((await store.positions(uid)).map(i=>[i.book,i]));
+        books=books.filter(b=>{
+          const p=positions.get(b.key)?.data;
+          return !p?.finishedAt && (action==='unread'?!p?.progress:p?.progress>0&&p.progress<1);
+        });
+        if(action==='continue')books.sort((a,b)=>positions.get(b.key).updatedAt-positions.get(a.key).updatedAt);
+      }
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/atom+xml;profile=opds-catalog;kind=acquisition;charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.end(req.method === 'HEAD' ? undefined : catalogXml(books, base));
+      res.end(req.method === 'HEAD' ? undefined : catalogXml(books, base,action));
       return true;
     }
 
-    if ((action === 'get' || action === 'cover') && ID_RE.test(id)) {
-      const book = (await store.listBooks(uid, BOOK_LIMIT)).find(b => b.id === id);
-      if (!book) return reply(404, 'not found');
+    if (['get','device','cover'].includes(action) && ID_RE.test(id)) {
+      const book = await store.item(uid,id);
+      if (!book || book.deleted || book.kind!=='book') return reply(404, 'not found');
       const d = book.data || {};
       if (action === 'cover') {
         const m = /^data:image\/(jpeg|png|webp);base64,(.+)$/.exec(d.cover || '');
@@ -231,15 +260,16 @@ export function createOpds({ maxFailures = 10, windowMs = 10 * 60_000, globalFai
         res.end(Buffer.from(m[2], 'base64'));
         return true;
       }
-      const [ext, mime] = servedTypeOf(d.format);
+      const convert=action==='device'&&article(d);
+      const [ext, mime] = servedTypeOf(convert?'epub':d.format);
       const found = await files.read(uid, book.key);
       if (!found) return reply(404, 'This book has not finished uploading from the app yet.');
-      if (d.format === 'md') {
+      if (d.format === 'md' && !convert) {
         if (req.method === 'HEAD') {
           found.stream.destroy();
           res.statusCode = 200;
           res.setHeader('Content-Type', mime);
-          res.setHeader('Content-Disposition', disposition(`${fileStem(d.title)}.${ext}`));
+          res.setHeader('Content-Disposition', disposition(action==="device"?deviceName(book,ext):`${fileStem(d.title)}.${ext}`));
           res.end();
           return true;
         }
@@ -254,7 +284,7 @@ export function createOpds({ maxFailures = 10, windowMs = 10 * 60_000, globalFai
         res.statusCode = 200;
         res.setHeader('Content-Type', mime);
         res.setHeader('Content-Length', String(epub.length));
-        res.setHeader('Content-Disposition', disposition(`${fileStem(d.title)}.${ext}`));
+        res.setHeader('Content-Disposition', disposition(action==="device"?deviceName(book,ext):`${fileStem(d.title)}.${ext}`));
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.end(epub);
@@ -262,11 +292,16 @@ export function createOpds({ maxFailures = 10, windowMs = 10 * 60_000, globalFai
       }
       res.statusCode = 200;
       res.setHeader('Content-Type', mime);
-      if (found.size !== undefined) res.setHeader('Content-Length', String(found.size));
-      res.setHeader('Content-Disposition', disposition(`${fileStem(d.title)}.${ext}`));
+      if (!convert && found.size !== undefined) res.setHeader('Content-Length', String(found.size));
+      res.setHeader('Content-Disposition', disposition(action==='device'?deviceName(book,ext):`${fileStem(d.title)}.${ext}`));
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       if (req.method === 'HEAD') { found.stream.destroy(); res.end(); return true; }
+      if(convert){
+        try {res.end(await articleEpub(book,found.stream));}
+        catch {res.removeHeader('Content-Disposition');return reply(422,'Could not convert article. Download the original format.');}
+        return true;
+      }
       try { await pipeline(found.stream, res); }
       catch (err) { console.error('opds download failed', err); res.destroy(err); }
       return true;

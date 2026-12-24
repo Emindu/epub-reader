@@ -3,6 +3,11 @@
   "short_name": "Read",
   "description": "A distraction-free e-book and document reader that runs in your browser.",
   "start_url": "/",
+  "share_target": {
+    "action": "/share",
+    "method": "GET",
+    "params": { "url": "url", "text": "text", "title": "title" }
+  },
   "display": "standalone",
   "background_color": "#fbfaf7",
   "theme_color": "#fbfaf7",

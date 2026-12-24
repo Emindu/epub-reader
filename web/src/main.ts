@@ -1,3 +1,5 @@
+import { articleLink, bookmarklet, shareUrl, type ArticleLink } from './article-prefix';
+import {openArticleStudy} from './article-study';
 import {styleArticle} from './article';
 import ePub, { Book, Rendition, Location, NavItem } from 'epubjs';
 import { blobDelete, blobGet, blobPut, requestPersistentStorage } from './platform/storage';
@@ -18,6 +20,10 @@ import {
 import { fetchArticleHtml } from './platform/article';
 import { fetchNewsFeedXml } from './platform/news-feed';
 import { initNewsView } from './news-view';
+import { renderKnowledge } from './journal-knowledge';
+import { renderExplore } from './journal-explore';
+import { activitySnapshots, boundedDay, remoteActivity, sharesActivity, shareActivity } from '../../src/journal-sync';
+import { createJournalActivity } from './journal-activity';
 import type { NewsItem } from '../../src/news';
 import { piperStored, piperDownload, piperRemove, piperSynthesize, piperCacheLookup, piperCacheDeleteBook, piperBatchSynthesize, type CachedChapter } from './platform/piper';
 import { WEBLLM_CATALOG, webgpuAvailable, webllmInstall, webllmRemove, normalizeServerUrl, serverListModels, complete, type LlmTarget, type WebLlmModel } from './platform/llm';
@@ -185,7 +191,9 @@ let syncWriting = false;
 // Created in the Sync section; declared here because save() runs during start-up.
 let sync: Sync | null = null;
 const save = (k: string, v: unknown) => {
-  localStorage.setItem(k, JSON.stringify(v));
+  const encoded = JSON.stringify(v);
+  localStorage.setItem(k, encoded);
+  if (k === KEY_LIBRARY) librarySnapshot = encoded;
   if (syncWriting || !sync) return;
   // Notes and words go out within seconds; progress and journal time change
   // constantly while reading, so they ride along at most every half minute.
@@ -204,6 +212,7 @@ if (['light', 'sepia', 'dark'].includes(settings.theme as any)) {
 }
 
 let library: BookRecord[] = load<BookRecord[]>(KEY_LIBRARY, []);
+let librarySnapshot = localStorage.getItem(KEY_LIBRARY);
 
 /* Covers live one per key, written only when they change. Inside read.library they
    made every progress save rewrite ~0.5 MB, and WebKit's storage log grew by that
@@ -216,8 +225,44 @@ for (const b of library) {
   if (c) b.coverDataUrl = c;
   coversWritten.set(b.id, c);
 }
+// Bookmarklets and share targets open separate tabs. Merge changes against
+// the last snapshot before writing, even if the storage event hasn't arrived.
+// Preserve object identity because an open reader holds its record by reference.
+function refreshSharedLibrary(): boolean {
+  const raw = localStorage.getItem(KEY_LIBRARY);
+  if (raw === librarySnapshot || raw === null) return false;
+  let previous: BookRecord[], latest: BookRecord[];
+  try {
+    previous = JSON.parse(librarySnapshot || '[]');
+    latest = JSON.parse(raw);
+  } catch { return false; }
+  if (!Array.isArray(previous) || !Array.isArray(latest)) return false;
+  const before = new Map(previous.map(b => [b.id,b]));
+  const records = new Map(library.map(b => [b.id,b]));
+  const ids = new Set(latest.map(b => b.id));
+  library = library.filter(b => !before.has(b.id) || ids.has(b.id));
+  for (const incoming of latest) {
+    const old = before.get(incoming.id);
+    const local = records.get(incoming.id);
+    if (!local && !old) {
+      incoming.coverDataUrl ||= localStorage.getItem(KEY_COVER(incoming.id));
+      coversWritten.set(incoming.id,incoming.coverDataUrl || null);
+      library.push(incoming);
+    } else if (local && old) {
+      for (const field of new Set([...Object.keys(old),...Object.keys(incoming)] as (keyof BookRecord)[])) {
+        if (field === 'coverDataUrl' || local[field] !== old[field]) continue;
+        if (field in incoming) Object.assign(local,{[field]:incoming[field]});
+        else Reflect.deleteProperty(local,field);
+      }
+    }
+  }
+  librarySnapshot = raw;
+  return true;
+}
+
 /** Write the library list without covers, plus any cover that changed since it was last written. */
 function saveLibraryRecords(): void {
+  refreshSharedLibrary();
   for (const b of library) {
     const c = b.coverDataUrl ?? null;
     if (coversWritten.get(b.id) === c) continue;
@@ -758,9 +803,11 @@ function toast(message: string) {
    Screen routing
    ============================================================ */
 function goToScreen(name: 'library' | 'reader') {
+  if (name === 'library') stopJournalActivity();
   el.html.dataset.screen = name;
   if (name === 'library') {
     el.html.dataset.chrome = 'visible';
+    updateStatsUI();
     renderLibrary();
   }
 }
@@ -1033,8 +1080,10 @@ function renderLibrary() {
   if (el.navLibraryCount) el.navLibraryCount.textContent = String(count);
 
   refreshLibraryVocabButton();
+  refreshReadingTimes();
   renderContinueReading();
   renderFormatCounts();
+  renderRecentArticles();
 
   const visible = getVisibleLibrary();
 
@@ -1066,21 +1115,61 @@ function renderLibrary() {
 }
 
 type LibraryFilter = 'all' | 'epub' | 'pdf' | 'web' | 'read';
-type LibrarySort = 'recent' | 'title' | 'author';
+type LibrarySort = 'recent' | 'added' | 'title' | 'author';
 
 let libraryQuery = '';
 let libraryFilter: LibraryFilter = 'all';
 let librarySort: LibrarySort = 'recent';
 
+function addedFirst(a: BookRecord,b: BookRecord) {
+  return (b.addedAt || 0) - (a.addedAt || 0) || (a.title || '').localeCompare(b.title || '');
+}
+
+function renderRecentArticles() {
+  const section = $('recent-articles');
+  const articles = library.filter(b=>b.sourceUrl).sort(addedFirst).slice(0,3);
+  section.hidden = !articles.length || libraryFilter !== 'all' || !!libraryQuery.trim();
+  if (section.hidden) return;
+  const list = $('recent-article-list');
+  list.replaceChildren();
+  for (const book of articles) {
+    const item=document.createElement('button');
+    item.type='button';
+    const title=document.createElement('strong');
+    title.textContent=book.title;
+    const meta=document.createElement('small');
+    let host=book.author;
+    try {host=new URL(book.sourceUrl!).hostname.replace(/^www\./,'');} catch { /* older imports */ }
+    const date=new Date(book.addedAt);
+    meta.textContent=[host,date.toLocaleDateString(undefined,{month:'short',day:'numeric'}),date.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})].filter(Boolean).join(' · ');
+    item.append(title,meta);
+    item.onclick=()=>void openFromLibrary(book);
+    list.append(item);
+  }
+}
+
 function bookFormatOf(book: BookRecord): string {
   return book.format || getBookFormat(book);
 }
 
-// When a book was last touched: opened, read further, or added. Opening a
-// book without turning a page still counts (lastOpenedAt), and records from
-// before that field existed fall back to updatedAt.
+// Sync arrival time is not a reading event. Keep display-only activity
+// separate from mutable BookRecords used by the reader and progress sync.
+const readingTimes = new Map<string,number>();
+function refreshReadingTimes(days = journalView()) {
+  readingTimes.clear();
+  for (const day of Object.values(days)) for (const b of Object.values(day.books)) {
+    if (b.lastAt > (readingTimes.get(b.id) || 0)) readingTimes.set(b.id,b.lastAt);
+  }
+}
+function lastRead(b: BookRecord) {
+  return Math.max(b.lastOpenedAt || 0,readingTimes.get(b.id) || 0);
+}
 function recencyOf(b: BookRecord): number {
-  return Math.max(b.lastOpenedAt || 0, b.updatedAt || 0, b.addedAt || 0);
+  return lastRead(b) || (b.progress && !b.cloudOnly ? b.updatedAt : 0) || b.addedAt || 0;
+}
+function recentFirst(a:BookRecord,b:BookRecord) {
+  return Number(!!lastRead(b))-Number(!!lastRead(a)) || recencyOf(b)-recencyOf(a) ||
+    (a.contentKey || a.id).localeCompare(b.contentKey || b.id);
 }
 
 function getVisibleLibrary(): BookRecord[] {
@@ -1094,9 +1183,10 @@ function getVisibleLibrary(): BookRecord[] {
   });
 
   list = [...list].sort((a, b) => {
+    if (librarySort === 'added') return addedFirst(a,b);
     if (librarySort === 'title') return (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' });
     if (librarySort === 'author') return (a.author || '').localeCompare(b.author || '', undefined, { sensitivity: 'base' });
-    return recencyOf(b) - recencyOf(a);
+    return recentFirst(a,b);
   });
   return list;
 }
@@ -1130,11 +1220,85 @@ function coverPalette(key: string): { bg: string; font: string } {
   return BOOK_COVER_PALETTES[h % BOOK_COVER_PALETTES.length];
 }
 
+// Synced metadata omits large covers. Rebuild visible thumbnails from local
+// files one at a time, keeping them out of localStorage and sync.
+const thumbnailKey = (id: string) => `thumbnails/${id}.jpg`;
+const thumbnails = new Map<string, Promise<string | null>>();
+let thumbnailQueue = Promise.resolve();
+
+async function localThumbnail(book: BookRecord): Promise<string | null> {
+  const key = thumbnailKey(book.id);
+  const cached = await blobGet(key);
+  if (cached) return new TextDecoder().decode(cached);
+  if (!book.storedRelPath || book.cloudOnly) return null;
+  const bytes = await blobGet(book.storedRelPath);
+  if (!bytes) return null;
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d')!;
+  if (bookFormatOf(book) === 'pdf') {
+    const task = pdfjsLib.getDocument({ data: bytes });
+    try {
+      const page = await (await task.promise).getPage(1);
+      const size = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: 540 / Math.max(size.width, size.height) });
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+    } finally { await task.destroy(); }
+  } else {
+    const epub = ePub(bytes.buffer as ArrayBuffer);
+    try {
+      const url = await Promise.race([epub.coverUrl(), new Promise<null>(resolve => setTimeout(resolve, 10000, null))]);
+      if (!url || !url.startsWith('blob:')) return null;
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      const scale = Math.min(1, 540 / Math.max(image.naturalWidth, image.naturalHeight));
+      canvas.width = image.naturalWidth * scale;
+      canvas.height = image.naturalHeight * scale;
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    } finally { epub.destroy(); }
+  }
+  const data = canvas.toDataURL('image/jpeg', 0.84);
+  if (library.includes(book)) await blobPut(key, new TextEncoder().encode(data)).catch(() => {});
+  return data;
+}
+
+const thumbnailObservers = new WeakMap<HTMLElement, IntersectionObserver>();
+function showBookThumbnail(target: HTMLElement, book: BookRecord) {
+  thumbnailObservers.get(target)?.disconnect();
+  target.dataset.thumbnail = book.id;
+  if (!['epub', 'pdf'].includes(bookFormatOf(book))) return;
+  const apply = (src: string | null) => {
+    if (!src || target.dataset.thumbnail !== book.id || target.querySelector('img')) return;
+    const img = new Image();
+    img.alt = '';
+    img.src = src;
+    target.prepend(img);
+    target.classList.add('has-image');
+  };
+  if (book.coverDataUrl) return apply(book.coverDataUrl);
+  if (book.cloudOnly || !book.storedRelPath) return;
+  const observer = new IntersectionObserver(entries => {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    observer.disconnect();
+    if (target.dataset.thumbnail !== book.id) return;
+    if (!thumbnails.has(book.id)) {
+      const pending = thumbnailQueue.then(() => localThumbnail(book)).catch(() => null);
+      thumbnails.set(book.id, pending);
+      thumbnailQueue = pending.then(() => {});
+    }
+    void thumbnails.get(book.id)!.then(apply);
+  }, { rootMargin: '200px' });
+  thumbnailObservers.set(target, observer);
+  observer.observe(target);
+}
+
 function renderContinueReading(): void {
   if (!el.continueReading) return;
   const started = [...library]
-    .filter(b => b.progress > 0 && !b.finishedAt)
-    .sort((a, b) => recencyOf(b) - recencyOf(a));
+    .filter(b => (b.progress > 0 || lastRead(b)) && b.progress < 1 && !b.finishedAt)
+    .sort(recentFirst);
 
   if (started.length === 0) {
     el.continueReading.hidden = true;
@@ -1148,11 +1312,16 @@ function renderContinueReading(): void {
 
   el.continueReading.hidden = false;
   el.continueCover.style.setProperty('--cover-bg', palette.bg);
+  el.continueCover.querySelector('img')?.remove();
+  el.continueCover.classList.remove('has-image');
+  showBookThumbnail(el.continueCover, book);
   el.continueFormat.textContent = book.sourceUrl ? 'ARTICLE' : fmt.toUpperCase();
   el.continueTitle.textContent = book.title;
   el.continueAuthor.textContent = book.author || 'Unknown';
   el.continueHeading.textContent = book.title;
-  el.continueMeta.textContent = `${book.author || 'Unknown'} · ${pct}% read${book.lastCfi ? '' : ''}`;
+  const when = lastRead(book);
+  const stamp = when ? new Date(when).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}) : '';
+  el.continueMeta.textContent = [book.author || 'Unknown', pct+'% read', stamp && 'Last active '+stamp].filter(Boolean).join(' · ');
   el.continueQuote.hidden = true;
   el.continueProgressFill.style.width = `${Math.max(2, pct)}%`;
   el.continueProgressChapter.textContent = `${pct}% complete`;
@@ -1169,7 +1338,7 @@ function renderContinueReading(): void {
   el.continueUpNextList.innerHTML = '';
   const upNext = [...library]
     .filter(b => b.id !== book.id && !b.finishedAt)
-    .sort((a, b) => recencyOf(b) - recencyOf(a))
+    .sort(recentFirst)
     .slice(0, 4);
 
   if (upNext.length === 0) {
@@ -1270,6 +1439,7 @@ function renderBookCard(book: BookRecord): HTMLElement {
     e.stopPropagation();
     removeBook(book.id);
   });
+  if (!book.coverDataUrl) showBookThumbnail(cover, book);
   cover.appendChild(remove);
 
   const readBtn = document.createElement('button');
@@ -1345,6 +1515,8 @@ function removeBook(id: string, quiet = false) {
   localStorage.removeItem(KEY_VOCAB(id));
   localStorage.removeItem(KEY_COVER(id));
   coversWritten.delete(id);
+  thumbnails.delete(id);
+  void blobDelete(thumbnailKey(id)).catch(() => {});
   persistLibrary();
   renderLibrary();
   if (rec?.storedRelPath) {
@@ -1384,12 +1556,19 @@ function bookStorageKey(id: string, fmt: BookFormat): string {
 /** First open of a book added on another device: fetch it from the cloud and keep a copy here. */
 async function downloadCloudBook(record: BookRecord): Promise<Uint8Array> {
   if (!sync || !record.contentKey) throw new Error('Sync is not set up on this device');
+  const account = sync.readerAccount;
   toast(`Downloading "${record.title}"…`);
   const bytes = await sync.downloadFile(record.contentKey);
+  if (!bytes.byteLength) throw Error('The cloud file is empty.');
+  if (account !== sync.readerAccount) throw Error('Sync account changed. Reopen the article.');
   // Books are keyed by their hash: refuse a file that isn't the one we expect.
   if (record.contentKey.startsWith('sha256:') && await sha256Key(bytes) !== record.contentKey) {
     throw new Error('The downloaded file doesn\'t match this book');
   }
+  return cacheBookCopy(record,bytes);
+}
+
+async function cacheBookCopy(record: BookRecord, bytes: Uint8Array) {
   const key = bookStorageKey(record.id, record.format || getBookFormat(record.filePath));
   await blobPut(key, bytes);
   record.storedRelPath = key;
@@ -1400,7 +1579,23 @@ async function downloadCloudBook(record: BookRecord): Promise<Uint8Array> {
   return bytes;
 }
 
-async function readBookBytes(record: BookRecord): Promise<Uint8Array> {
+async function readBookBytes(record: BookRecord, opening=false): Promise<Uint8Array> {
+  if (opening && record.sourceUrl) {
+    // Library metadata and the offline file are stored separately. A browser
+    // can evict the file while the record still claims it's downloaded.
+    const key = bookStorageKey(record.id,record.format || 'md');
+    for (const path of new Set([record.storedRelPath,key])) {
+      if (!path) continue;
+      const bytes = await blobGet(path);
+      if (bytes?.byteLength) {
+        if (record.cloudOnly || record.storedRelPath !== path) return cacheBookCopy(record,bytes);
+        return bytes;
+      }
+    }
+    if (!navigator.onLine) throw Error('This article is not downloaded here. Reconnect to download it.');
+    record.contentKey ||= articleKey(record.sourceUrl);
+    return downloadCloudBook(record);
+  }
   if (record.cloudOnly) return downloadCloudBook(record);
   if (record.storedRelPath) {
     const bytes = await blobGet(record.storedRelPath);
@@ -1555,6 +1750,7 @@ let urlImportInFlight = false;
 let newsPreview: { record: BookRecord; bytes: Uint8Array } | undefined;
 
 function openUrlImportModal() {
+  $('capture-status').textContent = '';
   el.urlImportModal.hidden = false;
   el.urlImportInput.value = '';
   el.urlImportStatus.hidden = true;
@@ -1590,7 +1786,190 @@ function normalizeArticleUrl(raw: string): string {
   return `https://${trimmed}`;
 }
 
-async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem) {
+const linkDialog = $<HTMLDialogElement>('article-link');
+let incoming: ArticleLink | null = null;
+let waitingForLogin = false;
+
+function findArticle(url: string) {
+  refreshSharedLibrary();
+  const key = articleKey(url);
+  return library.find(b => b.sourceUrl && articleKey(b.sourceUrl) === key);
+}
+
+function clearArticleLink() {
+  if (!incoming && !linkDialog.open) return;
+  incoming = null;
+  waitingForLogin = false;
+  linkDialog.close();
+  $('article-actions').hidden = true;
+  history.replaceState(null, '', '/');
+}
+
+function linkStatus(title: string, message: string, retry = '') {
+  $('article-restore').hidden = true;
+  $('article-link-title').textContent = title;
+  $('article-link-status').textContent = message;
+  $('article-retry').hidden = !retry;
+  $('article-retry').textContent = retry;
+  if (!linkDialog.open) linkDialog.showModal();
+}
+
+function articleOpenError(link:ArticleLink,error:unknown,restore=false) {
+  const host=new URL(link.url).hostname;
+  let message=error instanceof Error ? error.message : String(error);
+  const login=!!sync && /sign in|sign-in|token expired|HTTP 401/i.test(message);
+  const missing=/no stored file|HTTP 404|cloud file is empty/i.test(message);
+  if(missing)message='The article is listed in Sync, but its file is missing. Sync the device where you saved it, then retry.';
+  if(/failed to fetch|load failed|networkerror/i.test(message))message='The download failed. Check your connection and retry.';
+  const offer=restore && !login && navigator.onLine && /^https?:$/i.test(new URL(link.url).protocol);
+  linkStatus(login?'Sign in to open this article':'Couldn’t open article',
+    login?'Sign in to Sync to open the article from '+host+'. Read will reopen it after sign-in.':
+      message+(offer?' You can also fetch a new copy from '+host+'. The text may have changed. Your notes and saved position will be kept.':''),
+    login?'Sign in':'Try again');
+  $('article-restore').hidden=!offer;
+}
+
+async function openArticleLink(link: ArticleLink,restore=false) {
+  const host = new URL(link.url).hostname;
+  linkStatus('Opening article', host);
+  try {
+    await sync?.pendingSync;
+    if (incoming !== link) return;
+    await saveArticleFromUrl(link.url, undefined, link,restore);
+    if (incoming !== link) return;
+    if (!currentBookRecord || el.html.dataset.screen !== 'reader') throw Error('The reader could not display this article.');
+    linkDialog.close();
+    const saved = !!currentBookRecord.storedRelPath || library.includes(currentBookRecord);
+    $('article-source').textContent = (saved ? 'Saved · ' : 'Preview · ') + host;
+    $('article-save').hidden = saved;
+    $('article-save').className = link.action === 'listen' ? 'ghost-btn' : 'pill-btn';
+    $('article-listen').className = link.action === 'listen' || saved ? 'pill-btn' : 'ghost-btn';
+    $('article-listen').textContent = link.action === 'listen' ? 'Start listening' : 'Listen';
+    $('article-save').textContent = link.action === 'save' ? 'Confirm save' : 'Save to library';
+    $('article-actions').hidden = false;
+    if (link.action === 'summary' || link.action === 'map') studyArticle(link.action);
+  } catch (error) {
+    if (incoming !== link) return;
+    articleOpenError(link,error,!restore && !!findArticle(link.url));
+  }
+}
+
+async function studyArticle(mode:'summary'|'map') {
+  const record=currentBookRecord;
+  const text=currentTextElement?.innerText.trim();
+  if(!record?.sourceUrl || !text) return toast('Open an article with readable text first.');
+  if(!isCloudReady() && !llmStatus) await startupModels;
+  if(record!==currentBookRecord || document.querySelector('.article-study[open]'))return;
+  const model=currentLlmModel();
+  const cloud=isCloudReady();
+  const account=sync?.readerAccount;
+  openArticleStudy({
+    title:record.title,url:record.sourceUrl,text,account,
+    engine:cloud ? {
+      name:'Cloud AI · '+byokCfg.model+' ('+byokCfg.baseUrl.split('/')[2]+')',
+      limit:byokCfg.maxContextTokens,
+      run:cloudComplete,
+    } : model ? {
+      name:(model.path.startsWith('server:')?'AI server · ':'On-device AI · ')+model.name,limit:2000,
+      run:(prompt,maxTokens)=>complete(llmTargetFor(model),[{role:'user',content:prompt}],maxTokens),
+    } : undefined,
+    copy:writeClipboardText,
+    save:(title,markdown)=>{
+      if(account!==sync?.readerAccount)throw Error('Account changed. Reopen the article.');
+      return saveConnectDocument(title,markdown);
+    },
+    settings:()=>{openSettings();document.querySelector<HTMLButtonElement>('[data-settings-target="settings-cloud-ai"]')?.click()},
+    inbox:()=>{
+      const launch=$('connect-inbox');
+      if(!launch.hidden && launch.onclick)launch.click();
+      else {openSettings();$('settings-sync-nav').click();toast('Sign in to Sync to use Connect Inbox.')}
+    },
+  },mode);
+}
+
+function wireArticleLinks() {
+  $('article-ai').onclick=$('article-study').onclick=()=>studyArticle('summary');
+  // A second shortcut can reuse this tab and change only the fragment.
+  // Re-enter through boot so the previous reader and narration are cleared.
+  window.addEventListener('hashchange', () => {
+    if (location.pathname === '/share' && location.hash.startsWith('#url=')) location.reload();
+  });
+  const status = $('capture-status');
+  const bookmark = $<HTMLAnchorElement>('read-bookmarklet');
+  bookmark.href = bookmarklet();
+  bookmark.onclick = event => {
+    event.preventDefault();
+    status.textContent = 'Drag Read this to your bookmarks bar or copy the code.';
+  };
+  $('shortcut-prefix').textContent = shareUrl('');
+  for (const [id, value] of [['copy-shortcut', shareUrl('')], ['copy-bookmarklet', bookmarklet()]]) {
+    $(id).onclick = async () => {
+      status.textContent = await writeClipboardText(value) ? 'Copied to clipboard.' : 'Clipboard access unavailable.';
+    };
+  }
+  $('paste-article').onclick = async () => {
+    if (urlImportInFlight) return;
+    try {
+      const text = el.urlImportInput.value.trim() || await readClipboardText();
+      if (el.urlImportModal.hidden || urlImportInFlight) return;
+      const link = articleLink(new URL('/share?text=' + encodeURIComponent(text), location.origin));
+      if (!link) return;
+      closeUrlImportModal();
+      history.replaceState(null, '', shareUrl(link.url));
+      incoming = link;
+      void openArticleLink(link);
+    } catch {
+      status.textContent = 'Paste one public article link in the field above, then choose Paste & preview.';
+      el.urlImportInput.focus();
+    }
+  };
+  $('share-article').onclick = async () => {
+    const record = currentBookRecord;
+    if (!record?.sourceUrl) return;
+    const url = shareUrl(record.sourceUrl);
+    if (navigator.share) {
+      try {
+        await navigator.share({title: record.title, url});
+        return;
+      } catch (error) {
+        if ((error as Error).name === 'AbortError') return;
+      }
+    }
+    toast(await writeClipboardText(url) ? 'Read link copied' : 'Could not copy link');
+  };
+  $('prefix-example').textContent = location.origin + '/';
+  $('article-dismiss').onclick = () => { $('article-actions').hidden = true; };
+  $('article-save').onclick = () => $('save-news-preview').click();
+  $('article-listen').onclick = () => {
+    $('article-actions').hidden = true;
+    if (!isTtsOn()) startTts();
+  };
+  el.ttsBtn.addEventListener('click', () => { $('article-actions').hidden = true; });
+  $('article-cancel').onclick = clearArticleLink;
+  $('article-restore').onclick = () => { if(incoming) void openArticleLink(incoming,true); };
+  linkDialog.oncancel = clearArticleLink;
+  new MutationObserver(() => {
+    if (waitingForLogin && el.settingsModal.hidden) clearArticleLink();
+  }).observe(el.settingsModal, { attributes: true, attributeFilter: ['hidden'] });
+  $('article-retry').onclick = () => {
+    if (!incoming) return;
+    if ($('article-retry').textContent === 'Sign in') {
+      waitingForLogin = true;
+      linkDialog.close();
+      openSettings();
+      $('settings-sync-nav').click();
+    } else void openArticleLink(incoming);
+  };
+  try {
+    incoming = articleLink(new URL(location.href));
+    if (incoming && location.pathname === '/share') history.replaceState(null, '', shareUrl(incoming.url));
+    if (incoming) void openArticleLink(incoming);
+  } catch (error) {
+    linkStatus('Invalid article link', (error as Error).message);
+  }
+}
+
+async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: ArticleLink, restore=false) {
   if (urlImportInFlight) return;
   const url = normalizeArticleUrl(rawUrl);
 
@@ -1603,16 +1982,18 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem) {
   }
 
   // Already saved — open the existing copy instead of re-fetching.
-  const existing = library.find(b => b.sourceUrl === url);
-  if (existing) {
+  const existing = findArticle(url);
+  const account=sync?.readerAccount;
+  if (existing && !restore) {
     el.urlImportModal.hidden = true;
-    openFromLibrary(existing);
+    await openFromLibrary(existing,link);
     return;
   }
+  if(restore && !existing)throw Error('The article was removed from your library.');
 
-  setUrlImportBusy(true);
+  if (!link) setUrlImportBusy(true);
   if (preview) toast('Opening article…');
-  else showUrlImportStatus('busy', 'Fetching and cleaning up the page…');
+  else if (!link) showUrlImportStatus('busy', 'Fetching and cleaning up the page…');
 
   try {
     let html: string;
@@ -1624,6 +2005,7 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem) {
       html = '';
     }
 
+    if (link && incoming !== link) return;
     const doc = new DOMParser().parseFromString(html, 'text/html');
     // Readability resolves relative image/link URLs against the document's
     // base; a DOMParser document defaults to about:blank, so point it at the
@@ -1640,6 +2022,7 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem) {
     const article = new Readability(doc).parse();
     const readable = article?.content && (article.textContent || '').trim().length >= 200;
     if (!readable && !preview) {
+      if (link) throw Error('No readable article was found. This page may require a subscription or JavaScript.');
       showUrlImportStatus(
         'error',
         "Couldn't find a readable article on that page — it may be paywalled, script-rendered, or not article content."
@@ -1666,6 +2049,16 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem) {
     const byline = (preview?.author || article?.byline || article?.siteName || hostname).trim();
     const markdown = `# ${escapeMarkdown(title)}\n\n*${escapeMarkdown(byline)} — [${hostname}](<${url}>)*\n\n${markdownBody}\n`;
 
+    if(restore && existing) {
+      if(account!==sync?.readerAccount || !library.includes(existing))throw Error('Library changed. Reopen the article.');
+      const bytes=new TextEncoder().encode(markdown);
+      existing.format='md';
+      existing.contentKey ||= articleKey(url);
+      await cacheBookCopy(existing,bytes);
+      sync?.retryUpload(existing.contentKey);
+      if(incoming===link)await openReader(existing,bytes.buffer);
+      return;
+    }
     const id = safeUuid();
     const record: BookRecord = {
       id,
@@ -1682,12 +2075,12 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem) {
       contentKey: articleKey(url),
     };
 
-    if (preview) {
+    if (preview || link) {
       const bytes = new TextEncoder().encode(markdown);
       delete record.contentKey;
       newsPreview = { record, bytes };
       await openReader(record, bytes.buffer);
-      setUrlImportBusy(false);
+      if (!link) setUrlImportBusy(false);
       return;
     }
     ensurePersistentStorage();
@@ -1704,6 +2097,7 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem) {
     openFromLibrary(record);
     toast('Article saved to your library');
   } catch (err) {
+    if (link) throw err;
     console.error('saveArticleFromUrl failed:', err);
     if (preview) {
       if (el.html.dataset.screen === 'reader') el.backBtn.click();
@@ -1761,18 +2155,22 @@ async function urlToDataUrl(url: string): Promise<string> {
 /* ============================================================
    Opening a book into the reader
    ============================================================ */
-async function openFromLibrary(record: BookRecord) {
+async function openFromLibrary(record: BookRecord,link?:ArticleLink) {
   let fileData: Uint8Array;
   try {
-    fileData = await readBookBytes(record);
+    fileData = await readBookBytes(record,true);
+    if (link && incoming !== link) return;
   } catch (err) {
-    console.error('First open attempt failed:', err);
-    toast(record.sourceUrl ? `Couldn't load "${record.title}". Try Sync now.`
-      : `Couldn't load "${record.title}". Select Add book and choose the original file to restore its copy.`);
-    if (!record.sourceUrl) {
-      clearTimeout(toastTimer);
-      toastTimer = window.setTimeout(() => { el.toast.hidden = true; }, 6500);
+    if (link) throw err;
+    if (record.sourceUrl) {
+      incoming={url:record.sourceUrl,action:'read'};
+      articleOpenError(incoming,err,true);
+      return;
     }
+    console.error('First open attempt failed:', err);
+    toast(`Couldn't load "${record.title}". Select Add book and choose the original file to restore its copy.`);
+    clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => { el.toast.hidden = true; }, 6500);
     return;
   }
 
@@ -1786,6 +2184,7 @@ async function openFromLibrary(record: BookRecord) {
 }
 
 function cleanupCurrentReader() {
+  stopJournalActivity();
   if(studyPdf)persistJournalNow();
   stopPdfSelection();
   stopPdfCapture();
@@ -1991,7 +2390,7 @@ async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
           if (!item) throw Error('PDF unavailable in this browser.');
           return readBookBytes(item);
         },
-        dictionaryMode:()=>dictionaryMode,
+        dictionaryMode:()=>dictionaryMode==='quick'?'on-demand':dictionaryMode,
         dictionary:(word,x,y)=>{
           hideDictPopover();
           pendingSelectionCfi=null;
@@ -2191,7 +2590,11 @@ async function openTextReader(record: BookRecord, buffer: ArrayBuffer) {
       .join('');
   }
 
-  container.innerHTML = renderedHtml;
+  // Markdown rendering can reintroduce HTML after the importer cleaned the source.
+  container.innerHTML = record.sourceUrl ? DOMPurify.sanitize(renderedHtml, {
+    FORBID_TAGS: ['style','form','input','button','iframe','object','embed'],
+    FORBID_ATTR: ['style'],
+  }) : renderedHtml;
   paintTextHighlights();
   const article=!!record.sourceUrl&&fmt==='md';
   if(article){
@@ -2300,25 +2703,14 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
     }
   });
 
-  currentRendition.on('selected', onSelected);
-  currentRendition.on('click', () => hideSelectionPopover());
   currentRendition.on('relocated', () => hideSelectionPopover());
   currentRendition.hooks.content.register((contents: any) => {
     const doc: Document = contents.document;
     injectReaderFonts(doc);
     injectHelixFont(doc);
-    doc.addEventListener('selectionchange', () => {
-      const sel = doc.getSelection();
-      if (!sel || sel.isCollapsed || sel.toString().trim() === '') {
-        hideSelectionPopover();
-        hideDictPopover();
-        hideFootnotePopover();
-      }
-    });
-    doc.addEventListener('scroll', () => { hideSelectionPopover(); hideDictPopover(); hideFootnotePopover(); }, true);
-    doc.addEventListener('mousedown', () => { hideSelectionPopover(); hideDictPopover(); hideFootnotePopover(); });
-    doc.addEventListener('click', () => { hideSelectionPopover(); hideDictPopover(); hideFootnotePopover(); });
-    doc.addEventListener('touchstart', () => { hideSelectionPopover(); hideDictPopover(); hideFootnotePopover(); }, { passive: true });
+    watchReaderSelection(doc, contents);
+    doc.addEventListener('scroll', hideAllPopovers, true);
+    doc.addEventListener('pointerdown', hideAllPopovers);
     doc.addEventListener('keydown', (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -2364,6 +2756,9 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
     }, true);
 
     installFocusTracker(contents.document, contents.window?.frameElement ?? null);
+    for (const event of ['pointerdown', 'keydown', 'scroll']) {
+      contents.document.addEventListener(event, readerInput, { capture: true, passive: true });
+    }
 
     // Underline any saved-vocab words on the freshly-loaded section. The
     // overlay is body-relative so paginated column turns within the
@@ -2371,7 +2766,25 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
     renderVocabHighlightsForDoc(contents.document);
   });
 
-  await currentRendition.display(record.lastCfi || undefined);
+  // KOReader sends a fraction for reflowable books. Resolve it before
+  // displaying page one, which would overwrite the imported position.
+  let target = record.lastCfi || undefined;
+  const opening = currentBook;
+  if (!target && record.progress > 0 && opening) {
+    try {
+      await opening.ready;
+      const locations = opening.locations;
+      const cached = localStorage.getItem(KEY_LOCATIONS(record.id));
+      if (cached) locations.load(cached);
+      else {
+        await locations.generate(1600);
+        try { localStorage.setItem(KEY_LOCATIONS(record.id), locations.save()); } catch {}
+      }
+      target = locations.cfiFromPercentage(Math.min(1, record.progress)) || undefined;
+    } catch (err) { console.warn('Could not restore percentage', err); }
+    if (opening !== currentBook || !currentRendition) return;
+  }
+  await currentRendition.display(target);
 
   currentBook.loaded.navigation.then((nav) => {
     flatToc = [];
@@ -2429,6 +2842,9 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
   el.bookTitle.textContent = record.title;
   if (el.readerChapterTitle) el.readerChapterTitle.textContent = '';
   el.openOriginalBtn.hidden = !record.sourceUrl;
+  $('send-kindle').hidden = !record.sourceUrl;
+  $('share-article').hidden = !record.sourceUrl;
+  $('article-ai').hidden = !record.sourceUrl;
   $('save-news-preview').hidden = newsPreview?.record !== record;
   goToScreen('reader');
   resetReflowTracking();
@@ -2454,7 +2870,8 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
 
   reapplyHighlights();
   startChromeAutoHide();
-  startReadingStats();
+  updateStatsUI();
+  if (currentBookRecord === record && library.includes(record)) journalActivity?.start(record.id);
   // Start after rendering so Tiny Voca can prepare while the reader settles.
   warmReaderVoice();
 }
@@ -2515,6 +2932,7 @@ function updateProgress() {
 // (same encoding openTextReader's scroll handler writes into lastCfi) — this
 // routes to whichever navigation the format actually has.
 function navigateToCfi(cfi: string) {
+  if (cfi.startsWith('koreader:')) { toast('Exact highlight location is available in KOReader'); return; }
   if (cfi.startsWith('scroll-') && currentTextElement) {
     const pct = parseFloat(cfi.slice('scroll-'.length));
     if (!Number.isNaN(pct)) {
@@ -2888,11 +3306,15 @@ function installFocusTracker(doc: Document, frameEl: HTMLIFrameElement | null) {
    ============================================================ */
 let pendingSelectionCfi: string | null = null;
 let pendingSelectionText = '';
-type DictionaryMode = 'on-demand' | 'automatic' | 'off';
+type DictionaryMode = 'on-demand' | 'quick' | 'automatic' | 'off';
 const DICTIONARY_MODE_KEY = 'read.web.dictionaryMode';
-const savedDictionaryMode = load<string>(DICTIONARY_MODE_KEY, 'on-demand');
-let dictionaryMode: DictionaryMode = savedDictionaryMode === 'automatic' || savedDictionaryMode === 'off'
-  ? savedDictionaryMode : 'on-demand';
+// Use the primary input so resizing a desktop window doesn't enable tap lookup.
+// Only an explicit settings change writes the preference.
+const defaultDictionaryMode = matchMedia('(pointer: coarse)').matches ? 'quick' : 'on-demand';
+const savedDictionaryMode = load<string>(DICTIONARY_MODE_KEY, defaultDictionaryMode);
+let dictionaryMode: DictionaryMode = savedDictionaryMode === 'on-demand' || savedDictionaryMode === 'quick'
+  || savedDictionaryMode === 'automatic' || savedDictionaryMode === 'off'
+  ? savedDictionaryMode : defaultDictionaryMode;
 let selectionAnchor = { x: 0, y: 0 };
 
 function dictionaryWord(text: string): string {
@@ -3088,15 +3510,92 @@ async function copyForAi(): Promise<void> {
   }
 }
 
+// The browser can adjust a selection after pointerup (especially iOS handles).
+// Observe each EPUB document separately, since selectionchange doesn't bubble.
+function watchReaderSelection(doc: Document, contents?: any) {
+  let settle = 0;
+  let tap = 0;
+  let dragging = false;
+  const cancel = () => { clearTimeout(settle); clearTimeout(tap); };
+  doc.addEventListener('pointerdown', e => {
+    cancel();
+    dragging = e.pointerType === 'mouse';
+  }, true);
+  const update = () => {
+    clearTimeout(settle);
+    if (dragging) return;
+    const sel = doc.getSelection();
+    if (!sel || sel.isCollapsed) {
+      if (el.dictPopover.hidden && !el.selectionPopover.contains(document.activeElement) &&
+          (contents || currentTextElement)) hideSelectionPopover();
+      return;
+    }
+    clearTimeout(tap);
+    settle = window.setTimeout(() => {
+      if (!sel.rangeCount || sel.isCollapsed || el.html.dataset.screen !== 'reader') return;
+      if (!contents) return onTextReaderSelection();
+      if (!doc.defaultView?.frameElement?.isConnected) return;
+      onSelected(contents.cfiFromRange(sel.getRangeAt(0)), contents);
+    }, 180);
+  };
+  doc.addEventListener('selectionchange', update);
+  doc.addEventListener('pointerup', e => {
+    dragging = false;
+    if (contents || currentTextElement?.contains(e.target as Node)) update();
+  });
+  doc.addEventListener('pointercancel', () => { dragging = false; });
+  doc.addEventListener('scroll', () => clearTimeout(tap), true);
+  doc.addEventListener('keydown', e => {
+    cancel();
+    if (e.key === 'd' && !e.altKey && !e.metaKey && !e.ctrlKey &&
+        !(e.target as HTMLElement)?.closest?.('input,textarea,[contenteditable]') &&
+        !el.selectionPopover.hidden && !$('popover-define').hidden) {
+      e.preventDefault();
+      $('popover-define').click();
+    }
+  }, true);
+  doc.addEventListener('click', e => {
+    if (dictionaryMode !== 'quick' || ttsOn || e.detail !== 1 || e.defaultPrevented ||
+        e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !doc.getSelection()?.isCollapsed) return;
+    const target = e.target as Element;
+    if (target.closest('a,button,input,textarea,[contenteditable],[role=button]')) return;
+    const root = contents ? doc.body : currentTextElement || target.closest('[data-mode="Select"] .textLayer');
+    if (!root?.contains(target)) return;
+    const x = e.clientX, y = e.clientY;
+    const caret = (doc as any).caretPositionFromPoint?.(x, y);
+    const fallback = caret ? null : doc.caretRangeFromPoint?.(x, y);
+    const node: Node = caret?.offsetNode ?? fallback?.startContainer;
+    if (node?.nodeType !== Node.TEXT_NODE || !root.contains(node)) return;
+    const offset = caret?.offset ?? fallback?.startOffset;
+    for (const match of (node.textContent || '').matchAll(/[a-z]+(?:['’-][a-z]+)*/gi)) {
+      const start = match.index!;
+      if (offset < start || offset > start + match[0].length) continue;
+      const range = doc.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + match[0].length);
+      if (!Array.from(range.getClientRects()).some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) continue;
+      tap = window.setTimeout(() => {
+        const frame = doc.defaultView?.frameElement;
+        if (!node.isConnected || (contents && !frame?.isConnected) || dictionaryMode !== 'quick' ||
+            el.html.dataset.screen !== 'reader' || !doc.getSelection()?.isCollapsed || ttsOn) return;
+        const origin = frame?.getBoundingClientRect();
+        hideAllPopovers();
+        pendingSelectionContext = extractSentenceContext(range);
+        void lookupWord(match[0], x + (origin?.left || 0), y + (origin?.top || 0), ++dictionaryLookupId);
+      }, 280);
+      break;
+    }
+  }, true); // PDF host stops bubbling clicks.
+}
+
 function onSelected(cfiRange: string, contents: any) {
-  pendingSelectionCfi = cfiRange;
+  if (!contents.window?.frameElement?.isConnected || !cfiRange ||
+      pendingSelectionCfi === cfiRange || el.html.dataset.screen !== 'reader') return;
   try {
     const sel = contents.window.getSelection();
     pendingSelectionText = (sel?.toString() || '').trim();
-    if (!pendingSelectionText) {
-      hideAllPopovers();
-      return;
-    }
+    if (!pendingSelectionText) return;
+    pendingSelectionCfi = cfiRange;
     journalNoteSelection(pendingSelectionText);
 
     const range = sel.getRangeAt(0);
@@ -3115,31 +3614,13 @@ function onSelected(cfiRange: string, contents: any) {
   } catch (e) { console.error(e); }
 }
 
-// Dictionary lookup for the Text/Markdown reader. epub content lives inside
-// an iframe and finalizes selections via epub.js's own 'selected' event
-// (onSelected, above); the text/md reader renders straight into the main
-// document, so a plain mouseup is the equivalent "selection is done" signal.
-// Only the word-lookup half of onSelected applies here — highlight swatches
-// stay epub-only because persisted highlights are anchored to an EPUB CFI,
-// which plain text has no equivalent of.
-function onTextReaderMouseUp(e: MouseEvent) {
-  if (!currentTextElement) return;
-  // This listener is global (registered once on `document`), so it fires for
-  // EVERY mouseup in the app — including clicks on the dict popover's own
-  // buttons, which live in the same main document as the text reader. Without
-  // checking the click's actual target, clicking "Explain in context" (or any
-  // other popover button) while a just-made word selection is still technically
-  // non-collapsed would be misread as "a new selection just finished here",
-  // triggering hideDictPopover() and hiding the very popover being clicked —
-  // the button's own handler still runs afterward, but on a display:none
-  // element nobody can see. mouseup fires before click, so this race is real.
-  if (!currentTextElement.contains(e.target as Node)) return;
-
+function onTextReaderSelection() {
+  if (!currentTextElement || el.html.dataset.screen !== 'reader') return;
   const sel = window.getSelection();
   const text = (sel?.toString() || '').trim();
   if (!sel || sel.isCollapsed || !text) return;
   const anchorNode = sel.anchorNode;
-  if (!anchorNode || !currentTextElement.contains(anchorNode)) return;
+  if (!anchorNode || !currentTextElement.contains(anchorNode) || !currentTextElement.contains(sel.focusNode)) return;
 
   const range = sel.getRangeAt(0);
   const rect = range.getBoundingClientRect();
@@ -3147,11 +3628,12 @@ function onTextReaderMouseUp(e: MouseEvent) {
   const pageX = rect.left + rect.width / 2;
   const pageY = rect.top - 10;
 
-  pendingSelectionCfi = null;
+  const key = textRangeKey(currentTextElement, range);
+  if (key && key === pendingSelectionCfi) return;
   pendingSelectionText = text;
   journalNoteSelection(text);
   pendingSelectionContext = extractSentenceContext(range);
-  pendingSelectionCfi = textRangeKey(currentTextElement, range);
+  pendingSelectionCfi = key;
 
   handleDictionarySelection(pageX, pageY);
 }
@@ -3206,6 +3688,11 @@ async function lookupWord(word: string, x: number, y: number, lookupId: number) 
   dictAbortController = ctrl;
   const signal = ctrl.signal;
 
+  el.dictWord.textContent = cleanWord;
+  el.dictPhonetic.textContent = '';
+  el.dictMeanings.textContent = 'Looking up…';
+  el.dictPopover.scrollTop = 0;
+  showDictPopover(x, y);
   const isStale = () => dictionaryLookupId !== lookupId || signal.aborted;
 
   try {
@@ -3873,9 +4360,9 @@ function checkSessionCap(extraTokens: number): void {
 }
 
 /** One-shot (non-chat) completion used by "Explain in context" and word examples. */
-async function cloudComplete(prompt: string, maxTokens: number): Promise<string> {
+async function cloudComplete(prompt: string, maxTokens: number, signal?:AbortSignal): Promise<string> {
   checkSessionCap(estimateTokens(prompt) + maxTokens);
-  const out = await byokChat(byokCfg, byokKey, [{ role: 'user', content: prompt }], { maxTokens, temperature: 0.2 });
+  const out = await byokChat(byokCfg, byokKey, [{ role: 'user', content: prompt }], { maxTokens, temperature: 0.2, signal });
   byokSessionTokens += estimateTokens(prompt) + estimateTokens(out);
   return out;
 }
@@ -4326,12 +4813,13 @@ function persistJournalSoon(): void {
   journalSaveTimer = window.setTimeout(persistJournalNow, 20_000);
 }
 
-function journalTick(ms: number): void {
+function journalTick(ms: number, date: string, at: number): void {
   const rec = currentBookRecord;
   if (!rec) return;
-  recordReading(journal, dayKey(), {
+  recordReading(journal, date, {
     id: rec.id, title: rec.title, author: rec.author || '', format: activeFormat, progress: rec.progress || 0,
-  }, currentChapterLabel, ms);
+  }, studyPdf ? pdfChapterLabelForPage(currentPdfPage) : currentChapterLabel, ms, at);
+  creditReadingStats(ms, date);
   persistJournalSoon();
 }
 
@@ -4443,7 +4931,19 @@ function renderJournal(): void {
   ).join('');
 
   const tile = (n: string, label: string) => `<div class="journal-tile"><b>${escapeHtml(n)}</b><span>${label}</span></div>`;
-  let html = `<div class="journal-tiles">${tile(formatDuration(s.totalSeconds), 'read')}${tile(String(s.books.length), s.books.length === 1 ? 'title' : 'titles')}${tile(String(s.highlights.length), 'highlights')}${tile(String(s.words.length), 'new words')}</div>`;
+  $('journal-summary').innerHTML = tile(formatDuration(s.totalSeconds), 'journal time') +
+    tile(String(s.books.length), s.books.length === 1 ? 'title' : 'titles') + tile(String(s.highlights.length), 'highlights') +
+    tile(String(s.words.length), 'new words');
+  const days = journalView();
+  const streak = journalStreak(days,journalDay);
+  $('journal-streak').textContent = streak ? `${streak}-day streak` : 'No activity yet';
+  const bar = $<HTMLProgressElement>('journal-goal-bar');
+  bar.value = 0;
+  bar.dataset.seconds = String(s.totalSeconds);
+  updateJournalGoal();
+  renderActivityOverview();
+  refreshExplore();
+  let html = '';
 
   if (!s.books.length && !s.highlights.length && !s.notes.length && !s.words.length) {
     html += '<p class="journal-empty">Nothing recorded for this day.</p>';
@@ -4494,7 +4994,95 @@ function renderJournal(): void {
   el.journalAiAdd.hidden = !ai;
 }
 
+const otherActivity = remoteActivity();
+function activityView() {
+  return otherActivity.combine(sync?.readerAccount,
+    new Map(syncedBooks().map(b=>[b.contentKey!,b.id])),journalActivity!.history,journalActivity!.segments);
+}
+// Derive the Journal's resume order without changing saved progress or library timestamps.
+function activityLibrary(history:ReturnType<typeof activityView>['history']) {
+  refreshReadingTimes();
+  const latest = new Map(readingTimes);
+  for (const day of Object.values(history)) for (const [id,t] of Object.entries(day)) {
+    if (t.lastAt > (latest.get(id) || 0)) latest.set(id,t.lastAt);
+  }
+  return library.map(b => (latest.get(b.id) || 0) > (b.lastOpenedAt || 0)
+    ? {...b,lastOpenedAt:latest.get(b.id)} : b);
+}
+function renderActivityOverview() {
+  if (!journalActivity) return;
+  $('activity-source').textContent = sharesActivity(sync?.readerAccount) ? 'Activity across devices' : 'Activity on this browser';
+  const {history} = activityView();
+  journalActivity.render(activityLibrary(history), journalDay, history, journalView()[journalDay]?.books);
+}
+let journalPanel = 'overview';
+function refreshExplore() {
+  if (!journalActivity || $('journal-explore').hidden) return;
+  if (journalPanel === 'knowledge') {
+    const key = journalDay;
+    const [from,to] = dayRange(key);
+    const extra = library.flatMap(book => {
+      const marks = load<BookMarks>(KEY_MARKS(book.id), {highlights:[],bookmarks:[]});
+      return marks.bookmarks.filter(b => b.createdAt >= from && b.createdAt < to && b.text && !b.text.startsWith('💬'))
+        .map(b => ({kind:'Bookmark', source:[book.title,b.chapter].filter(Boolean).join(' · '), text:b.text}));
+    });
+    renderKnowledge($('journal-explore'), {
+      summary:buildDaySummary(key), library, account:sync?.readerAccount, extra,
+      async syncNow() {
+        if (!sync?.readerAccount) return false;
+        persistJournalNow();
+        await sync.syncNow();
+        return !!sync.readerAccount && !sync.status().lastError;
+      },
+      append(text) {
+        if (key !== journalDay) return;
+        const current = el.journalReflection.value;
+        if (current.includes(text)) return toast('Already in your reflection');
+        el.journalReflection.value = current + (current ? '\n\n' : '') + text;
+        el.journalReflection.dispatchEvent(new Event('input'));
+        persistJournalNow();
+        showJournalPanel('entries');
+        el.journalReflection.focus();
+      },
+      inbox() {
+        const launch = $('connect-inbox');
+        if (launch.hidden || !launch.onclick) return toast('Sign in to Read Sync and wait for Connect Inbox to load.');
+        launch.click();
+        document.querySelector('dialog.ci-dialog[open]')?.addEventListener('close', () => {
+          if (!el.journalModal.hidden && journalPanel === 'knowledge') refreshExplore();
+        }, {once:true});
+      },
+      async read(book) {
+        const data = book.storedRelPath && await blobGet(book.storedRelPath);
+        if (!data) throw Error('Not downloaded');
+        return new TextDecoder().decode(data);
+      },
+    });
+    return;
+  }
+  const activity = activityView();
+  renderExplore($('journal-explore'), journalPanel, journalDay, journalView(), activityLibrary(activity.history), { ...journalActivity, ...activity }, key => {
+    setJournalDay(key);
+    showJournalPanel('timeline');
+  });
+}
+
+function showJournalPanel(panel: string) {
+  journalPanel = panel;
+  const entries = panel === 'entries';
+  $('journal-activity').hidden = panel !== 'overview';
+  $('journal-explore').hidden = entries || panel === 'overview';
+  el.journalContent.hidden = !entries;
+  el.journalReflection.closest<HTMLElement>('.journal-reflection')!.hidden = !entries;
+  document.querySelectorAll('.journal-switch button').forEach(button =>
+    button.setAttribute('aria-pressed', String(button.id === 'journal-' + panel)));
+  refreshExplore();
+}
+
 function openJournal(): void {
+  tickJournalActivity();
+  showJournalPanel('overview');
+  el.journalModal.querySelector('.journal-body')!.scrollTop = 0;
   journalDay = dayKey();
   el.journalModal.hidden = false;
   renderJournal();
@@ -4679,7 +5267,25 @@ async function collectExcerpts(s: DaySummary): Promise<DayExcerpt[]> {
   return out;
 }
 
+function updateJournalGoal() {
+  const goal = Number($<HTMLSelectElement>('journal-goal').value);
+  const bar = $<HTMLProgressElement>('journal-goal-bar');
+  bar.hidden = !goal;
+  bar.max = goal * 60 || 1;
+  bar.value = Number(bar.dataset.seconds || 0);
+}
+
 function initJournal(): void {
+  const goal = $<HTMLSelectElement>('journal-goal');
+  goal.value = String(load('read.web.journalGoal', 0));
+  goal.onchange = () => {
+    save('read.web.journalGoal', Number(goal.value));
+    updateJournalGoal();
+  };
+  document.querySelectorAll<HTMLButtonElement>('.journal-switch button').forEach(button => {
+    button.onclick = () => showJournalPanel(button.id.slice('journal-'.length));
+  });
+  $('journal-scope').onchange = renderActivityOverview;
   el.journalBtn.addEventListener('click', openJournal);
   document.querySelector('.sidebar-streak')?.addEventListener('click', openJournal);
   document.getElementById('reader-stats')?.addEventListener('click', openJournal);
@@ -4811,7 +5417,7 @@ function showSelectionPopover(pageX: number, pageY: number) {
   const w = p.offsetWidth;
   const h = p.offsetHeight;
   p.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, pageX - w / 2))}px`;
-  p.style.top  = `${Math.max(8, pageY - h)}px`;
+  p.style.top  = `${Math.max(8, Math.min(innerHeight - h - 8, pageY - h < 8 ? pageY + 48 : pageY - h))}px`;
 }
 function hideSelectionPopover() {
   el.selectionPopover.hidden = true;
@@ -4885,6 +5491,7 @@ function reapplyHighlights() {
     pink:   'rgba(251, 207, 232, 0.55)',
   };
   for (const h of currentMarks.highlights) {
+    if (h.cfi.startsWith('koreader:')) continue;
     try {
       currentRendition.annotations.add('highlight', h.cfi, {}, undefined, `hl-${h.color}`, {
         'background-color': hex[h.color],
@@ -4951,62 +5558,30 @@ function hideFootnotePopover() {
 /* ============================================================
    Reading Stats
 
-   Old model: a setInterval that fired every 60000 ms and, if the user had
-   moved a mouse since the previous tick, credited "1 minute" of reading.
-   Two problems: (1) the interval is throttled to seconds when the tab is
-   backgrounded, so a real minute of reading often didn't get counted; and
-   (2) it assumed setInterval fires exactly on schedule, which it doesn't.
-
-   New model: on activity we stamp `lastActiveAt`. A 5-second tick uses real
-   Date.now() deltas — only crediting time when there was recent activity,
-   and capping per-tick credit so a long background pause doesn't over-count
-   when the tab wakes up.
+   One clock feeds the dashboard, journal and streak.
    ============================================================ */
-let activeReadingTimer: number | undefined;
-let lastActiveAt = 0;
-let lastAccountedAt = 0;
 let readingAccumulatorMs = 0;
-let statsListenersInstalled = false;
+let journalActivity: ReturnType<typeof createJournalActivity> | undefined;
+const readerInput = () => {
+  if (el.journalModal.hidden) journalActivity?.input();
+};
 
-const markReadingActive = () => { lastActiveAt = Date.now(); };
-
-function startReadingStats() {
-  updateStatsUI();
-
-  if (!statsListenersInstalled) {
-    window.addEventListener('mousemove', markReadingActive);
-    window.addEventListener('keydown', markReadingActive);
-    window.addEventListener('scroll', markReadingActive, true);
-    window.addEventListener('touchstart', markReadingActive, { passive: true });
-    statsListenersInstalled = true;
-  }
-
-  const now = Date.now();
-  lastActiveAt = now;
-  lastAccountedAt = now;
-
-  clearInterval(activeReadingTimer);
-  activeReadingTimer = window.setInterval(tickReadingStats, 5000);
+function tickJournalActivity() {
+  if (!currentBookRecord || el.html.dataset.screen !== 'reader') return;
+  const audio = cachedPlayback?.audio || piperAudio;
+  const listening = ttsOn && !ttsPaused && (audio
+    ? !audio.paused && !audio.ended && audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+    : ttsSettings.engine === 'system' && isTtsSupported() && speechSynthesis.speaking && !speechSynthesis.paused);
+  journalActivity?.tick(listening, el.journalModal.hidden && !document.hidden && document.hasFocus());
 }
 
-function tickReadingStats() {
-  const now = Date.now();
-  const elapsed = now - lastAccountedAt;
-  lastAccountedAt = now;
+function stopJournalActivity() {
+  tickJournalActivity();
+  journalActivity?.stop();
+  if (journalSaveTimer) { persistJournalNow(); sync?.noteChanged(1500); }
+}
 
-  if (el.html.dataset.screen !== 'reader') return;
-  // Only count time if the user showed signs of life within the last 15s.
-  if (now - lastActiveAt >= 15000) return;
-
-  // Cap per-tick credit: if the tab was backgrounded / the machine slept,
-  // `elapsed` can be arbitrarily large. Credit at most one tick's worth
-  // (a bit above the 5s interval to absorb jitter).
-  readingAccumulatorMs += Math.min(elapsed, 10000);
-  journalTick(Math.min(elapsed, 10000));
-
-  // Day rollover — only fires on the first tick after midnight, once the user
-  // is actively reading again.
-  const today = new Date().toISOString().split('T')[0];
+function creditReadingStats(ms: number, today: string) {
   if (stats.todayDate !== today) {
     if (stats.todayDate) {
       const diffDays = Math.round(
@@ -5018,8 +5593,11 @@ function tickReadingStats() {
     }
     stats.todayDate = today;
     stats.todayMins = 0;
+    readingAccumulatorMs = 0;
+    persistStats();
+    updateStatsUI();
   }
-
+  readingAccumulatorMs += ms;
   if (readingAccumulatorMs >= 60000) {
     const mins = Math.floor(readingAccumulatorMs / 60000);
     stats.todayMins += mins;
@@ -5029,33 +5607,37 @@ function tickReadingStats() {
   }
 }
 
-function updateStatsUI() {
-  el.statsMins.textContent = `${stats.todayMins}m`;
-  el.statsStreak.textContent = `${stats.streakDays}d`;
-  if (el.sidebarStreakTitle) {
-    el.sidebarStreakTitle.textContent = `${stats.streakDays}-day streak`;
-  }
-  if (el.sidebarStreakToday) {
-    el.sidebarStreakToday.textContent = `${stats.todayMins} min today`;
-  }
-  renderStreakWeek();
+function journalStreak(days: Journal, day: string) {
+  let streak = 0;
+  for (let key = day; days[key] && Object.values(days[key].books).some(b => b.seconds > 0); key = shiftDay(key,-1)) streak++;
+  return streak;
 }
 
-// The persisted stats only store a running day-count, not a history. Render a
-// seven-day glance where the trailing `streakDays` columns are filled and
-// today is emphasised when any reading happened.
-function renderStreakWeek(): void {
+function updateStatsUI() {
+  const days = journalView();
+  const today = dayKey();
+  const seconds = Object.values(days[today]?.books || {}).reduce((sum,b)=>sum+b.seconds,0);
+  const mins = seconds ? Math.round(seconds / 60) : stats.todayDate === today ? stats.todayMins : 0;
+  const streak = Object.keys(days).length ? journalStreak(days,today) : stats.streakDays;
+  el.statsMins.textContent = `${mins}m`;
+  el.statsStreak.textContent = `${streak}d`;
+  if (el.sidebarStreakTitle) el.sidebarStreakTitle.textContent = `${streak}-day streak`;
+  if (el.sidebarStreakToday) el.sidebarStreakToday.textContent = `${mins} min today`;
+  renderStreakWeek(days);
+}
+
+function renderStreakWeek(days:Journal): void {
   if (!el.sidebarStreakWeek) return;
   const labels = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
   const today = new Date();
-  const streak = Math.max(0, Math.min(stats.streakDays, 7));
+
   el.sidebarStreakWeek.innerHTML = '';
 
   for (let offset = 6; offset >= 0; offset--) {
     const date = new Date(today);
     date.setDate(today.getDate() - offset);
     const isToday = offset === 0;
-    const filled = isToday ? stats.todayMins > 0 : offset < streak;
+    const filled = Object.values(days[dayKey(date)]?.books || {}).some(b=>b.seconds>0);
 
     const day = document.createElement('div');
     day.className = 'streak-day' + (filled ? ' is-filled' : '') + (isToday ? ' is-today' : '');
@@ -6706,6 +7288,7 @@ interface LlmStatus {
   models: LlmModel[];   // models that can be used right now
 }
 let llmStatus: LlmStatus | null = null;
+let startupModels: Promise<LlmStatus | null>;
 
 type LlmProviderKind = 'webllm' | 'server';
 interface LlmConfig { provider: LlmProviderKind; serverUrl: string; }
@@ -8888,6 +9471,27 @@ async function cacheCurrentChapter(): Promise<void> {
 }
 
 function wire() {
+  const todayView = $('journal-activity');
+  journalActivity = createJournalActivity(todayView, id => {
+    const record = library.find(book => book.id === id);
+    if (!record) return;
+    closeJournal();
+    if (currentBookRecord === record) return;
+    if (currentBookRecord) el.backBtn.click();
+    void openFromLibrary(record);
+  }, journalTick);
+  for (const event of ['pointerdown', 'keydown', 'scroll', 'touchstart']) {
+    window.addEventListener(event, readerInput, { capture: true, passive: true });
+  }
+  window.setInterval(tickJournalActivity, 1000);
+  document.addEventListener('visibilitychange', () => {
+    tickJournalActivity();
+    journalActivity?.flush();
+  });
+  window.addEventListener('pagehide', () => {
+    tickJournalActivity();
+    journalActivity?.flush();
+  });
   const dictionarySetting = $<HTMLSelectElement>('dictionary-mode');
   const updateDictionaryControls = () => { el.pdfDictBtn.hidden = dictionaryMode === 'off'; };
   dictionarySetting.value = dictionaryMode;
@@ -8954,9 +9558,17 @@ function wire() {
     openArticle: item => saveArticleFromUrl(item.link, item),
   });
   const savePreview = $<HTMLButtonElement>('save-news-preview');
-  savePreview.addEventListener('click', async () => {
+  async function savePreviewArticle() {
     const preview = newsPreview;
-    if (!preview || preview.record !== currentBookRecord) return;
+    if (!preview || preview.record !== currentBookRecord || library.includes(preview.record)) return;
+    const existing = findArticle(preview.record.sourceUrl!);
+    if (existing) {
+      $('article-actions').hidden = true;
+      newsPreview = undefined;
+      await openFromLibrary(existing);
+      return;
+    }
+    $<HTMLButtonElement>('article-save').disabled = true;
     savePreview.disabled = true;
     try {
       const { record, bytes } = preview;
@@ -8964,18 +9576,42 @@ function wire() {
       ensurePersistentStorage();
       await blobPut(key, bytes);
       record.storedRelPath = key;
+      record.addedAt = record.updatedAt = Date.now();
       record.contentKey = articleKey(record.sourceUrl!);
       library.push(record);
       persistLibrary();
+      if (currentBookRecord === record) journalActivity?.start(record.id);
       sync?.noteChanged(4000);
+      newsPreview = undefined;
+      $('article-actions').hidden = true;
       savePreview.hidden = true;
       toast('Article saved to your library');
     } catch (error) {
       toast(`Couldn't save this article: ${String(error)}`);
     } finally {
+      $<HTMLButtonElement>('article-save').disabled = false;
       savePreview.disabled = false;
     }
-  });
+  }
+  const sendKindle = $<HTMLButtonElement>('send-kindle');
+  sendKindle.onclick = async () => {
+    if (!sync?.email) return toast('Sign in under Settings > Sync first');
+    const article = currentBookRecord;
+    if (!article?.sourceUrl) return;
+    sendKindle.disabled = true;
+    try {
+      if (!library.includes(article) && !savePreview.disabled && confirm('Save this preview and queue it for KOReader?')) {
+        await savePreviewArticle();
+      }
+      if (currentBookRecord !== article || !library.includes(article)) return;
+      await sync.syncNow();
+      if (!article.contentKey) return toast('Wait for the article to sync and try again');
+      await sync.kindle('send', article.contentKey);
+      toast('Queued in the Send to Kindle shelf in KOReader');
+    } catch (err) { toast(String(err)); }
+    finally { sendKindle.disabled = false; }
+  };
+  savePreview.addEventListener('click', savePreviewArticle);
 
   // --- Library redesign: search, format filter, sort -----------------------
   el.librarySearch?.addEventListener('input', () => {
@@ -9003,11 +9639,25 @@ function wire() {
     });
   });
 
+  const updateFromOtherTab = () => {
+    if (refreshSharedLibrary() && el.html.dataset.screen === 'library') renderLibrary();
+  };
+  window.addEventListener('storage', event => {
+    if (event.key === KEY_LIBRARY) updateFromOtherTab();
+  });
+  window.addEventListener('pageshow', updateFromOtherTab);
+  window.addEventListener('focus', updateFromOtherTab);
+  $('recent-articles-all').onclick=()=>{
+    librarySort='added';
+    el.librarySortLabel.textContent='Recently added';
+    document.querySelector<HTMLButtonElement>('.format-tab[data-filter="web"]')?.click();
+  };
   el.librarySortBtn?.addEventListener('click', () => {
-    const order: LibrarySort[] = ['recent', 'title', 'author'];
+    const order: LibrarySort[] = ['recent', 'added', 'title', 'author'];
     librarySort = order[(order.indexOf(librarySort) + 1) % order.length];
     el.librarySortLabel.textContent = librarySort === 'recent'
       ? 'Recently opened'
+      : librarySort === 'added' ? 'Recently added'
       : librarySort === 'title' ? 'Title A–Z' : 'Author A–Z';
     renderLibrary();
   });
@@ -9015,9 +9665,9 @@ function wire() {
   document.querySelectorAll<HTMLButtonElement>('.sidebar-nav-item[data-library-nav]').forEach(item => {
     item.addEventListener('click', () => {
       const nav = item.dataset.libraryNav;
+      const main = document.querySelector<HTMLElement>('.library-main');
       if (nav === 'library') {
-        const main = document.querySelector<HTMLElement>('.library-main');
-        if (main?.dataset.view === 'news') delete main.dataset.view;
+        if (main) delete main.dataset.view;
         el.librarySearch.value = '';
         libraryQuery = '';
         libraryFilter = 'all';
@@ -9080,6 +9730,8 @@ function wire() {
   });
 
   el.backBtn.addEventListener('click', () => {
+    clearArticleLink();
+    stopJournalActivity();
     newsPreview = undefined;
     if(activeFormat==='pdf')cleanupCurrentReader();
     closeDrawers();
@@ -9355,10 +10007,13 @@ function wire() {
     hideFootnotePopover();
   });
 
-  // Dictionary lookup for the Text/Markdown reader (see onTextReaderMouseUp).
+  // Dictionary lookup for the Text/Markdown reader (see onTextReaderSelection).
   // Registered once, globally — it no-ops whenever currentTextElement isn't
   // mounted, so it's safe regardless of which screen/format is active.
-  document.addEventListener('mouseup', onTextReaderMouseUp);
+  watchReaderSelection(document);
+
+  el.selectionPopover.addEventListener('mousedown', e => e.preventDefault());
+  $('popover-listen').addEventListener('click', () => speakPdfSelection(pendingSelectionText));
 
   // Any pointerdown outside a popover closes it. pointerdown fires before mouse/click
   // and unifies mouse/touch/pen, so this catches every "click outside" intent.
@@ -9522,7 +10177,27 @@ function wire() {
    ============================================================ */
 /* Other devices' reading logs, by `${day}|${deviceId}` (see mergeJournals). */
 const KEY_JOURNAL_REMOTE = 'read.journal.remote';
-let journalRemote: Record<string, DeviceDay> = load<Record<string, DeviceDay>>(KEY_JOURNAL_REMOTE, {});
+let journalRemote: Record<string, DeviceDay> = {};
+let journalOwner: string | undefined;
+// Bind the pre-upgrade cache once. A subsequent sign-in must not adopt it.
+const legacyOwnerKey = KEY_JOURNAL_REMOTE+'.legacyOwner';
+if (localStorage.getItem(KEY_JOURNAL_REMOTE) && !localStorage.getItem(legacyOwnerKey)) {
+  const state = load<{uid?:string}>('read.sync.state',{});
+  const auth = load<{uid?:string}>('read.sync.auth',{});
+  try { save(legacyOwnerKey,state?.uid && state.uid === auth?.uid ? state.uid : null); } catch {}
+}
+function selectJournalAccount() {
+  const uid = sync?.readerAccount;
+  if (uid === journalOwner) return false;
+  journalOwner = uid;
+  journalRemote = {};
+  if (uid) {
+    const key = KEY_JOURNAL_REMOTE+'.'+uid;
+    const useLegacy = load<string|null>(legacyOwnerKey,null) === uid && !localStorage.getItem(key);
+    journalRemote = load(useLegacy ? KEY_JOURNAL_REMOTE : key,{});
+  }
+  return true;
+}
 
 const syncedBooks = () => library.filter(b => b.contentKey);
 
@@ -9547,14 +10222,19 @@ function syncItems(): SyncItem[] {
     }
   }
   const own = sync!.deviceId;
-  for (const [day, d] of Object.entries(journal)) {
+  const snapshots = journalActivity && sharesActivity(sync?.readerAccount)
+    ? activitySnapshots(journalActivity.history,journalActivity.segments,keyOf) : new Map();
+  for (const day of new Set([...Object.keys(journal), ...snapshots.keys()])) {
+    const d = journal[day] || {books:{},reflection:''};
     const mine = deviceDay(d, id => keyOf.get(id));
-    if (Object.keys(mine.books).length) out.push({ kind: 'journal', book: GLOBAL, key: `${day}|${own}`, data: { ...mine } });
+    if (Object.keys(mine.books).length || snapshots.has(day)) out.push({
+      kind:'journal',book:GLOBAL,key:`${day}|${own}`,data:boundedDay(mine.books,snapshots.get(day))
+    });
     if (d.reflection || d.aiReflection) {
       out.push({ kind: 'reflection', book: GLOBAL, key: day, data: { reflection: d.reflection || '', aiReflection: d.aiReflection || '' } });
     }
   }
-  for (const [key, d] of Object.entries(journalRemote)) out.push({ kind: 'journal', book: GLOBAL, key, data: { ...d } });
+  // Other devices own their journal snapshots. Never republish a cached copy.
   for (const [day, d] of Object.entries(readText)) {
     for (const c of readTextChunks(d, id => keyOf.get(id))) {
       out.push({ kind: 'readtext', book: GLOBAL, key: `${day}|${own}|${c.book}|${c.n}`, data: { ...c.chunk } });
@@ -9566,6 +10246,7 @@ function syncItems(): SyncItem[] {
 
 /** Store changes that arrived from other devices, then refresh what's on screen. */
 function applySyncChanges(changes: SyncChange[]): void {
+  selectJournalAccount();
   const byKey = new Map(syncedBooks().map(b => [b.contentKey!, b]));
   const marks = new Map<string, BookMarks>();
   const vocab = new Map<string, VocabJournal>();
@@ -9614,7 +10295,8 @@ function applySyncChanges(changes: SyncChange[]): void {
         else delete readTextRemote[c.key];
         textChanged = true;
       } else if (c.kind === 'journal' && !c.key.endsWith(`|${sync!.deviceId}`)) {
-        if (c.data) journalRemote[c.key] = c.data as unknown as DeviceDay; else delete journalRemote[c.key];
+        if (sync?.readerAccount) otherActivity.receive(sync.readerAccount,c.key,c.data?.webActivity);
+        if (c.data) journalRemote[c.key] = {books:c.data.books as DeviceDay['books']}; else delete journalRemote[c.key];
         remoteChanged = true;
       }
       continue;
@@ -9651,7 +10333,7 @@ function applySyncChanges(changes: SyncChange[]): void {
     for (const [id, v] of vocab) save(KEY_VOCAB(id), v);
     if (libraryChanged) persistLibrary();
     if (journalChanged) persistJournalNow();
-    if (remoteChanged) { try { save(KEY_JOURNAL_REMOTE, journalRemote); } catch { /* storage full */ } }
+    if (remoteChanged) { try { save(KEY_JOURNAL_REMOTE+'.'+journalOwner, journalRemote); otherActivity.save(); } catch { /* storage full */ } }
     if (textChanged) { try { save(KEY_JOURNAL_TEXT_REMOTE, readTextRemote); } catch { /* storage full: shown next time it fits */ } }
   } finally {
     syncWriting = false;
@@ -9663,13 +10345,15 @@ function applySyncChanges(changes: SyncChange[]): void {
     refreshVocabPanelIfOpen();
     scheduleVocabHighlightRefresh();
   }
-  if (libraryChanged && document.documentElement.dataset.screen === 'library') renderLibrary();
+  if (remoteChanged || journalChanged) updateStatsUI();
+  if ((libraryChanged || remoteChanged) && document.documentElement.dataset.screen === 'library') renderLibrary();
   // Don't rewrite the reflection box under someone who is typing in it.
-  if ((journalChanged || remoteChanged || textChanged) && !el.journalModal.hidden && document.activeElement !== el.journalReflection) renderJournal();
+  if ((libraryChanged || journalChanged || remoteChanged || textChanged) && !el.journalModal.hidden && document.activeElement !== el.journalReflection) renderJournal();
 }
 
 /** The journal as shown: this device's days plus other devices' reading. */
 function journalView(): Journal {
+  selectJournalAccount();
   if (!Object.keys(journalRemote).length) return journal;
   const keyOf = new Map(library.filter(b => b.contentKey).map(b => [b.id, b.contentKey!]));
   const idOf = new Map(library.filter(b => b.contentKey).map(b => [b.contentKey!, b.id]));
@@ -9763,6 +10447,11 @@ async function saveConnectDocument(title:string,markdown:string){
 
 let checkLiveAccount:(()=>void)|undefined;
 function renderSyncSettings(): void {
+  if (selectJournalAccount()) {
+    updateStatsUI();
+    if (el.html.dataset.screen === 'library') renderLibrary();
+    if (!el.journalModal.hidden) renderJournal();
+  }
   checkLiveAccount?.();
   if (!sync) return;
   const email = sync.email;
@@ -9778,6 +10467,9 @@ function renderSyncSettings(): void {
   $<HTMLElement>('sync-signed-in').hidden = !email;
   if (!email) return;
   $('sync-account').textContent = email;
+  const activityToggle = $<HTMLInputElement>('sync-activity');
+  activityToggle.checked = sharesActivity(sync.readerAccount);
+  activityToggle.disabled = sync.busy;
   $<HTMLInputElement>('sync-pdf').checked = sync.pdfEnabled;
   $<HTMLInputElement>('sync-pdf').disabled = sync.busy;
   const status = $<HTMLElement>('sync-status');
@@ -9844,6 +10536,11 @@ function wireSync(): void {
     try {
       await sync.signIn(email.value, password.value, create);
       password.value = '';
+      if (waitingForLogin && incoming) {
+        waitingForLogin = false;
+        el.settingsModal.hidden = true;
+        void openArticleLink(incoming);
+      }
       say('');
       toast(create ? 'Account created — your notes are syncing' : 'Signed in — your notes are syncing');
     } catch (err) {
@@ -9863,6 +10560,12 @@ function wireSync(): void {
       say(err instanceof Error ? err.message : String(err));
     }
   });
+  $<HTMLInputElement>('sync-activity').onchange = event => {
+    if (!sync.readerAccount) return;
+    shareActivity(sync.readerAccount,(event.target as HTMLInputElement).checked);
+    if (!el.journalModal.hidden) renderJournal();
+    void sync.syncNow();
+  };
   $('sync-now').addEventListener('click', () => { void sync.syncNow(); });
   const feedFields = ['sync-feed-url', 'sync-feed-user', 'sync-feed-pass'];
   const clearFeedFields = () => {
@@ -9874,6 +10577,25 @@ function wireSync(): void {
     try { await navigator.clipboard.writeText(field.value); toast(what + ' copied'); }
     catch { field.select(); toast('Press Ctrl+C to copy'); }
   };
+  for (const action of ['pair', 'revoke'] as const) {
+    const button = $<HTMLButtonElement>('kindle-' + action);
+    button.onclick = async () => {
+      if (!confirm(action === 'pair' ? 'Download a private 90-day key? This replaces any previous plugin key.' : 'Disconnect the KOReader plugin? Catalog access stays active.')) return;
+      button.disabled = true;
+      try {
+        const result = await sync.kindle(action);
+        if (action === 'pair') {
+          const link = document.createElement('a');
+          link.href = URL.createObjectURL(new Blob([JSON.stringify({credential: result.credential})], {type:'application/json'}));
+          link.download = 'readsync.json';
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        }
+        toast(action === 'pair' ? 'Keep readsync.json private. Copy it into koreader/settings/' : 'Plugin disconnected');
+      } catch (err) { toast(String(err)); }
+      finally { button.disabled = false; }
+    };
+  }
   $('sync-feed-create').addEventListener('click', async () => {
     const btn = $<HTMLButtonElement>('sync-feed-create');
     btn.disabled = true;
@@ -9904,6 +10626,7 @@ function wireSync(): void {
   $('sync-feed-copy-url').addEventListener('click', () => { void copyFeedField('sync-feed-url', 'URL'); });
   $('sync-feed-copy-pass').addEventListener('click', () => { void copyFeedField('sync-feed-pass', 'Password'); });
   $('sync-signout').addEventListener('click', () => {
+    if (sync.readerAccount) shareActivity(sync.readerAccount,false);
     sync.signOut();
     toast('Signed out — your notes stay on this device');
   });
@@ -9955,9 +10678,11 @@ function boot() {
   // simply never appears. The chat toolbar button (unlike the per-lookup
   // AI buttons) is persistent chrome, so it needs an explicit refresh once
   // the probe resolves.
-  refreshLlmStatus().then(() => refreshChatButtonVisibility());
+  startupModels=refreshLlmStatus();
+  startupModels.then(() => refreshChatButtonVisibility());
   void webgpuAvailable().then(ok => { webgpuOk = ok; });
   wireSync();
+  wireArticleLinks();
   // Hashing reads every stored book once, so let first paint happen first.
   window.setTimeout(() => { void backfillContentKeys(); }, 3000);
 }

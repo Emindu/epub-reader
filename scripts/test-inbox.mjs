@@ -9,7 +9,9 @@ import {Client} from '../cloud-mcp/node_modules/@modelcontextprotocol/sdk/dist/e
 import {StreamableHTTPClientTransport} from '../cloud-mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/streamableHttp.js';
 import {fixture} from './pdf-fixture.mjs';
 
-const hosted=process.argv.includes('--hosted');
+const journalOnly=process.argv.includes('--journal');
+const target=process.argv.find(v=>v.startsWith('https://'));
+const hosted=process.argv.includes('--hosted')||!!target;
 const issuer='https://test.example',uid='fixture',token='u'.repeat(43);
 const store=new Map();
 const grants={
@@ -45,7 +47,7 @@ await new Promise(r=>relay.once('listening',r));
 const base='http://127.0.0.1:'+relay.address().port;
 const browser=await chromium.launch({channel:process.env.READ_BROWSER||'msedge'});
 try{
-  for(const web of hosted?[true]:[false,true]){
+  for(const web of hosted||journalOnly?[true]:[false,true]){
     store.clear();savedCards=[];
     store.set('access/'+digest(token),{uid,expires:Date.now()+180000,resource:issuer+'/mcp',client:'read-claude'});
     const client=new Client({name:'inbox-test',version:'1.0'});
@@ -54,7 +56,7 @@ try{
     }));
     const server=hosted?null:await preview({root:web?'web':'.',preview:{host:'127.0.0.1',port:0}});
     const cloud='https://read-web-82386277894.asia-south1.run.app';
-    const origin=hosted?cloud:'http://127.0.0.1:'+server.httpServer.address().port;
+    const origin=hosted?(target||cloud):'http://127.0.0.1:'+server.httpServer.address().port;
     const page=await browser.newPage({viewport:{width:1300,height:900}});
     const errors=[];
     page.on('pageerror',e=>errors.push(e.message));
@@ -109,6 +111,63 @@ try{
       await panel.getByRole('checkbox').click();
       await page.waitForFunction(()=>document.querySelector('.ci-controls input')?.checked);
       await panel.getByText('Receiving drafts for 30 days.').waitFor();
+      if(journalOnly){
+        await click('Close');
+        await page.evaluate(()=>{
+          localStorage['read.marks.prob']=JSON.stringify({bookmarks:[],highlights:[
+            {text:'Evidence updates beliefs',chapter:'Prior',createdAt:Date.now()},
+            {text:'Earlier material',chapter:'Intro',createdAt:1}
+          ]});
+          localStorage['read.vocab.prob']=JSON.stringify({words:[{word:'prior',definition:'Initial belief',createdAt:Date.now()}]});
+        });
+        await page.evaluate(()=>new Promise((resolve,reject)=>{
+          const req=indexedDB.open('read-pdf-annotations',1);
+          req.onupgradeneeded=()=>req.result.createObjectStore('marks',{keyPath:'id'}).createIndex('book','book');
+          req.onsuccess=()=>{
+            const tx=req.result.transaction('marks','readwrite');
+            tx.objectStore('marks').put({id:'a',book:'prob',kind:'Note',page:2,note:'PDF test note',created:Date.now()});
+            tx.oncomplete=()=>{req.result.close();resolve();};
+            tx.onabort=()=>reject(tx.error);
+          };
+        }));
+        await page.locator('#library-journal-btn').click();
+        await page.locator('#journal-entries').click();
+        await page.fill('#journal-reflection','My own words');
+        await page.locator('#journal-knowledge').click();
+        const view=page.locator('#journal-explore');
+        await view.getByText('PDF test note').waitFor();
+        await view.getByText('prior — Initial belief').waitFor();
+        const prompt=view.locator('textarea');
+        const text=await prompt.inputValue();
+        const title=text.match(/Daily reflection [0-9-]+/)[0];
+        assert.ok(text.includes('get_daily_journal')&&!text.includes('Evidence updates beliefs'));
+        assert.ok(!(await view.innerText()).includes('Earlier material'));
+        await view.getByPlaceholder('Search captures').fill('Evidence');
+        await view.getByRole('checkbox').check();
+        assert.ok((await prompt.inputValue()).includes('Evidence updates beliefs'));
+        await page.setViewportSize({width:375,height:812});
+        assert.ok(await view.evaluate(el=>el.scrollWidth<=el.clientWidth+2));
+        await send('create_daily_reflection',{day:title.slice(-10),markdown:'Evidence can change a prior.'});
+        assert.equal(await view.locator('.jk-result').count(),0);
+        await view.getByRole('button',{name:'Connect Inbox',exact:true}).click();
+        await select(title);await click('Save');
+        await panel.getByText('Saved document.').waitFor();
+        await click('Close');
+        await view.locator('.jk-result summary').click();
+        await view.getByText('Add to my reflection',{exact:true}).click();
+        const answer=await page.inputValue('#journal-reflection');
+        assert.ok(answer.startsWith('My own words')&&answer.includes('Evidence can change a prior.'));
+        await page.locator('#journal-prev').click();
+        await page.locator('#journal-knowledge').click();
+        assert.equal(await view.locator('.jk-result').count(),0);
+        await page.reload();
+        await page.locator('#library-journal-btn').click();
+        await page.locator('#journal-entries').click();
+        assert.equal(await page.inputValue('#journal-reflection'),answer);
+        assert.deepEqual(errors,[]);
+        console.log('Web knowledge, MCP approval, correct date and reflection persistence passed');
+        continue;
+      }
       const search=await client.callTool({name:'search_reading_memory',arguments:{query:'Bayesian'}});
       const {hits}=JSON.parse(search.content[0].text);
       await send('create_recall_deck',{title:'Statistics',cards:[{question:'What updates?',answer:'Beliefs',source:hits[0].source}]});

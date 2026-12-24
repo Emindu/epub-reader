@@ -5,6 +5,43 @@ focus mode, dictionary, vocabulary/SRS, reading stats, neural TTS and local AI
 as the desktop app, and runs in any modern browser — including as an installed
 (PWA) app.
 
+## Open an article from the address bar
+
+Put `https://read-web-82386277894.asia-south1.run.app/` before a public article URL.
+The hosted importer requires a permitted Sync account. After sign-in, Read returns to the pending link.
+
+| Path after the Read domain | Action |
+| --- | --- |
+| `/https://example.org/story` or `/example.org/story` | Preview the article, or resume its saved copy |
+| `/save/https://example.org/story` | Preview and choose **Confirm save** |
+| `/listen/https://example.org/story` | Choose **Start listening** to begin narration |
+| `/summary/https://example.org/story` | Review the AI provider and generate a summary |
+| `/map/https://example.org/story` | Generate an interactive mind map, then save locally or export SVG |
+
+Opening a link alone never adds a new library item. Save to retain progress across visits and use the existing Sync account. Downloaded copies can reopen offline once the updated service worker is active.
+Use public links only. The source URL and query are visible in browser history and may appear in server logs. The importer cannot use a publisher login from your browser.
+
+After building the web app, run `node scripts/test-web-prefix.mjs` from the repository root.
+Pass the hosted origin as an optional argument to exercise the deployed UI with fixture article responses and simulated speech.
+
+### Article AI and Read Connect
+
+Use **AI** on an article preview or in the reader tools. Opening a link does not call a model to generate a result. **Generate** uses the enabled Cloud AI configuration first, otherwise an available local model. Long articles use section notes and a final synthesis within the configured context budget. The panel reports the request count. Summaries save separately as library documents. Maps saved in the panel reopen from the same article on this browser under the same Sync account.
+
+For Claude or ChatGPT, expand **Read Connect**, choose **Copy article + prompt**, and paste into a connected chat. This copies the extracted text and URL, including any source query string. The assistant can use `send_document` or `create_mind_map` to propose a draft. Enable incoming drafts and review the result in **Connect Inbox**. An assistant cannot be invoked directly by the reader through MCP.
+
+Run `node scripts/test-web-article-ai.mjs` with an optional hosted origin to test both AI routes with simulated model responses.
+
+### Bookmarklet and phone sharing
+
+Open **Save article → Read from another website** and drag **Read this** to the bookmarks bar. Alternatively, copy the code into a bookmark's URL field. On a public article, the bookmarklet opens a new Read tab with the article address. Sites that block bookmarklets can use **Paste & preview**.
+
+On Android, install the PWA from a supported browser and select **Share → Read** from an article. The manifest sends the URL or shared text to `/share`. Share a single public URL. Shared text can appear in request logs. For iPhone, **Save article → Share from your phone** includes instructions for making an Apple Shortcut and a button to copy its destination prefix. An encoded URL follows `/share#url=` for both the shortcut and bookmarklet.
+
+The reader's **Share Read link** action shares the article title and a link or copies the link when the native sheet is unavailable. Recipients use their own account and reading position.
+
+Run `node scripts/test-web-share.mjs` after a web build with Edge and Playwright WebKit installed. An optional origin selects a deployed build. The tests simulate share payloads and clipboard access. Native OS share registration requires a device check.
+
 ## Run it
 
 ```bash
@@ -98,3 +135,25 @@ Run `npm run build` from web/ with the shared voice assets available. Deploy fro
 ## Read Connect Inbox
 
 Use **Settings → Sync → Read Connect Inbox** to enable receiving drafts. [Review AI documents, notes, maps and reading plans](../cloud-mcp/README.md#read-connect-inbox) before saving.
+
+## Daily Journal and Read Connect
+
+In Journal → Knowledge, choose a day and sync recent activity. Search highlights, bookmarks, vocabulary, PDF annotations and saved map labels. Related PDF links are matched by papers read that day because links have no creation timestamp.
+
+Enable incoming drafts in Connect Inbox. Copy the request into a connected Claude or ChatGPT chat. Only checked captures are copied with the prompt. The chat can also read synced records through its existing permissions. The web app does not run an AI model through MCP.
+
+Review the returned document in Connect Inbox and save it. Close the inbox and review the saved reflection under Knowledge before adding it to your personal writing. Matching uses a Read Connect Markdown document titled `Daily reflection YYYY-MM-DD` for the selected local date. Documents saved elsewhere need a local download. The original document remains in the library.
+
+Run `node scripts/test-inbox.mjs --journal` after building web. The test uses a local MCP relay and synthetic data. Add `--hosted` to exercise the public web bundle with the same isolated relay.
+
+## Detailed Journal sync
+
+Enable Settings → Sync → Sync detailed Journal activity on each web browser signed in to the same account. This opts that browser into sending up to 90 calendar days of local reading, listening and idle measurements for titles with sync keys. Only enable it on a profile whose local history belongs to that account. Signing out resets the preference. The existing library, local history and personal notes remain on the browser.
+
+The web reader adds optional webActivity rows to its existing per-device journal snapshots. Remote rows are account-scoped, matched by content key, and excluded from uploads. Concurrent device time adds together. Local history retains 2,000 intervals. Large snapshots omit intervals before omitting daily breakdowns to stay under the sync item limit. Existing journal summaries remain independent.
+
+Run node scripts/test-web-journal-sync.mjs after building web to exercise two isolated browsers with a test transport. Pass the web origin to test a deployed build.
+
+## Shared reading status
+
+The web Library uses signed-in Journal summaries to rank recently read titles, Continue Reading and Up Next. The sidebar derives minutes and streak activity from the same summaries. Journal → Read today includes titles from other devices even without detailed activity enabled. Progress and file downloads still use normal sync. Brief opens without a recorded reading event can remain local. Updates appear after sync, and an open reader retains its current position.

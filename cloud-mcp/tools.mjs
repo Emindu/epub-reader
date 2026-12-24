@@ -66,8 +66,32 @@ export function tools(db,uid,ask,send,queue){
     return {book:r.key,title,author,format,addedAt,progress:p?.data.progress??null,
       progressUpdatedAt:p?.updatedAt,finishedAt:p?.data.finishedAt};
   });
+  list('get_reading_timeline','Web reading, listening and idle intervals for one day, grouped by device and title. Times are epoch milliseconds. Sort across records by start. Missing intervals are unknown. Do not add these times to journal totals.',{day},
+    a=>({day:a.day}),r=>{
+      if(r.kind!=='journal'||!Array.isArray(r.data.webActivity))return false;
+      return {record:r.key,books:r.data.webActivity.map(({book,reading,listening,idle,runs})=>({
+        book,title:r.data.books?.[book]?.title,readingMs:reading,listeningMs:listening,idleMs:idle,intervals:runs
+      }))};
+    });
+  list('get_journal_insights','Daily evidence for up to 31 dates inclusive. Sum journalSeconds across device records per date. Web breakdowns overlap journal time and may be incomplete. Follow pagination even on empty pages.',{from:day,to:day},
+    a=>{
+      const span=Date.parse(a.to)-Date.parse(a.from);
+      if(span<0||span>30*86400000)throw Error();
+      return {day:a.from,through:a.to};
+    },r=>{
+      if(r.kind!=='journal')return false;
+      const books=Object.entries(r.data.books||{});
+      const activity=r.data.webActivity;
+      return {day:r.key.slice(0,10),record:r.key,journalSeconds:books.reduce((n,[,b])=>n+b.seconds,0),
+        books:books.map(([book,b])=>({book,title:b.title,seconds:b.seconds})),
+        webMs:Array.isArray(activity)?Object.fromEntries(['reading','listening','idle'].map(k=>[k,activity.reduce((n,t)=>n+t[k],0)])):null};
+    });
   list('get_daily_journal','Reading time, sections and reflections for a day. Sum seconds across device entries for each book.',{day},
-    a=>({day:a.day}),r=>['journal','reflection'].includes(r.kind)&&{kind:r.kind,record:r.key,...r.data});
+    a=>({day:a.day}),r=>{
+      if(!['journal','reflection'].includes(r.kind))return false;
+      const {webActivity,...data}=r.data;
+      return {kind:r.kind,record:r.key,...data};
+    });
   list('get_reading_passages','Recorded passages for a day. Capture can be incomplete. Use record keys for device and chunk order.',{day},
     a=>({day:a.day}),r=>r.kind==='readtext'&&{record:r.key,...r.data});
   list('get_book_notes','Highlights, bookmarks, notes and vocabulary for a book.',{book},

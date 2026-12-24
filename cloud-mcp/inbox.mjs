@@ -7,6 +7,7 @@ const title=z.string().trim().min(1).max(180);
 const node=z.string().regex(/^[a-zA-Z0-9_-]{1,48}$/);
 const text=z.string().trim().min(1).max(16000);
 const types={
+  create_daily_reflection:['Propose a dated web Journal reflection using synced evidence. Queues a Markdown document for review. The reader must save it and append it in Journal → Knowledge.',{day:z.string().date(),markdown:text}],
   create_recall_deck:['Propose study questions grounded in passages. Use source IDs from search_reading_memory and write answers supported by each excerpt.',{
     title,cards:z.array(card).min(1).max(12)
   }],
@@ -47,7 +48,9 @@ export function registerInbox(server,send){
       if(data.nodes&&!tree(data.nodes))return receipt('Invalid map. Check the root, parents, unique IDs and maximum depth of ten.',true);
       if(JSON.stringify(data).length>24000)return receipt('Draft too long. Shorten it and retry.',true);
       try{
-        const sent=await send(kind,data);
+        const sent=kind==='create_daily_reflection'
+          ?await send('send_document',{title:'Daily reflection '+data.day,markdown:data.markdown})
+          :await send(kind,data);
         if(!sent)return receipt('Inbox disabled. Enable receiving drafts in Read under Settings → Sync → Read Connect Inbox.',true);
         return receipt('Draft queued for review in Read Connect Inbox. It has not been applied.');
       }catch{return receipt('Cannot queue draft. Refresh the inbox and review pending items before retrying.',true);}

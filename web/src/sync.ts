@@ -201,6 +201,9 @@ export class Sync {
   }
 
   /** Sync now if signed in, then every few minutes and when the app comes back to the front. */
+  // A deep link can wait for the startup pull without queuing a second sync.
+  get pendingSync() { return this.running; }
+
   start(): void {
     if (!this.configured) return;
     window.setInterval(() => { if (this.auth) void this.syncNow(); }, AUTO_INTERVAL);
@@ -307,6 +310,10 @@ export class Sync {
       headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
       body:JSON.stringify(body)
     });
+  }
+
+  kindle(action: 'pair' | 'revoke' | 'send', book?: string) {
+    return this.api('/v1/kindle', {action, book});
   }
 
   private async api(path: string, body?: unknown): Promise<any> {
@@ -497,6 +504,21 @@ export class Sync {
 
     // Books that just arrived from other devices: sync again at once to bring in their notes and progress.
     if (this.host.books().some(b => !present.has(b))) this.again = true;
+  }
+
+  /** Recheck cloud storage after restoring an article, even when an older
+      sync marked the file uploaded. The upload endpoint preserves existing files. */
+  async retryUpload(key:string) {
+    const uid=this.readerAccount;
+    if(!uid)return;
+    await this.running;
+    const state=this.state();
+    if(this.readerAccount!==uid || load<Auth>(KEY_AUTH)?.uid!==uid)return;
+    if(state?.uid===uid && state.uploaded?.includes(key)){
+      state.uploaded=state.uploaded.filter(id=>id!==key);
+      store(KEY_STATE,state);
+    }
+    this.noteChanged(0);
   }
 
   /** Download a library item's file from the cloud (first open of a book added on another device). */

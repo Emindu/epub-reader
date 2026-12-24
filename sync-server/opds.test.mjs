@@ -255,3 +255,31 @@ test('OPDS_ALLOW_URL_TOKEN: the token in the path works only when that mode is o
     second.close();
   }
 });
+
+import {unzipSync,strFromU8} from 'fflate';
+test('Kindle conversion, private shelves, two-way position, idempotent highlights and revocation',async()=>{
+  const user='kindle',book='sha256:story';
+  const id=await addBook(user,book,{title:'A & B',format:'md',sourceUrl:'https://example.com'},Buffer.from('# Hello\n\n![alt](https://example.com/tracker)'));
+  const manage=async action=>(await api('POST','/v1/kindle',user,{action,book})).json;
+  const token=(await feedOf(user)).token,read=reader(token);
+  assert.equal((await manage('send')).queued,true);
+  for(const path of ['recent','unread','kindle'])assert.match(await (await read('/opds/'+path)).text(),/A &amp; B/);
+  const file=await read('/opds/device/'+id+'/article.epub');
+  assert.equal(file.status,200);
+  const zip=unzipSync(new Uint8Array(await file.arrayBuffer()));
+  assert.equal(strFromU8(zip.mimetype),'application/epub+zip');
+  assert.match(strFromU8(zip['article.xhtml']),/<h1>Hello/);
+  assert.doesNotMatch(strFromU8(zip['article.xhtml']),/tracker/);
+  const {credential}=await manage('pair');
+  const call=(body,key=credential)=>fetch(base+'/v1/kindle/sync',{method:'POST',headers:{Authorization:'ReadDevice '+key,'Content-Type':'application/json'},body:JSON.stringify({id,...body})});
+  assert.equal((await call({action:'pull'},token)).status,401);
+  assert.ok(!(await call({action:'pull'},(await api('POST','/v1/kindle','other',{action:'pair'})).json.credential)).ok);
+  const highlights=[{text:'Hello',anchor:'1',createdAt:Date.now()-5000,note:'Interesting'}];
+  assert.equal((await (await call({action:'push',progress:.42,highlights})).json()).accepted,2);
+  assert.equal((await (await call({action:'push',highlights})).json()).accepted,0);
+  assert.equal((await (await call({action:'pull'})).json()).progress,.42);
+  assert.match(await (await read('/opds/continue')).text(),/A &amp; B/);
+  assert.doesNotMatch(await (await read('/opds/unread')).text(),/A &amp; B/);
+  await manage('revoke');
+  assert.equal((await call({action:'pull'})).status,401);
+});

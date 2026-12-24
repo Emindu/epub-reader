@@ -32,6 +32,7 @@ import { pathToFileURL } from 'node:url';
 import { MemoryStore, FirestoreStore, QuotaError } from './store.mjs';
 import { MemoryFiles, GcsFiles } from './files.mjs';
 import { createOpds, hashToken, newFeedToken, FEED_USER } from './opds.mjs';
+import {manageKindle,deviceUser,exchange} from './kindle.mjs';
 
 const MAX_BODY = 4 * 1024 * 1024;      // 4 MB per request (the app also splits pushes by size)
 const MAX_ITEMS = 200;                 // per push; keeps a Firestore transaction well under 500 writes
@@ -129,7 +130,14 @@ export function createApp({ store, files, verifyToken, allowedOrigins = DEFAULT_
       if (url.pathname === '/health') return send(res, 200, { ok: true });
       if (files.handle && await files.handle(req, res, url)) return;
       if (await opdsHandler(req, res, url, { store, files, allowed })) return;
-      const routes = ['/v1/sync', '/v1/items', '/v1/files/upload', '/v1/files/download', '/v1/feed', '/v1/feed/revoke'];
+      if(url.pathname==='/v1/kindle/sync'){
+        if(req.method!=='POST')throw new HttpError(405,'method not allowed');
+        const device=await deviceUser(store,req.headers.authorization||'',allowed);
+        if(!device)throw new HttpError(401,'Pair this Kindle again.');
+        const result=await exchange(store,device,await readJson(req));
+        return send(res,result.error?400:200,result);
+      }
+      const routes = ['/v1/kindle','/v1/sync', '/v1/items', '/v1/files/upload', '/v1/files/download', '/v1/feed', '/v1/feed/revoke'];
       if (!routes.includes(url.pathname)) throw new HttpError(404, 'not found');
 
       const auth = req.headers.authorization || '';
@@ -140,6 +148,11 @@ export function createApp({ store, files, verifyToken, allowedOrigins = DEFAULT_
       catch { throw new HttpError(401, 'invalid or expired token'); }
       if (allowed && !allowed.has(uid)) throw new HttpError(403, 'This account is not allowed to use sync');
 
+      if(url.pathname==='/v1/kindle'){
+        if(req.method!=='POST')throw new HttpError(405,'method not allowed');
+        const result=await manageKindle(store,files,uid,await readJson(req));
+        return send(res,result.error?400:200,result);
+      }
       if (url.pathname === '/v1/feed') {
         if (req.method === 'GET') {
           const f = await store.feedForUser(uid);

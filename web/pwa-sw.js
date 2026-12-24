@@ -22,7 +22,8 @@ self.addEventListener('fetch', event => {
       request.headers.has('range')) return;
 
   if (request.mode === 'navigate') {
-    if (url.pathname === '/') {
+    // Saved articles can reopen offline through the same prefix links.
+    if (url.pathname === '/' || url.pathname === '/share' || /^\/(?:https?[:%]|(?:save|listen|read|summary|map)\/|(?:[\w-]+\.)+[a-z]{2,}\/)/i.test(url.pathname)) {
       event.respondWith(fetch(request).catch(async () => {
         const cache = await caches.open(CACHE);
         return (await cache.match('/')) || Response.error();

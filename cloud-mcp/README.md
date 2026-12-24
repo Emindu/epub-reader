@@ -82,3 +82,11 @@ Cloud MCP also exposes get_document_text, get_book_outline and search_in_book fo
 - Live sharing polls an open reader every 1.5 seconds just after a request, backing off to seven seconds while idle. The relay waits up to 12 seconds. No network polling occurs when sharing is disabled or the reader has no open book.
 - For a single-account deployment set USAGE_PROJECT to the Read project ID and grant the Cloud Run identity only monitoring.timeSeries.list for usage reporting. Connect Inbox → Usage fetches project metrics on demand. The server caches totals for 15 minutes. Only an allowlisted Firebase session can request them, and the endpoint is disabled if the allowlist grows beyond one account. Metrics are approximate, use Pacific reporting periods and do not include billing-account costs.
 - The Read project has a USD 5 monthly budget with default billing-recipient alerts at 50%, 90% and 100%. This alert does not cap spending. The cloud-run-source-deploy repository uses cleanup.json for Read images only. Keep tagged versions and the newest three per package. Only older untagged images beyond seven days qualify. Check existing repository rules before replacing them.
+
+## Journal activity
+
+- get_reading_timeline(day) returns available web intervals per device and title. Times use epoch milliseconds. Opt in on each web reader under Settings → Sync.
+- get_journal_insights(from, to) accepts an inclusive range of up to 31 calendar dates. Sum per-device journalSeconds for overall time. The optional webMs breakdown overlaps those totals. Missing detail means unknown coverage.
+- create_daily_reflection(day, markdown) sends a dated document through the same approval flow as send_document. Review and save in Connect Inbox, then append in Journal → Knowledge.
+
+Dates use YYYY-MM-DD. Continue through empty pages with nextCursor and reassemble large records with nextOffset. No new sync service or desktop client is required.

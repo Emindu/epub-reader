@@ -99,7 +99,7 @@ const db={
     const collection=items(uid);
     let query;
     if(filter.day){
-      query=collection.where('key','>=',filter.day).where('key','<',filter.day+'~').orderBy('key');
+      query=collection.where('key','>=',filter.day).where('key','<',(filter.through||filter.day)+'~').orderBy('key');
     }else if(filter.kind)query=collection.where('kind','==',filter.kind);
     else query=collection.where('book','==',filter.book);
     query=query.orderBy(FieldPath.documentId());

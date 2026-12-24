@@ -81,6 +81,13 @@ export class MemoryStore {
 
   async feedForToken(hash) { return this.feeds.get(hash) ?? null; }
   async feedForUser(uid) { return this.user(uid).feed ?? null; }
+  async kindle(uid,patch) {
+    const user=this.user(uid);
+    if(patch)user.kindle=patch(user.kindle||{});
+    return user.kindle||{};
+  }
+  async item(uid,id){return this.user(uid).items.get(id)}
+  async positions(uid){return [...this.user(uid).items.values()].filter(i=>i.kind==='progress'&&!i.deleted)}
 
   async push(uid, items) {
     const u = this.user(uid);
@@ -106,6 +113,21 @@ export class FirestoreStore {
   constructor(db, { maxItems = Infinity } = {}) { this.db = db; this.maxItems = maxItems; }
 
   userRef(uid) { return this.db.collection('users').doc(uid); }
+
+  async kindle(uid,patch) {
+    const ref=this.userRef(uid).collection('devices').doc('koreader');
+    if(!patch)return (await ref.get()).data()||{};
+    return this.db.runTransaction(async tx=>{
+      const next=patch((await tx.get(ref)).data()||{});
+      tx.set(ref,next);
+      return next;
+    });
+  }
+  async item(uid,id){return (await this.userRef(uid).collection('items').doc(id).get()).data()}
+  async positions(uid){
+    const snap=await this.userRef(uid).collection('items').where('kind','==','progress').get();
+    return snap.docs.map(d=>d.data()).filter(i=>!i.deleted);
+  }
 
   async pull(uid, since, limit) {
     const snap = await this.userRef(uid).collection('items')
