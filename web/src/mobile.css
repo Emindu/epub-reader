@@ -79,6 +79,19 @@
   .modal-container .modal-body,.settings-content-body {padding:14px;overflow-wrap:anywhere}
   .modal-container :is(input,select,textarea) {max-width:100%;font-size:16px;min-width:0}
   .modal-container .modal-header-right {flex-wrap:wrap;gap:6px}
+  #chat-modal .modal-header-left {flex:1 1 100%}
+  #chat-modal .modal-header-right {width:100%;flex-wrap:nowrap}
+  #chat-modal .custom-select {flex:1;min-width:0}
+  #chat-modal .chat-model-select {width:100%}
+  .piper-setup-container .modal-header {flex-wrap:nowrap;align-items:flex-start}
+  .reader-screen .focus-panel {width:min(94vw,380px)}
+  .reader-screen .focus-panel .focus-sep {display:none}
+  .reader-screen .focus-panel .focus-btn {flex:none}
+  .reader-screen .focus-panel .focus-speed {flex:1;min-width:0}
+  .reader-screen .focus-panel .focus-speed input {flex:1;width:0;min-width:0}
+  .reader-screen .focus-panel .tts-voice {flex:1;min-width:0;max-width:none;order:1}
+  .reader-screen .focus-panel :is(.tts-setup-btn,.tts-cache-btn) {order:1}
+  .reader-screen .tts-panel::after {content:'';flex:0 0 100%}
   .ci-dialog[open] {width:96vw;max-width:96vw}
   .ci-dialog[open] section,.ci-dialog[open]>header {padding:12px}
   .ci-dialog[open] nav {display:grid;grid-template-columns:1fr 1fr;gap:6px}

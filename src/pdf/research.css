@@ -24,3 +24,11 @@ dialog.rx[open]{display:grid;grid-template-columns:clamp(175px,18vw,265px) minma
 .rx-results button,.rx-links button{display:block;text-align:left;white-space:pre-line!important;width:100%;overflow-wrap:anywhere;padding:8px}
 .rx article{margin:10px 0;border-bottom:1px solid #8885;padding-bottom:10px}
 @media(max-width:850px){dialog.rx[open]{grid-template-columns:175px minmax(0,1fr);grid-template-rows:auto 1fr 25vh}.rx-tools{grid-column:1/-1}}
+@media(max-width:620px){
+  dialog.rx[open]{display:block;overflow:auto}
+  .rx-status{margin:0;font-size:12px}
+  .rx>.rx-head{position:sticky;top:0;z-index:1;flex-wrap:nowrap;background:inherit}
+  .rx-pair{grid-template-columns:minmax(0,1fr)}
+  .rx-pair section{height:70vh;border-block-start:1px solid #8884}
+  .rx-pair select{flex:1 1 100%;min-width:0}
+}

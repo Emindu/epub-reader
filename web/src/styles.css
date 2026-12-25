@@ -2105,7 +2105,13 @@ html[data-theme="einkwarm"][data-appearance="dark"] {
 /* Piper setup modal */
 .piper-setup-container {
   max-width: 620px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
+.piper-setup-container .modal-header { flex-shrink: 0; gap: 12px; }
+.piper-setup-container .modal-body { min-height: 0; overflow-y: auto; }
+.piper-setup-body > * { flex-shrink: 0; }
 .piper-setup-body {
   display: flex;
   flex-direction: column;
@@ -3392,6 +3398,7 @@ html[data-appearance="dark"] .segment button.active { box-shadow: inset 0 0 0 1p
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
+  justify-content: center;
 }
 .dict-ai-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .dict-ai-retry { border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface); }
@@ -3651,6 +3658,7 @@ html[data-appearance="dark"] .settings-nav-item.active { box-shadow: inset 0 0 0
 .vocab-review-actions:not(.rate) { grid-template-columns: 1fr; }
 .vocab-reveal-btn {
   width: 100%;
+  justify-content: center;
   min-height: 50px;
   border-radius: 14px;
   background: var(--text);
