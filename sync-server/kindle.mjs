@@ -9,6 +9,7 @@ const idFor=(kind,book,key='')=>hashToken(kind+'|'+book+'|'+key);
 const active=(row,kind)=>row?.kind===kind&&!row.deleted;
 const article=d=>!!d.sourceUrl&&['md','txt'].includes(d.format);
 const TYPES={epub:['epub','application/epub+zip'],pdf:['pdf','application/pdf'],txt:['txt','text/plain'],md:['md','text/markdown']};
+const DAY_RE=/^\d{4}-\d{2}-\d{2}$/;
 const fullRequired=feature=>({status:403,error:`Full pairing is required for ${feature}. Re-pair with full access enabled.`});
 
 export async function manageKindle(store,files,uid,body){
@@ -30,7 +31,59 @@ export async function manageKindle(store,files,uid,body){
     await store.kindle(uid,s=>({...s,queue:[id,...(s.queue||[]).filter(x=>x!==id)].slice(0,100)}));
     return {queued:true};
   }
+  if(body?.action==='status')return kindleOverview(store,uid,body);
   return {error:'Unknown Kindle action'};
+}
+
+// What the device last said about itself, kept beside its pairing record. Every field
+// is optional: KOReader cannot report all of them on every device.
+function cleanStatus(raw){
+  const s=raw&&typeof raw==='object'?raw:{};
+  const whole=(value,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(value)&&value>=0&&value<=max?value:null;
+  const text=value=>typeof value==='string'&&value?value.slice(0,60):null;
+  return {
+    battery:whole(s.battery,100),charging:s.charging===true,charged:s.charged===true,
+    freeBytes:whole(s.freeBytes),totalBytes:whole(s.totalBytes),
+    model:text(s.model),version:text(s.version),
+    book:typeof s.book==='string'&&ID_RE.test(s.book)?s.book:null,page:whole(s.page),pages:whole(s.pages),
+    downloads:whole(s.downloads),blocked:whole(s.blocked),
+    device:typeof s.device==='string'&&/^[a-f0-9]{16}$/.test(s.device)?s.device:null,
+  };
+}
+
+// Status is a courtesy beside the real request, so it never fails one.
+async function recordStatus(store,uid,raw){
+  const status={...cleanStatus(raw),at:Date.now()};
+  // A pairing revoked in the meantime must stay empty.
+  try{await store.kindle(uid,s=>s.hash?{...s,status}:s);}
+  catch(err){console.error('kindle status not saved',err?.code||'store_error');}
+}
+
+// The Kindle page in the web app. Reads single records only, never the whole library.
+async function kindleOverview(store,uid,body){
+  const day=typeof body.day==='string'&&DAY_RE.test(body.day)?Date.parse(body.day+'T00:00:00Z'):NaN;
+  if(!Number.isFinite(day))return {error:'Invalid day'};
+  const state=await store.kindle(uid),status=state.status||null,queue=Array.isArray(state.queue)?state.queue:[];
+  const days=Array.from({length:7},(_,n)=>new Date(day-n*86400000).toISOString().slice(0,10));
+  const [book,waiting,journals]=await Promise.all([
+    status?.book?store.item(uid,status.book):null,
+    Promise.all(queue.slice(0,5).map(id=>store.item(uid,id))),
+    status?.device?Promise.all(days.map(d=>store.item(uid,idFor('journal','*',d+'|koreader-'+status.device)))):[],
+  ]);
+  const position=active(book,'book')?await store.item(uid,idFor('progress',book.key)):null;
+  const seconds=journals.map(row=>active(row,'journal')
+    ?Object.values(row.data?.books||{}).reduce((sum,b)=>sum+(Number(b?.seconds)||0),0):0);
+  const {device:_,book:__,...shown}=status||{};
+  const title=row=>String(row.data?.title||'Untitled').slice(0,500);
+  return {
+    paired:!!state.hash,scope:state.scope==='full'?'full':'core',expiresAt:state.expiresAt??null,
+    status:status&&shown,
+    book:active(book,'book')?{key:book.key,title:title(book),author:String(book.data?.author||'').slice(0,300),
+      progress:active(position,'progress')&&typeof position.data?.progress==='number'?position.data.progress:null,
+      finished:active(position,'progress')&&!!position.data?.finishedAt}:null,
+    inbox:{count:queue.length,titles:waiting.filter(row=>active(row,'book')).map(title)},
+    reading:status?.device?{today:seconds[0],week:seconds.reduce((a,b)=>a+b,0)}:null,
+  };
 }
 
 // OPDS passwords and ReadDevice credentials remain separate. Missing scopes are
@@ -125,14 +178,47 @@ async function dashboard(store,files,uid,body){
     today:{seconds:Math.round(seconds),highlights:highlightCount}};
 }
 
+// The device's reading time for one book on one day, stored as its own journal
+// record (the same per-device shape the apps write, see src/journal.ts), so it adds
+// to other devices' time. `seconds` is the day's total: repeating a send is harmless.
+async function recordReading(store,uid,book,body){
+  const now=Date.now(),{device,day,seconds,firstAt,lastAt,startProgress,endProgress}=body;
+  const midnight=typeof day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(day)?Date.parse(day+'T00:00:00Z'):NaN;
+  if(!Number.isFinite(midnight)||midnight>now+86400000||midnight<now-120*86400000)return {status:400,error:'Invalid reading day'};
+  if(typeof device!=='string'||!/^[a-f0-9]{16}$/.test(device))return {status:400,error:'Invalid device'};
+  if(!Number.isSafeInteger(seconds)||seconds<1||seconds>86400)return {status:400,error:'Invalid reading time'};
+  // 40 hours covers a local day in any time zone.
+  if(![firstAt,lastAt].every(t=>Number.isSafeInteger(t)&&Math.abs(t-midnight)<=40*3600000)||lastAt<firstAt)return {status:400,error:'Invalid reading interval'};
+  if(![startProgress,endProgress].every(p=>Number.isFinite(p)&&p>=0&&p<=1))return {status:400,error:'Invalid progress'};
+  const key=day+'|koreader-'+device,id=idFor('journal','*',key);
+  const stored=await store.item(uid,id);
+  const books={...(active(stored,'journal')?stored.data?.books:null)};
+  if(books[book.key]?.seconds>=seconds)return {accepted:0};
+  const d=book.data||{};
+  books[book.key]={id:book.key,title:String(d.title||'Untitled').slice(0,500),author:String(d.author||'').slice(0,300),
+    format:String(d.format||'epub'),seconds,firstAt,lastAt,startProgress,endProgress,sections:[]};
+  if(Object.keys(books).length>60)return {status:400,error:'Too many books for one day'};
+  const {results}=await store.push(uid,[{id,kind:'journal',book:'*',key,updatedAt:Math.max(now,(stored?.updatedAt||0)+1),data:{books}}]);
+  if(results[0].status!=='ok')return {status:503,error:'Reading time changed at the same moment; it will be sent again.'};
+  return {accepted:1};
+}
+
 function conflict(row){return {status:409,error:'A newer sync exists. Resolve the conflict before retrying.',conflict:progressView(row)};}
 
 export async function exchange(store,files,uid,body,scope='core'){
+  const saving=scope==='full'&&body?.status!==undefined?recordStatus(store,uid,body.status):null;
+  const result=await respond(store,files,uid,body,scope);
+  await saving;
+  return result;
+}
+
+async function respond(store,files,uid,body,scope){
   const full=scope==='full';
   if(body?.action==='dashboard'){
     if(!full)return fullRequired('dashboard access');
     return dashboard(store,files,uid,body);
   }
+  if(body?.action==='status')return full?{received:true}:fullRequired('Kindle status');
   if(body?.action==='downloaded'){
     if(!full)return fullRequired('download-queue changes');
     const book=await ownedBook(store,uid,body?.id);
@@ -143,8 +229,10 @@ export async function exchange(store,files,uid,body,scope='core'){
   if(!full&&body?.action==='push'&&Array.isArray(body.highlights)&&body.highlights.some(h=>h?.deleted)){
     return fullRequired('highlight deletion');
   }
+  if(!full&&(body?.action==='reading'||body?.finished!==undefined))return fullRequired('reading time and finished marks');
   const book=await ownedBook(store,uid,body?.id);
   if(!book)return {status:404,error:'Book not found'};
+  if(body.action==='reading')return recordReading(store,uid,book,body);
   const contentKey=book.key;
   const progressId=idFor('progress',contentKey);
   const current=await store.item(uid,progressId);
@@ -181,9 +269,15 @@ export async function exchange(store,files,uid,body,scope='core'){
       lastCfi='pdf-page-'+body.page;
     }else if(book.data.format!=='epub')lastCfi='scroll-'+progress.toFixed(4);
     if(body.location!==undefined&&(typeof body.location!=='string'||body.location.length>4096))return {status:400,error:'Invalid location'};
+    if(body.finished!==undefined&&typeof body.finished!=='boolean')return {status:400,error:'Invalid finished mark'};
     if(body.device!==undefined&&(typeof body.device!=='string'||body.device.length>128))return {status:400,error:'Invalid device'};
-    items.push({id:progressId,kind:'progress',key:'',book:contentKey,updatedAt:progressRevision?(body.updatedAt??now):now,
-      data:{lastCfi,progress,finishedAt:previous?.data?.finishedAt??null,
+    // The base revision already proved this follows the stored copy, so a Kindle clock
+    // that runs behind the other device must not turn it into a conflict.
+    const updatedAt=progressRevision?Math.max(body.updatedAt??now,(current?.updatedAt||0)+1):now;
+    // Without an explicit mark, an ordinary position push keeps whatever Read has.
+    const finishedAt=body.finished===undefined?previous?.data?.finishedAt??null:body.finished?previous?.data?.finishedAt??updatedAt:null;
+    items.push({id:progressId,kind:'progress',key:'',book:contentKey,updatedAt,
+      data:{lastCfi,progress,finishedAt,
         koreaderPosition:full&&typeof body.location==='string'?body.location:null,
         device:full&&typeof body.device==='string'?body.device:null}});
   }
@@ -290,7 +384,7 @@ export async function deviceDownload(store,files,uid,body,scope='core'){
   const filename=fileStem(d.title).slice(0,42).replace(/[\uD800-\uDBFF]$/,'')+'-read-'+book.id+'.'+ext;
   const base={status:200,contentType:mime,filename,disposition:disposition(filename)};
   if(convert){
-    try{return {...base,body:await articleEpub(book,found.stream)};}
+    try{return {...base,body:await articleEpub(book,found.stream,{images:body.images===true})};}
     catch{return {status:422,error:'Could not convert this article. Download the original format.'};}
   }
   if(d.format==='md'){

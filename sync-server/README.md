@@ -14,7 +14,7 @@ GET  /v1/items?book=<contentKey>   every live item for one book -> { items }
 POST /v1/feed                      new e-reader password       -> { token, user, path, expiresAt }
 GET  /v1/feed                      is one active?              -> { active, expiresAt }
 POST /v1/feed/revoke               stop the current one        -> { active: false }
-POST /v1/kindle                    pair/revoke a plugin or queue an article (Bearer auth)
+POST /v1/kindle                    pair/revoke a plugin, queue an article or read its status (Bearer auth)
 POST /v1/kindle/sync               dashboard, position and owned-highlight exchange (ReadDevice auth)
 POST /v1/kindle/download           stream one account-owned book (ReadDevice auth)
 GET  /opds/                        the library as an OPDS catalogue (KOReader), HTTP Basic auth
@@ -77,9 +77,25 @@ chapter identifies KOReader. It cannot edit or delete ordinary Read highlights.
 Revision mismatches return 409, deletes remain tombstones, and pulls include
 those tombstones so owned local marks can be removed safely.
 
+A full-pair position push may carry `finished: true` or `false` to set or clear
+the finished mark. Without it, the stored mark is kept.
+
+`action: "reading"` records the device's total seconds for one book on one local
+day as a journal item keyed `<day>|koreader-<device>`, in the same shape the apps
+write. The total only grows, so repeating a request is harmless.
+
+Any full-pair `/v1/kindle/sync` request may carry a `status` object (battery, storage,
+model, KOReader version, open book, page, downloads and blocked changes); `action:
+"status"` sends it alone. Only the latest one is kept, on the pairing record, with the
+server's time as the last connection. Saving it never fails the request it came with, and
+revoking the plugin clears it. The web app's Kindle page reads it with
+`POST /v1/kindle {action: "status", day}`, which also returns the pairing expiry, the
+inbox and the Kindle's reading time for that day and the last seven.
+
 With a full pair, `POST /v1/kindle/download` accepts a book-item ID, verifies that
 the item and file belong to the authenticated account, and streams the original file or converts
-Markdown/articles to EPUB through the service. It never redirects the device
+Markdown/articles to EPUB through the service. `images: true` also packs an article's
+pictures, using the guarded public-address fetch in `epub.mjs`. It never redirects the device
 credential to Cloud Storage. `action: "downloaded"` removes an item from the
 Send to Kindle queue only after the plugin has safely published its local file.
 

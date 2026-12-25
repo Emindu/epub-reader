@@ -123,6 +123,20 @@ function hashData(data: unknown): string {
 }
 
 const idCache = new Map<string, string>();
+export interface KindleOverview {
+  paired: boolean;
+  scope: 'full' | 'core';
+  expiresAt: number | null;
+  status: {
+    at: number; battery: number | null; charging: boolean; charged: boolean;
+    freeBytes: number | null; totalBytes: number | null; model: string | null; version: string | null;
+    page: number | null; pages: number | null; downloads: number | null; blocked: number | null;
+  } | null;
+  book: { key: string; title: string; author: string; progress: number | null; finished: boolean } | null;
+  inbox: { count: number; titles: string[] };
+  reading: { today: number; week: number } | null;
+}
+
 async function itemId(kind: string, book: string, key: string): Promise<string> {
   const name = `${kind}|${book}|${key}`;
   let id = idCache.get(name);
@@ -314,6 +328,11 @@ export class Sync {
 
   kindle(action: 'pair' | 'revoke' | 'send', book?: string, fullAccess = false) {
     return this.api('/v1/kindle', {action, book, fullAccess: action === 'pair' ? fullAccess : undefined});
+  }
+
+  /** What the paired Kindle last reported; `day` is today's local date, YYYY-MM-DD. */
+  kindleStatus(day: string): Promise<KindleOverview> {
+    return this.api('/v1/kindle', { action: 'status', day });
   }
 
   private async api(path: string, body?: unknown): Promise<any> {

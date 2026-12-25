@@ -19,12 +19,19 @@ local util = require("util")
 local State = require("readsync_state")
 local Highlights = require("readsync_highlights")
 local Downloads = require("readsync_download")
+local sha256 = require("ffi/sha2").sha256
 
 local Read = Widget:extend{name="readsync", is_doc_only=false}
 local HOST = "read-sync-82386277894.asia-south1.run.app"
 local CAFile
 local MAX_JSON = 4 * 1024 * 1024
 local MAX_DOWNLOAD = 128 * 1024 * 1024
+-- Longest time one page can count for, as in KOReader's own statistics.
+local MAX_PAGE_MS = 120000
+local KEEP_READING_MS = 90 * 86400000
+-- With nothing else to send, report the Kindle's status at most this often.
+local STATUS_MS = 300000
+local lastStatusAt = 0
 local nowMs = function() return math.floor(socket.gettime() * 1000) end
 
 local function dnsNames(certificate)
@@ -92,7 +99,7 @@ local function request(credential, path, body, options)
     local sink = options.sink
     local content
     if not sink then sink, content = responseSink(MAX_JSON) end
-    socketutil:set_timeout(10, options.timeout or 45)
+    socketutil:set_timeout(options.blockTimeout or 10, options.timeout or 45)
     -- Table-form LuaSocket requests return 1, HTTP code, headers, status line.
     -- pcall adds its own success flag before all four values.
     local ok, completed, code, headers = pcall(http.request, {
@@ -143,7 +150,7 @@ local function verifiedBytes(path, expected)
     return size
 end
 
-local function downloadFile(credential, id, temporary)
+local function downloadFile(credential, id, temporary, images)
     local file, err = io.open(temporary, "wb")
     if not file then return nil, nil, err end
     local size = 0
@@ -155,7 +162,9 @@ local function downloadFile(credential, id, temporary)
         if not ok then return nil, writeErr end
         return 1
     end
-    local ok, result = pcall(request, credential, "/v1/kindle/download", {id=id}, {sink=sink, timeout=120})
+    local ok, result = pcall(request, credential, "/v1/kindle/download", {id=id, images=images or nil},
+        -- The server collects the pictures before it sends the first byte.
+        {sink=sink, blockTimeout=images and 60 or nil, timeout=images and 240 or 120})
     if ok and result.status == 200 then pcall(require("ffi/util").fsyncOpenedFile, file) end
     file:close()
     if not ok then
@@ -224,6 +233,7 @@ function Read:init()
         local credential, account = self:credentials()
         if credential and self:automaticAllowed() and self.current.account == account then
             if self.settings.autoProgress then self:queueProgress(account) end
+            self:queueReading(account)
             self:flush(false)
         end
         self:schedulePeriodic()
@@ -299,14 +309,36 @@ function Read:position()
     return position
 end
 
+-- KOReader decodes a JSON null as a function, so check types and never just nil.
 local function remotePosition(body)
-    return {progress=tonumber(body.progress) or 0, page=body.page,
+    return {progress=type(body.progress) == "number" and body.progress or 0,
+        page=type(body.page) == "number" and body.page or nil,
         location=type(body.location) == "string" and body.location or nil}
 end
 
 local function samePosition(a, b)
     return math.abs((a.progress or 0)-(b.progress or 0)) < 0.0001
         and (a.page == b.page) and (a.location == b.location)
+end
+
+-- The same spot, allowing for how differently Read and KOReader count pages: a
+-- position from Read has no KOReader location and never matches to the decimal.
+function Read:samePlace(a, b)
+    if a.page and b.page then return a.page == b.page end
+    if a.location and a.location == b.location then return true end
+    local document = self.ui.document
+    local pages = document and type(document.info) == "table" and tonumber(document.info.number_of_pages) or 0
+    local margin = pages > 0 and math.min(0.1, 1.01/pages) or 0
+    return math.abs((a.progress or 0)-(b.progress or 0)) <= math.max(0.005, margin)
+end
+
+-- A new revision in Read is not always a new position: the apps save the position
+-- they received from this Kindle again. Only a real move elsewhere needs a question.
+function Read:remoteUnmoved(record, remote, position)
+    if type(remote.progress) ~= "number" then return true end
+    local known = record.synced or (not record.dirty and record["local"] and record["local"].progress)
+    if type(known) == "number" and math.abs(known-remote.progress) < 0.0005 then return true end
+    return self:samePlace(remotePosition(remote), position)
 end
 
 function Read:queueProgress(account, baseUpdatedAt, force)
@@ -318,8 +350,15 @@ function Read:queueProgress(account, baseUpdatedAt, force)
     if not force and not record.dirty and samePosition(record["local"] or {}, position) then return end
     local updatedAt = nowMs()
     local op = {kind="progress", id=id, progress=position.progress, page=position.page,
-        location=position.location, updatedAt=updatedAt,
+        location=position.location, updatedAt=updatedAt, finished=record.finished,
         baseUpdatedAt=baseUpdatedAt or record.baseUpdatedAt or 0}
+    if force then
+        record.dismissed = nil
+    elseif record.dismissed then
+        -- The user postponed this conflict. Keep the position here without asking again.
+        op.conflict, op.blockedReason = true, "Resolve the sync conflict before retrying."
+        op.remoteConflict = record.remoteConflict
+    end
     local queued, err = self.state:enqueue(account, op)
     if not queued then
         value.lastError = err
@@ -342,7 +381,11 @@ function Read:markPositionDirty()
     if not credential or self.current.account ~= account then return end
     local value = self.state:account(account)
     local record = value.progress[self.current.id] or {baseUpdatedAt=0, updatedAt=0}
-    record["local"] = self:position()
+    local position = self:position()
+    -- Opening a book also reports its page; that is not a move.
+    if not record.dirty and samePosition(record["local"] or {}, position) then return end
+    if not record.dirty and not record.synced and record["local"] then record.synced = record["local"].progress end
+    record["local"] = position
     record.updatedAt = nowMs()
     record.dirty = true
     value.progress[self.current.id] = record
@@ -354,7 +397,7 @@ end
 
 function Read:schedulePeriodic()
     if self.periodicScheduled or not self.current or not self:automaticAllowed() then return end
-    if not self.settings.autoProgress and not self.settings.autoHighlights then return end
+    if not self.settings.autoProgress and not self.settings.autoHighlights and not self.settings.autoReading then return end
     self.periodicScheduled = true
     Manager:scheduleIn(self.settings.periodicSeconds, self.periodicTask)
 end
@@ -373,6 +416,7 @@ end
 
 function Read:showProgressConflict(remote, account)
     if not self.current or self.current.account ~= account or type(remote) ~= "table" then return end
+    if self.conflictDialog then return end
     local id = self.current.id
     local value = self.state:account(account)
     local record = value.progress[id] or {baseUpdatedAt=0, updatedAt=0, dirty=false}
@@ -383,38 +427,49 @@ function Read:showProgressConflict(remote, account)
     end
     self.state:saveAccount(value)
     local localPosition = self:position()
+    local function percent(position) return math.floor((position.progress or 0)*100+0.5) end
     local dialog
+    local function postpone()
+        self.conflictDialog = nil
+        record.dismissed = remote.updatedAt or 0
+        record.remoteConflict = remote
+        self.state:saveAccount(value)
+    end
     dialog = ButtonDialog:new{
-        title="Read progress conflict",
-        text=string.format("Read: %d%%\nThis Kindle: %d%%\n\nChoose which position to keep. Backward movement happens only when you choose Use Read.",
-            math.floor((remote.progress or 0)*100+0.5), math.floor((localPosition.progress or 0)*100+0.5)),
+        title=string.format("Read progress conflict\n\nRead: %d%%\nThis Kindle: %d%%\n\nWhich position do you want to keep?",
+            percent(remotePosition(remote)), percent(localPosition)),
+        title_align="center",
+        tap_close_callback=postpone,
         buttons={
             {{
                 text="Use Read", callback=function()
+                    self.conflictDialog = nil
                     Manager:close(dialog)
                     if not self.current or self.current.id ~= id then return end
                     self.state:removeBookOperations(account, id, "progress")
                     self:applyPosition(remote)
                     value.progress[id] = {["local"]=remotePosition(remote), baseUpdatedAt=remote.updatedAt or 0,
-                        updatedAt=remote.updatedAt or 0, dirty=false}
+                        updatedAt=remote.updatedAt or 0, dirty=false, synced=remotePosition(remote).progress, done=type(remote.finishedAt) == "number"}
                     self.state:saveAccount(value)
                 end,
             },{
                 text="Keep Kindle", callback=function()
+                    self.conflictDialog = nil
                     Manager:close(dialog)
                     if not self.current or self.current.id ~= id then return end
                     record.conflict = nil
+                    record.synced = remotePosition(remote).progress
                     self:queueProgress(account, remote.updatedAt or 0, true)
                     self:flush(true)
                 end,
             }},
-            {{text="Cancel", callback=function()
+            {{text="Not now", callback=function()
                 Manager:close(dialog)
-                record.dismissed = remote.updatedAt or 0
-                self.state:saveAccount(value)
+                postpone()
             end}},
         },
     }
+    self.conflictDialog = dialog
     Manager:show(dialog)
 end
 
@@ -427,7 +482,9 @@ function Read:checkOpen(account, credential)
         return
     end
     if self.settings.autoHighlights then self:prepareHighlights(account) end
-    local ok, result = pcall(request, credential, "/v1/kindle/sync", {action="pull", id=id, includeHighlights=true})
+    local status = self:deviceStatus(account)
+    local ok, result = pcall(request, credential, "/v1/kindle/sync", {action="pull", id=id,
+        includeHighlights=true, status=status})
     if not ok then
         value.lastError = "Offline; changes remain queued."
         self.state:saveAccount(value)
@@ -441,21 +498,28 @@ function Read:checkOpen(account, credential)
         self.state:setStatus(account, "Sync unavailable; will retry after reconnect.")
         return
     end
+    if status then lastStatusAt = nowMs() end
     local body = result.body
     if self.settings.autoProgress then
         local record = value.progress[id] or {baseUpdatedAt=0, updatedAt=0, dirty=false}
+        if record.finished == nil then record.done = type(body.finishedAt) == "number" end
         if type(body.progress) == "number" then
             local remote = remotePosition(body)
             local localPosition = self:position()
-            local different = not samePosition(remote, localPosition)
-            local newRemote = (body.updatedAt or 0) ~= (record.baseUpdatedAt or 0)
-            if different and (newRemote or record.dirty) and record.dismissed ~= body.updatedAt and record.conflict ~= body.updatedAt then
-                self:showProgressConflict(body, account)
-            elseif not different then
+            if (body.updatedAt or 0) == (record.baseUpdatedAt or 0) or self:remoteUnmoved(record, body, localPosition) then
+                -- Nothing moved elsewhere. Drop any conflict left over from an echo and
+                -- send reading done here since the last sync.
+                local pending = record.dirty or record.finished ~= nil
+                self.state:removeBookOperations(account, id, "progress")
                 record.baseUpdatedAt = body.updatedAt or 0
-                if not record.dirty then record["local"] = localPosition end
+                record.synced = remote.progress
+                record.conflict, record.dismissed, record.remoteConflict = nil, nil, nil
+                if not pending then record["local"] = localPosition end
                 value.progress[id] = record
                 self.state:saveAccount(value)
+                if pending then self:queueProgress(account, nil, true) end
+            elseif record.dismissed ~= body.updatedAt then
+                self:showProgressConflict(body, account)
             end
         elseif record.dirty then
             self:queueProgress(account)
@@ -466,6 +530,239 @@ function Read:checkOpen(account, credential)
         self:queueMissingHighlights(account)
     end
     self.state:setStatus(account, "")
+end
+
+-- Reading time: the gap between page turns, capped so an abandoned page counts little.
+function Read:trackReading()
+    local last = self.lastActivity
+    if not self.current or not self.settings.autoReading or not self:automaticAllowed() then
+        self.lastActivity = nil
+        return
+    end
+    -- Not started, or asleep: onReaderReady and onResume start the clock.
+    if not last then return end
+    local now = nowMs()
+    self.lastActivity = now
+    if now <= last then return end
+    local value = self.state:account(self.current.account)
+    local day = os.date("%Y-%m-%d", math.floor(last/1000))
+    local key = self.current.id.."|"..day
+    local reader = self.ui.paging or self.ui.rolling
+    local progress = reader and tonumber(reader:getLastPercent()) or 0
+    local entry = value.reading[key]
+    if not entry then
+        entry = {id=self.current.id, day=day, ms=0, firstAt=last, startProgress=progress}
+        value.reading[key] = entry
+    end
+    local spent = math.min(now-last, MAX_PAGE_MS)
+    entry.ms = entry.ms + spent
+    entry.lastAt = last + spent
+    entry.endProgress = progress
+    entry.dirty = true
+end
+
+local function blockedOperations(value)
+    local rows = {}
+    for _, op in ipairs(value.queue) do
+        if op.conflict or op.blockedReason then rows[#rows+1] = op end
+    end
+    return rows
+end
+
+function Read:deviceId(value)
+    if value.device == "" then
+        value.device = sha256(table.concat({value.account, tostring(nowMs()), tostring({}), tostring(math.random())}, "|")):sub(1, 16)
+    end
+    return value.device
+end
+
+-- Battery, storage and the open book, for the Kindle page in Read. Each value is read
+-- on its own: a device that cannot report one leaves it out.
+function Read:deviceStatus(account)
+    if not self.settings.shareStatus or not self:fullAccess() then return nil end
+    local value = self.state:account(account)
+    local downloads = 0
+    for _ in pairs(value.downloads) do downloads = downloads + 1 end
+    local status = {device=self:deviceId(value), downloads=downloads, blocked=#blockedOperations(value)}
+    local function whole(number)
+        number = tonumber(number)
+        return number and number >= 0 and number < 1e15 and math.floor(number) or nil
+    end
+    pcall(function()
+        local Device = require("device")
+        status.model = type(Device.model) == "string" and Device.model or nil
+        local power = Device:getPowerDevice()
+        status.battery = whole(power:getCapacity())
+        status.charging = power:isCharging() == true
+        status.charged = power:isCharged() == true
+    end)
+    pcall(function()
+        local revision = require("version"):getCurrentRevision()
+        status.version = type(revision) == "string" and revision:sub(1, 60) or nil
+    end)
+    pcall(function()
+        local disk = util.diskUsage(Storage:getDataDir())
+        status.freeBytes, status.totalBytes = whole(disk.available), whole(disk.total)
+    end)
+    if self.current and self.current.account == account then
+        status.book = self.current.id
+        pcall(function()
+            status.page, status.pages = whole(self.ui:getCurrentPage()), whole(self.ui.document:getPageCount())
+        end)
+    end
+    return status
+end
+
+-- Each operation carries the day's total so far, so a repeated send cannot count twice.
+function Read:queueReading(account)
+    local value = self.state:account(account)
+    self:deviceId(value)
+    for key, entry in pairs(value.reading) do
+        local seconds = math.floor((entry.ms or 0)/1000)
+        if entry.dirty and seconds >= 1 then
+            local op, err = self.state:enqueue(account, {kind="reading", id=entry.id, day=entry.day, device=value.device,
+                seconds=seconds, firstAt=entry.firstAt, lastAt=entry.lastAt, startProgress=entry.startProgress,
+                endProgress=entry.endProgress, updatedAt=nowMs()})
+            if op then entry.dirty = false else value.lastError = err end
+        elseif not entry.dirty and (entry.lastAt or 0) < nowMs() - KEEP_READING_MS then
+            value.reading[key] = nil
+        end
+    end
+    self.state:saveAccount(value)
+end
+
+-- KOReader's own "finished" mark, or nil when it cannot be read.
+function Read:kindleStatus()
+    local settings = self.ui.doc_settings
+    if not settings or not settings.readSetting then return nil end
+    local ok, summary = pcall(settings.readSetting, settings, "summary")
+    if not ok then return nil end
+    return type(summary) == "table" and summary.status == "complete"
+end
+
+-- A book finished through KOReader's own menus is finished in Read too.
+function Read:adoptKindleStatus(account)
+    if not self.settings.autoProgress then return end
+    local status = self:kindleStatus()
+    if status == nil or self.statusAtOpen == nil or status == self.statusAtOpen then return end
+    self.statusAtOpen = status
+    if status ~= self:currentFinished() then self:queueFinished(account, status) end
+end
+
+function Read:queueFinished(account, finished)
+    local value = self.state:account(account)
+    local record = value.progress[self.current.id] or {baseUpdatedAt=0, updatedAt=0, dirty=false}
+    record.finished, record.done = finished, finished
+    value.progress[self.current.id] = record
+    return self:queueProgress(account, nil, true)
+end
+
+-- "book" is a dashboard row. The local answer wins until Read has a newer one.
+function Read:isFinished(value, book)
+    local record = value.progress[book.id]
+    local remote = type(book.progress) == "table" and book.progress or {}
+    if record and record.done ~= nil and (record.finished ~= nil
+        or (record.baseUpdatedAt or 0) >= (tonumber(remote.updatedAt) or 0)) then return record.done end
+    return type(remote.finishedAt) == "number"
+end
+
+function Read:currentFinished()
+    if not self.current then return false end
+    local value = self.state:account(self.current.account)
+    local record = value.progress[self.current.id]
+    if record and record.done ~= nil then return record.done end
+    local dashboard = type(value.dashboard) == "table" and value.dashboard or {}
+    for _, book in ipairs(type(dashboard.books) == "table" and dashboard.books or {}) do
+        if type(book) == "table" and book.id == self.current.id then return self:isFinished(value, book) end
+    end
+    return false
+end
+
+-- Returns true once the change is saved here, even if it still has to be sent.
+function Read:markFinished(finished, quiet)
+    local credential, account = self:credentials()
+    if not credential or not self.current or self.current.account ~= account or not self:automaticAllowed() then
+        info("Open a book downloaded from the Read dashboard with full pairing first.")
+        return false
+    end
+    local op, err = self:queueFinished(account, finished)
+    if not op then
+        info(err or "Could not save this change.")
+        return false
+    end
+    local status = self.ui.status
+    if status and status.markBook and self:kindleStatus() == not finished then pcall(status.markBook, status) end
+    self.statusAtOpen = self:kindleStatus()
+    self:flush(true)
+    -- A newer position in Read: its dialog is on screen and must be answered first.
+    if op.conflict then return false end
+    if not quiet then
+        local text = finished and "Marked as finished." or "Marked as unread."
+        for _, queued in ipairs(self.state:account(account).queue) do
+            if queued == op then text = text.." It will reach Read at the next sync." end
+        end
+        info(text)
+    end
+    return true
+end
+
+-- The next unfinished article: one already on this Kindle first, then the inbox.
+function Read:nextArticle(account)
+    local value = self.state:account(account)
+    local dashboard = type(value.dashboard) == "table" and value.dashboard or {}
+    local waiting
+    for _, book in ipairs(type(dashboard.books) == "table" and dashboard.books or {}) do
+        if type(book) == "table" and book.article and book.id ~= self.current.id and not self:isFinished(value, book) then
+            if self:localBookPath(account, book.id) then return book end
+            if not waiting and book.queued and Network:isOnline() then waiting = book end
+        end
+    end
+    return waiting
+end
+
+-- Replaces KOReader's end-of-document pop-up for Read downloads only. Any other
+-- end-of-document action the user picked in KOReader is left alone.
+function Read:hookEndOfBook()
+    local status = self.ui.status
+    if not status or type(status.onEndOfBook) ~= "function" or status.readsyncHooked then return end
+    local original = status.onEndOfBook
+    status.readsyncHooked = true
+    status.onEndOfBook = function(module, ...)
+        local settings = rawget(_G, "G_reader_settings")
+        local action = settings and settings:readSetting("end_document_action") or "pop-up"
+        if action ~= "pop-up" or not self.current or not self:automaticAllowed() then return original(module, ...) end
+        if settings and settings:isTrue("end_document_auto_mark") and not self:currentFinished() then
+            if not self:markFinished(true, true) then return end
+        end
+        self:showEndOfBook(function() original(module) end)
+    end
+end
+
+function Read:showEndOfBook(more)
+    local account = self.current.account
+    local finished = self:currentFinished()
+    local following = self:nextArticle(account)
+    local dialog
+    local function button(text, callback)
+        return {{text=text, callback=function()
+            Manager:close(dialog)
+            callback()
+        end}}
+    end
+    local buttons = {button(finished and "Mark as unread" or "Mark as finished", function() self:markFinished(not finished) end)}
+    if following then
+        buttons[#buttons+1] = button(finished and "Open next article" or "Finish and open next article", function()
+            if finished or self:markFinished(true, true) then self:manualDownload(following, account, true) end
+        end)
+    end
+    buttons[#buttons+1] = button("More options", more)
+    buttons[#buttons+1] = button("Cancel", function() end)
+    dialog = ButtonDialog:new{
+        title="You've reached the end."..(following and "\nNext: "..util.fixUtf8(tostring(following.title or "Article"):sub(1, 80), "") or ""),
+        title_align="center",
+        buttons=buttons,
+    }
+    Manager:show(dialog)
 end
 
 function Read:annotations()
@@ -605,6 +902,8 @@ function Read:flush(manual)
     end
     self.busy = true
     local ok, message = true, nil
+    -- The status travels with the first change, so it costs no request of its own.
+    local status = self:deviceStatus(account)
     local snapshot = {}
     for index, op in ipairs(value.queue) do snapshot[index] = op end
     for _, op in ipairs(snapshot) do
@@ -641,27 +940,43 @@ function Read:flush(manual)
             local body
             if op.kind == "progress" then
                 body = {action="push", id=op.id, progress=op.progress, page=op.page,
-                    location=op.location, baseUpdatedAt=op.baseUpdatedAt, updatedAt=op.updatedAt}
+                    location=op.location, finished=op.finished, baseUpdatedAt=op.baseUpdatedAt, updatedAt=op.updatedAt}
             elseif op.kind == "highlight" then
                 body = {action="push", id=op.id, highlights={op.mark}}
+            elseif op.kind == "reading" then
+                body = {action="reading", id=op.id, device=op.device, day=op.day, seconds=op.seconds,
+                    firstAt=op.firstAt, lastAt=op.lastAt, startProgress=op.startProgress, endProgress=op.endProgress}
             else
                 ok, message = false, "Unknown queued operation; nothing was sent."
                 deferBlocked(self, value, index, op, message, false)
                 break
             end
+            body.status = status
             local sent, result = pcall(request, credential, "/v1/kindle/sync", body)
+            if sent and result.status == 409 and op.kind == "progress" then
+                local remote = type(result.body) == "table" and result.body.conflict
+                local record = value.progress[op.id] or {}
+                if type(remote) == "table" and self:remoteUnmoved(record, remote, op) then
+                    op.baseUpdatedAt = tonumber(remote.updatedAt) or 0
+                    record.baseUpdatedAt, body.baseUpdatedAt = op.baseUpdatedAt, op.baseUpdatedAt
+                    sent, result = pcall(request, credential, "/v1/kindle/sync", body)
+                end
+            end
             if not sent then
                 self.state:setStatus(account, "Sync unavailable; will retry after reconnect.")
                 ok, message = false, "Sync unavailable; queued changes were kept."
                 break
             end
+            if result.status < 500 and status then status, lastStatusAt = nil, nowMs() end
             if result.status == 200 and result.body and not result.body.error then
                 if op.kind == "progress" then
                     local record = value.progress[op.id] or {}
                     record.baseUpdatedAt = result.body.updatedAt or op.updatedAt
                     record["local"] = {progress=op.progress, page=op.page, location=op.location}
                     if record.updatedAt == op.updatedAt then record.dirty = false end
-                    record.conflict = nil
+                    if record.finished == op.finished then record.finished = nil end
+                    record.synced = op.progress
+                    record.conflict, record.dismissed, record.remoteConflict = nil, nil, nil
                     value.progress[op.id] = record
                 elseif op.kind == "highlight" then
                     local mark = result.body.marks and result.body.marks[1]
@@ -699,16 +1014,13 @@ function Read:flush(manual)
         value.lastError = message or "Some operations are blocked; other changes were processed."
         self.state:saveAccount(value)
     end
+    -- A failed send above sets nextRetryAt; there is no point in trying again now.
+    if status and value.nextRetryAt <= nowMs() and (manual or math.abs(nowMs()-lastStatusAt) >= STATUS_MS) then
+        lastStatusAt = nowMs()
+        pcall(request, credential, "/v1/kindle/sync", {action="status", status=status})
+    end
     self.busy = false
     return ok, message
-end
-
-local function blockedOperations(value)
-    local rows = {}
-    for _, op in ipairs(value.queue) do
-        if op.conflict or op.blockedReason then rows[#rows+1] = op end
-    end
-    return rows
 end
 
 function Read:showBlockedOperations(account)
@@ -759,6 +1071,9 @@ function Read:showOperationResolution(account, op)
                 if op.kind == "download" then
                     removed, message = Downloads.discard(self, op, value, account, self.settings.downloadDir)
                 else
+                    if op.kind == "progress" and value.progress[op.id] then
+                        value.progress[op.id].finished, value.progress[op.id].done = nil, nil
+                    end
                     self.state:removeOperation(account, op)
                     removed, message = true, "Blocked local operation removed."
                 end
@@ -776,7 +1091,7 @@ function Read:refreshDashboard(account, credential)
         self.state:setStatus(account, "Offline. Connect Wi-Fi and reopen Read dashboard.")
         return self.state:account(account).dashboard
     end
-    local body = {action="dashboard"}
+    local body = {action="dashboard", status=self:deviceStatus(account)}
     for key, value in pairs(dayRequest()) do body[key] = value end
     local ok, result = pcall(request, credential, "/v1/kindle/sync", body)
     if not ok or result.status ~= 200 or type(result.body) ~= "table" or type(result.body.books) ~= "table" or result.body.error then
@@ -786,6 +1101,7 @@ function Read:refreshDashboard(account, credential)
         self.state:setStatus(account, "Dashboard unavailable. "..reason)
         return self.state:account(account).dashboard
     end
+    if body.status then lastStatusAt = nowMs() end
     local value = self.state:account(account)
     value.dashboard = result.body
     self.state:saveAccount(value)
@@ -849,7 +1165,8 @@ function Read:download(op, account, credential)
         self.downloadCounter = self.downloadCounter + 1
         temporary = directory:gsub("/$", "").."/.readsync-"..account:sub(1, 12).."-"..op.id.."-"..tostring(nowMs()).."-"..tostring(self.downloadCounter)..".tmp"
     until not lfs.attributes(temporary)
-    local downloaded, bytes, statusOrErr = downloadFile(credential, op.id, temporary)
+    local downloaded, bytes, statusOrErr = downloadFile(credential, op.id, temporary,
+        self.settings.articleImages and book.article == true)
     if downloaded ~= true then return nil, bytes, statusOrErr end
     -- Prefer a same-directory hard link; FAT uses the verified folder fallback.
     local linked, linkErr = false, nil
@@ -897,7 +1214,7 @@ function Read:openLocalBook(account, id)
     end)
 end
 
-function Read:manualDownload(book, expectedAccount)
+function Read:manualDownload(book, expectedAccount, openAfter)
     local credential, account = self:credentials()
     if not credential then return info("Pair this Kindle in Read Sync settings.") end
     if expectedAccount and expectedAccount ~= account then return info("Pairing changed. Reopen the Read dashboard.") end
@@ -909,7 +1226,7 @@ function Read:manualDownload(book, expectedAccount)
     -- Acknowledgement can fail after the file is already safely published.
     if not self:localBookPath(account, book.id) then return info(message or "Download queued; sync when online.") end
     if not book.article then return info("Download complete.") end
-    if self.settings.autoOpenArticles then return self:openLocalBook(account, book.id) end
+    if openAfter or self.settings.autoOpenArticles then return self:openLocalBook(account, book.id) end
     Manager:show(ConfirmBox:new{
         text="Download complete.\n\n"..tostring(book.title or "Article"),
         ok_text="Read now", cancel_text="Later",
@@ -934,7 +1251,7 @@ function Read:exchange(push)
             self:applyPosition(result.body)
             local value = self.state:account(account)
             value.progress[identity.id] = {["local"]=remotePosition(result.body), baseUpdatedAt=result.body.updatedAt or 0,
-                updatedAt=result.body.updatedAt or 0, dirty=false}
+                updatedAt=result.body.updatedAt or 0, dirty=false, synced=result.body.progress}
             self.state:saveAccount(value)
         end
         if self:fullAccess() then self:applyHighlights(result.body.highlights or {}, account) end
@@ -1015,7 +1332,8 @@ function Read:showBookList(mode, account)
         if include then
             local percent = progressPercent(book)
             local progress = percent and string.format(" · %d%%", percent) or ""
-            local state = record and " · downloaded" or book.queued and " · inbox" or ""
+            local state = (self:isFinished(value, book) and " · finished" or "")
+                ..(record and " · downloaded" or book.queued and " · inbox" or "")
             items[#items+1] = {text=tostring(book.title)..progress..state, callback=function()
                 self:manualDownload(book, account)
             end}
@@ -1131,6 +1449,22 @@ function Read:settingsItems()
                 self.settings.autoHighlights = not self.settings.autoHighlights
                 self.state:saveSettings()
             end, keep_menu_open=true},
+        {text_func=function() return "Kindle reading time in Read journal: "..(self.settings.autoReading and "on" or "off") end,
+            callback=function()
+                self.settings.autoReading = not self.settings.autoReading
+                self.lastActivity = self.settings.autoReading and self.current and nowMs() or nil
+                self.state:saveSettings()
+            end, keep_menu_open=true},
+        {text_func=function() return "Pictures in article downloads: "..(self.settings.articleImages and "on" or "off") end,
+            callback=function()
+                self.settings.articleImages = not self.settings.articleImages
+                self.state:saveSettings()
+            end, keep_menu_open=true},
+        {text_func=function() return "Kindle status on Read's Kindle page: "..(self.settings.shareStatus and "on" or "off") end,
+            callback=function()
+                self.settings.shareStatus = not self.settings.shareStatus
+                self.state:saveSettings()
+            end, keep_menu_open=true},
         {text="Download queued articles now", callback=function()
             local credential, account = self:credentials()
             if not credential then return info("Pair this Kindle first.") end
@@ -1157,6 +1491,9 @@ function Read:addToMainMenu(menuItems)
     menuItems.readsync = {text="Read sync", sub_item_table={
         {text="Read dashboard", callback=function() self:showDashboard() end},
         {text="Sync now", callback=function() self:flush(true) end},
+        {text_func=function() return self:currentFinished() and "Mark as unread" or "Mark as finished" end,
+            enabled_func=function() return self.current ~= nil and self:automaticAllowed() == true end,
+            callback=function() self:markFinished(not self:currentFinished()) end},
         {text="Settings", sub_item_table=self:settingsItems()},
         {text="Load position from Read", enabled_func=function() return self.ui.document ~= nil end,
             callback=function()
@@ -1174,7 +1511,11 @@ end
 function Read:onReaderReady()
     local credential, account = self:credentials()
     self.current = credential and self:identity(account) or nil
+    self.lastActivity = nil
     if self.current and self:automaticAllowed() then
+        if self.settings.autoReading then self.lastActivity = nowMs() end
+        self.statusAtOpen = self:kindleStatus()
+        self:hookEndOfBook()
         self:schedulePeriodic()
         if self.settings.autoProgress or self.settings.autoHighlights then
             Manager:nextTick(function()
@@ -1185,10 +1526,12 @@ function Read:onReaderReady()
 end
 
 function Read:onPageUpdate()
+    self:trackReading()
     self:markPositionDirty()
 end
 
 function Read:onPosUpdate()
+    self:trackReading()
     self:markPositionDirty()
 end
 
@@ -1196,14 +1539,35 @@ function Read:onCloseDocument()
     if self.current and self:automaticAllowed() then
         local credential, account = self:credentials()
         if credential and self.current.account == account then
+            self:trackReading()
+            self:queueReading(account)
+            self:adoptKindleStatus(account)
             if self.settings.autoProgress then self:queueProgress(account) end
             self:flush(false)
         end
+    end
+    self.lastActivity = nil
+    if self.conflictDialog then
+        Manager:close(self.conflictDialog)
+        self.conflictDialog = nil
     end
     if self.progressScheduled then Manager:unschedule(self.progressTask) end
     if self.periodicScheduled then Manager:unschedule(self.periodicTask) end
     self.progressScheduled, self.periodicScheduled = false, false
     self.current = nil
+end
+
+-- Sleeping is not reading. Only save here: the network may already be going down.
+function Read:onSuspend()
+    if not self.current then return end
+    self:trackReading()
+    self.lastActivity = nil
+    local credential, account = self:credentials()
+    if credential and self.current.account == account then self:queueReading(account) end
+end
+
+function Read:onResume()
+    if self.current and self:automaticAllowed() and self.settings.autoReading then self.lastActivity = nowMs() end
 end
 
 function Read:onNetworkConnected()

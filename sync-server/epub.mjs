@@ -113,7 +113,7 @@ export function imageType(b) {
   return null;
 }
 
-function dataUrlImage(src) {
+export function dataUrlImage(src) {
   const m = /^data:image\/[a-z+.-]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(src);
   if (!m) return null;
   const bytes = Buffer.from(m[1], 'base64');

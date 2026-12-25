@@ -28,6 +28,18 @@ function accept(stored, incoming) {
   return !stored || incoming.updatedAt > stored.updatedAt;
 }
 
+/**
+ * True when an app saves back the position a Kindle just sent. The apps keep only the
+ * shared fields, so to them the Kindle's record looks changed. Writing it would drop the
+ * exact Kindle location and make the Kindle see a newer position from somewhere else.
+ */
+function kindleEcho(stored, item) {
+  if (!stored || stored.deleted || item.deleted || stored.kind !== 'progress' || item.kind !== 'progress') return false;
+  const a = stored.data, b = item.data;
+  return !!a && !!b && 'koreaderPosition' in a && !('koreaderPosition' in b) &&
+    (a.lastCfi ?? null) === (b.lastCfi ?? null) && a.progress === b.progress && (a.finishedAt ?? null) === (b.finishedAt ?? null);
+}
+
 function toStored(item, seq) {
   return {
     id: item.id,
@@ -118,7 +130,9 @@ export class MemoryStore {
     const results = [];
     for (const item of items) {
       const stored = u.items.get(item.id);
-      if (accept(stored, item)) {
+      if (kindleEcho(stored, item)) {
+        results.push({ id: item.id, status: 'ok' });
+      } else if (accept(stored, item)) {
         u.items.set(item.id, toStored(item, ++u.seq));
         results.push({ id: item.id, status: 'ok' });
       } else {
@@ -249,7 +263,9 @@ export class FirestoreStore {
       const results = [];
       items.forEach((item, n) => {
         const stored = snaps[n].exists ? snaps[n].data() : null;
-        if (accept(stored, item)) {
+        if (kindleEcho(stored, item)) {
+          results.push({ id: item.id, status: 'ok' });
+        } else if (accept(stored, item)) {
           tx.set(refs[n], toStored(item, ++seq));
           results.push({ id: item.id, status: 'ok' });
         } else {

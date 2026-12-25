@@ -10,6 +10,9 @@ local DEFAULT_SETTINGS = {
     autoOpenArticles = false,
     autoProgress = true,
     autoHighlights = true,
+    autoReading = true,
+    articleImages = true,
+    shareStatus = true,
     downloadDir = nil,
     downloadAccount = false,
     periodicSeconds = 300,
@@ -69,6 +72,9 @@ function State:settings()
     value.autoOpenArticles = value.autoOpenArticles == true
     value.autoProgress = value.autoProgress ~= false
     value.autoHighlights = value.autoHighlights ~= false
+    value.autoReading = value.autoReading ~= false
+    value.articleImages = value.articleImages ~= false
+    value.shareStatus = value.shareStatus ~= false
     value.periodicSeconds = math.max(60, tonumber(value.periodicSeconds) or 300)
     if type(value.downloadDir) ~= "string" or value.downloadDir == "" then value.downloadDir = nil end
     if type(value.downloadAccount) ~= "string" or not value.downloadAccount:match("^%x+$") or #value.downloadAccount ~= 64 then
@@ -109,6 +115,10 @@ function State:blankAccount(account)
         downloads = {},
         progress = {},
         highlights = {},
+        -- Reading time by "<book id>|<local day>", and the id it is reported under.
+        -- Both live in this file: losing one without the other would miscount.
+        reading = {},
+        device = "",
         dashboard = nil,
         lastSyncAt = 0,
         lastError = "",
@@ -131,6 +141,8 @@ function State:account(account)
     value.downloads = type(value.downloads) == "table" and value.downloads or {}
     value.progress = type(value.progress) == "table" and value.progress or {}
     value.highlights = type(value.highlights) == "table" and value.highlights or {}
+    value.reading = type(value.reading) == "table" and value.reading or {}
+    value.device = type(value.device) == "string" and value.device or ""
     self.accounts[account] = value
     return value
 end
@@ -141,7 +153,7 @@ function State:saveAccount(account)
 end
 
 local function operationKey(op)
-    return table.concat({op.kind or "", op.id or "", op.mark and op.mark.markId or ""}, "|")
+    return table.concat({op.kind or "", op.id or "", op.mark and op.mark.markId or op.day or ""}, "|")
 end
 
 local function sameOperation(a, b)

@@ -292,7 +292,7 @@ currentProgress, currentLocation = 0.7, "/local"
 respond(200, {progress=0.2, location="/remote", updatedAt=50, highlights={}})
 plugin:checkOpen(account, credential)
 local dialog = shown[#shown]
-assert(dialog and dialog.title == "Read progress conflict" and #events == 0)
+assert(dialog and dialog.title:match("^Read progress conflict") and dialog.title:match("Read: 20%%\nThis Kindle: 70%%") and #events == 0)
 findButton(dialog, "Use Read").callback()
 assert(events[#events].name == "GotoXPointer" and events[#events].value == "/remote")
 
@@ -682,4 +682,278 @@ respond(200, nil, "EPUB-BYTES", {["content-length"]="10"})
 respond(200, {removed=true})
 nullMenu[3].callback()
 assert(plugin.state:account(account).downloads[nullBooks[3].id], "menu callback must still work for a null-progress row")
-print("KOReader sync, FAT recovery, Read now, Later, offline reopen, auto-open and quiet background downloads passed")
+
+-- Pictures are requested for articles only, and only while the setting is on.
+reset()
+local function requestedImages(id, article)
+    local book = {id=string.rep(id, 64), title="Pictures "..id..tostring(article), article=article, queued=true, extension="epub"}
+    respond(200, nil, "EPUB-BYTES")
+    respond(200, {removed=true})
+    local from = #calls
+    assert(plugin:download({kind="download", id=book.id, book=book, manual=true, account=account}, account, credential))
+    return calls[from+1].body.images
+end
+assert(plugin.settings.articleImages and requestedImages("a", true) == true)
+assert(requestedImages("b", false) == nil)
+plugin.settings.articleImages = false
+assert(requestedImages("c", true) == nil)
+plugin.settings.articleImages = true
+
+-- Reading time: capped per page, paused by sleep, split by day, sent as a running total.
+local realTime = socket.gettime
+local clock = os.time{year=2026, month=3, day=4, hour=12}
+socket.gettime = function() return clock end
+reset()
+plugin.settings.autoProgress, plugin.settings.autoHighlights = false, false
+local readingId = string.rep("6", 64)
+useAutomatic(readingId)
+plugin:onReaderReady()
+assert(plugin.periodicScheduled, "reading time alone keeps the periodic sync")
+clock = clock + 30
+plugin:onPageUpdate()
+clock = clock + 3600
+plugin:onPageUpdate()
+clock = clock + 10
+plugin:onSuspend()
+local readingState = plugin.state:account(account)
+assert(#calls == 0 and #readingState.queue == 1, "sleep saves without using the network")
+assert(readingState.queue[1].seconds == 160 and readingState.queue[1].day == "2026-03-04")
+clock = clock + 7200
+plugin:onPageUpdate()
+plugin:onResume()
+clock = clock + 20
+plugin:onPageUpdate()
+respond(200, {accepted=1})
+plugin.periodicTask()
+local sent = calls[#calls].body
+assert(sent.action == "reading" and sent.id == readingId and sent.seconds == 180 and #sent.device == 16)
+assert(#readingState.queue == 0 and State.new(settingsDir):account(account).device == sent.device)
+local quiet = #calls
+plugin.periodicTask()
+assert(#calls == quiet, "nothing new is not sent again")
+clock = os.time{year=2026, month=3, day=5, hour=9}
+plugin:onResume()
+clock = clock + 5
+plugin:onCloseDocument()
+assert(calls[#calls].body.day == "2026-03-05" and calls[#calls].body.seconds == 5 and plugin.lastActivity == nil)
+plugin.settings.autoReading = false
+useAutomatic(readingId)
+plugin:onReaderReady()
+clock = clock + 50
+quiet = #calls
+plugin:onCloseDocument()
+assert(#calls == quiet)
+plugin.settings.autoReading = true
+socket.gettime = realTime
+
+-- Finishing: replaces the end pop-up, stays in step with KOReader, opens the next article.
+reset()
+opened = {}
+plugin.settings.autoOpenArticles = false
+local summary, originals = {status="reading"}, 0
+package.loaded["apps/reader/readerui"].showReader = function(_, path) opened[#opened+1] = path end
+plugin.ui.doc_settings.readSetting = function(_, key) return key == "summary" and summary or nil end
+plugin.ui.status = {
+    onEndOfBook=function() originals = originals + 1 end,
+    markBook=function() summary.status = summary.status == "complete" and "reading" or "complete" end,
+}
+local doneId, nextId, laterId = string.rep("b", 63).."1", string.rep("b", 63).."2", string.rep("b", 63).."3"
+local function row(id, title, extra)
+    local item = {id=id, title=title, article=true, queued=true, extension="epub", progress=nullFn}
+    for key, field in pairs(extra or {}) do item[key] = field end
+    return item
+end
+useAutomatic(doneId)
+local finishState = plugin.state:account(account)
+finishState.dashboard = {books={row(doneId, "This"), row(laterId, "Read already", {progress={progress=1, updatedAt=5, finishedAt=5}}),
+    row(nextId, "Next one")}}
+plugin.settings.autoReading = false
+respond(200, {progress=currentProgress, location=currentLocation, updatedAt=10, finishedAt=nullFn, highlights={}})
+plugin:onReaderReady()
+plugin.ui.status:onEndOfBook()
+local ending = shown[#shown]
+assert(originals == 0 and ending.title:match("Next: Next one"))
+findButton(ending, "More options").callback()
+assert(originals == 1)
+respond(200, {updatedAt=20})
+respond(200, nil, "EPUB-BYTES")
+respond(200, {removed=true})
+findButton(ending, "Finish and open next article").callback()
+local finishCall
+for _, call in ipairs(calls) do if call.body.finished ~= nil then finishCall = call.body end end
+assert(finishCall.finished == true and finishCall.id == doneId and finishCall.baseUpdatedAt == 10)
+assert(summary.status == "complete" and #opened == 1 and opened[1]:find(nextId, 1, true))
+assert(finishState.progress[doneId].finished == nil and plugin:currentFinished())
+plugin:showBookList("library", account)
+assert(shown[#shown].item_table[1].text:match("finished"))
+plugin:onPageUpdate()
+plugin.progressTask()
+assert(calls[#calls].body.finished == nil, "later positions leave the mark alone")
+
+-- Offline marks wait in the queue; a later position keeps them; undo works.
+Network.online = false
+assert(plugin:markFinished(false))
+assert(shown[#shown].text:match("next sync") and summary.status == "reading")
+plugin:queueProgress(account, nil, true)
+assert(#finishState.queue == 1 and finishState.queue[1].finished == false)
+Network.online = true
+respond(200, {updatedAt=30})
+assert(plugin:flush(true) and calls[#calls].body.finished == false and not plugin:currentFinished())
+
+-- A mark made in KOReader's own menus is sent on close.
+summary.status = "complete"
+respond(200, {updatedAt=40})
+plugin:onCloseDocument()
+assert(calls[#calls].body.finished == true and finishState.progress[doneId].done)
+
+-- A newer position in Read is asked about before the next article opens.
+reset()
+opened, summary.status = {}, "reading"
+useAutomatic(doneId)
+plugin.state:account(account).dashboard = {books={row(nextId, "Next one")}}
+plugin.statusAtOpen = false
+respond(409, {error="newer", conflict={progress=0.9, updatedAt=99, finishedAt=nullFn}})
+plugin:showEndOfBook(function() end)
+findButton(shown[#shown], "Finish and open next article").callback()
+assert(#opened == 0 and shown[#shown].title:match("^Read progress conflict"))
+respond(200, {updatedAt=100})
+findButton(shown[#shown], "Keep Kindle").callback()
+assert(calls[#calls].body.finished == true and calls[#calls].body.baseUpdatedAt == 99)
+assert(#plugin.state:account(account).queue == 0 and plugin:currentFinished())
+
+-- Other end-of-document actions, legacy files and core pairs keep KOReader's behaviour.
+_G.G_reader_settings = {readSetting=function() return "next_file" end, isTrue=function() return false end}
+originals = 0
+plugin.ui.status:onEndOfBook()
+_G.G_reader_settings = nil
+plugin.pairScope = "core"
+plugin.ui.status:onEndOfBook()
+assert(originals == 2)
+
+-- Conflicts: only a real move elsewhere asks, and each one asks once.
+local function conflicts()
+    local count = 0
+    for _, widget in ipairs(shown) do if widget.title and widget.title:match("^Read progress conflict") then count = count + 1 end end
+    return count
+end
+local function reopen(remote)
+    remote.highlights, remote.page = {}, nullFn
+    respond(200, remote)
+    plugin:onReaderReady()
+end
+reset()
+plugin.settings.autoReading = false
+local echoId = string.rep("c", 63).."1"
+useAutomatic(echoId)
+local echoState = plugin.state:account(account)
+currentProgress, currentLocation = 0.4, "/4"
+plugin:queueProgress(account, nil, true)
+respond(200, {updatedAt=100})
+assert(plugin:flush(true))
+-- Reopened after our own push, with a render that reports a slightly different spot.
+currentLocation = "/4/1"
+plugin:onPageUpdate()
+reopen({progress=0.4, location="/4", updatedAt=100, finishedAt=nullFn})
+assert(conflicts() == 0 and #echoState.queue == 1 and echoState.queue[1].baseUpdatedAt == 100)
+-- An app saved the same position back, while the Kindle read on.
+currentProgress, currentLocation = 0.6, "/6"
+plugin:onPageUpdate()
+respond(409, {error="newer", conflict={progress=0.4, page=nullFn, location=nullFn, updatedAt=150}})
+respond(200, {updatedAt=151})
+plugin.progressTask()
+assert(conflicts() == 0 and #echoState.queue == 0 and calls[#calls].body.baseUpdatedAt == 150 and calls[#calls].body.progress == 0.6)
+assert(echoState.progress[echoId].baseUpdatedAt == 151)
+-- Read rounds the same page differently.
+reopen({progress=0.603, location=nullFn, updatedAt=200, finishedAt=nullFn})
+assert(conflicts() == 0 and echoState.progress[echoId].baseUpdatedAt == 200)
+-- A leftover conflict from the old plugin clears itself.
+echoState.queue = {{kind="progress", id=echoId, account=account, progress=0.6, updatedAt=1, baseUpdatedAt=1, conflict=true, blockedReason="old"}}
+echoState.progress[echoId].dismissed = 200
+reopen({progress=0.603, location=nullFn, updatedAt=201, finishedAt=nullFn})
+assert(conflicts() == 0 and #echoState.queue == 0 and not echoState.progress[echoId].dismissed)
+-- A real move asks once; "Not now" stays quiet while reading on.
+currentProgress = 0.62
+plugin:onPageUpdate()
+respond(409, {error="newer", conflict={progress=0.9, page=nullFn, location=nullFn, updatedAt=300}})
+plugin.progressTask()
+assert(conflicts() == 1)
+plugin:showProgressConflict({progress=0.9, updatedAt=300}, account)
+assert(conflicts() == 1, "one dialog at a time")
+findButton(shown[#shown], "Not now").callback()
+local before409 = #calls
+for step = 1, 3 do
+    currentProgress = 0.62 + step/100
+    plugin:onPageUpdate()
+    plugin.progressTask()
+end
+assert(conflicts() == 1 and #calls == before409 and #echoState.queue == 1 and echoState.queue[1].conflict)
+reopen({progress=0.9, location=nullFn, updatedAt=300, finishedAt=nullFn})
+assert(conflicts() == 1)
+-- A later move in Read asks again, and closing the book closes the question.
+reopen({progress=0.95, location=nullFn, updatedAt=400, finishedAt=nullFn})
+assert(conflicts() == 2)
+respond(200, {updatedAt=401})
+findButton(shown[#shown], "Keep Kindle").callback()
+assert(calls[#calls].body.baseUpdatedAt == 400 and #echoState.queue == 0)
+reopen({progress=0.1, location=nullFn, updatedAt=500, finishedAt=nullFn})
+assert(conflicts() == 3 and plugin.conflictDialog)
+plugin:onCloseDocument()
+assert(not plugin.conflictDialog)
+
+-- Kindle status travels with a sync, or alone at most every five minutes.
+do
+    package.loaded.device = {model="KindleBasic3", getPowerDevice=function() return {
+        getCapacity=function() return 72 end, isCharging=function() return false end, isCharged=function() return false end} end}
+    package.loaded.version = {getCurrentRevision=function() return "v2026.10" end}
+    package.loaded["datastorage"].getDataDir = function() return "." end
+    package.loaded.util.diskUsage = function() return {total=6e9, used=4e9, available=2e9} end
+    plugin.ui.getCurrentPage = function() return 4 end
+    plugin.ui.document.getPageCount = function() return 20 end
+    local value = plugin.state:account(account)
+    value.queue, value.nextRetryAt = {}, 0
+    plugin.current = {id=string.rep("c", 64), account=account, automatic=true}
+    plugin:flush(true)
+    local sent = calls[#calls].body
+    assert(sent.action == "status" and sent.status.battery == 72 and sent.status.charging == false)
+    assert(sent.status.model == "KindleBasic3" and sent.status.version == "v2026.10" and sent.status.freeBytes == 2e9)
+    assert(sent.status.book == plugin.current.id and sent.status.page == 4 and sent.status.pages == 20)
+    assert(#sent.status.device == 16 and sent.status.blocked == 0)
+    local before = #calls
+    plugin:flush(false)
+    assert(#calls == before, "an idle status is throttled")
+    local realTime = socket.gettime
+    socket.gettime = function() return realTime() + 301 end
+    plugin:flush(false)
+    assert(#calls == before + 1 and calls[#calls].body.action == "status")
+    socket.gettime = realTime
+    -- With a change to send there is no extra request.
+    currentProgress = 0.44
+    plugin:queueProgress(account)
+    plugin:flush(true)
+    assert(#calls == before + 2 and calls[#calls].body.action == "push" and calls[#calls].body.status.battery == 72)
+    -- No second attempt after a failed send, and a failed status alone does not matter.
+    currentProgress = 0.45
+    plugin:queueProgress(account)
+    respond(503, {})
+    plugin:flush(true)
+    assert(#calls == before + 3 and #value.queue == 1)
+    plugin:flush(true)
+    assert(#value.queue == 0)
+    respond(404, {error="Book not found"})
+    assert(plugin:flush(true) == true and value.lastError == "")
+    -- A device that reports nothing still syncs; the setting and core pairs send none.
+    package.loaded.device.getPowerDevice = function() error("none") end
+    package.loaded.util.diskUsage = nil
+    plugin:flush(true)
+    assert(calls[#calls].body.status.battery == nil and calls[#calls].body.status.model == "KindleBasic3")
+    before = #calls
+    plugin.settings.shareStatus = false
+    plugin:flush(true)
+    plugin.settings.shareStatus = true
+    writePair("core")
+    plugin:flush(true)
+    writePair("full")
+    assert(#calls == before)
+    plugin.current = nil
+end
+print("KOReader finish marks, article pictures, reading time, Kindle status, FAT recovery, Read now, Later, offline reopen, auto-open and quiet background downloads passed")
