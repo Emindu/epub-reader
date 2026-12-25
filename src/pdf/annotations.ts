@@ -168,7 +168,8 @@ export function annotations(host:HTMLElement,viewer:HTMLElement,tools:HTMLElemen
       }
       selection!.removeAllRanges();
     }
-    const bounds=range.getBoundingClientRect();
+    const measured=range.getBoundingClientRect();
+    const bounds=h.seen?.(measured)??measured;
     const x=bounds.left+bounds.width/2;
     const dictionaryMode=h.dictionaryMode?.();
     pop.replaceChildren();

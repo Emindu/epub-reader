@@ -641,12 +641,10 @@ html[data-format="pdf"] .pdf-zoom-group { display: flex; }
 }
 
 
-/* Layout (Page/Spread/Scroll) only means something to epub.js's paginated
-   renderer. PDF uses the native viewer's own paging/zoom, and txt/md always
-   render as one continuous scroll — so outside epub the control would just
-   be a button that looks clickable but silently changes nothing. Hide it
-   rather than ship a no-op. */
-html:not([data-format="epub"]) #layout-control-group {
+/* Page and Spread only mean something to epub.js's paginated renderer. Text and
+   Markdown offer Scroll and Book. So do PDFs, whose scrolling viewer has its
+   own choice of page layouts. */
+html:not([data-format="epub"]) #layout-control-group :is([data-value="paginated"], [data-value="spread"]) {
   display: none;
 }
 /* Reserve room for the focus / TTS control panel so it never covers text.
@@ -4081,6 +4079,23 @@ html.chat-docked .reader-screen { width: calc(100% - var(--chat-w)); }
 
 /* News feed */
 .library-main[data-view="news"] > :not(.news-view) { display: none !important; }
+.library-main:not([data-view="news"]) > .news-view { display: none; }
+
+/* Kindle status */
+.library-main[data-view="kindle"] > :not(.kindle-view) { display: none !important; }
+.library-main:not([data-view="kindle"]) > .kindle-view { display: none; }
+.kindle-view { display: flex; flex-direction: column; gap: 22px; padding-bottom: 40px; }
+.kindle-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 16px; }
+.kindle-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 20px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.kindle-card.is-wide { grid-column: 1 / -1; }
+.kindle-card h2 { margin: 0; font-size: 13px; font-weight: 500; color: var(--text-muted); }
+.kindle-card strong { font-size: 26px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.kindle-card.is-wide strong { font-family: var(--font-serif, Georgia, serif); font-size: 24px; overflow-wrap: anywhere; }
+.kindle-card p { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--text-muted); overflow-wrap: anywhere; }
+.kindle-card .library-action-btn { align-self: flex-start; margin-top: 8px; }
+.kindle-meter { height: 6px; margin: 6px 0 2px; border-radius: 6px; overflow: hidden; background: var(--border); }
+.kindle-meter > span { display: block; height: 100%; background: var(--accent); }
+.kindle-meter.is-low > span { background: #c2410c; }
 
 .articles-today { width:min(100%,1360px); margin-inline:auto; container-type:inline-size; --read:#5365ed; --listen:#18a38c; --idle:#a6a4b2; }
 .today-grid,.today-side { display:grid; align-items:start; gap:22px; }

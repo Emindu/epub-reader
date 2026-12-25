@@ -1,0 +1,42 @@
+/* PDFs in the Book layout (book-pdf.ts). The print is on the paper; what is
+   here is the unseen text over it, with links, matches and annotations. */
+html[data-book] .bp-host, html[data-book] .bp-host .rp-scroll { position: absolute; inset: 0; overflow: hidden; background: none; }
+.bp-host [hidden], .bp-notes [hidden] { display: none !important; }
+html[data-book] .bp-host .pdfViewer { position: absolute; inset: 0; padding: 0; min-width: 0; }
+html[data-book] .bp-host .pdfViewer .page { position: absolute; margin: 0; border: 0; box-shadow: none; background: none; clip-path: none; box-sizing: border-box; direction: ltr; overflow: hidden; }
+.bp-host .textLayer { outline: none; }
+.bp-host .bp-link { position: absolute; z-index: 4; border-radius: 2px; }
+.bp-host .bp-link:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.bp-host .bp-link:focus-visible { outline: 2px solid var(--accent); }
+.bp-host .textLayer.selecting ~ .bp-link { pointer-events: none; }
+.bp-hit { position: absolute; z-index: 3; pointer-events: none; border-radius: 2px; background: rgba(255, 196, 0, .3); }
+.bp-hit.now { background: rgba(255, 140, 0, .5); box-shadow: 0 0 0 1.5px rgba(214, 104, 0, .8); }
+.bp-host .rp-pin { position: absolute; right: 6px; z-index: 7; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: #23201b; }
+
+/* Menus and boxes lie flat over the desk, not on the tilted page. */
+.bp-notes { --wash: color-mix(in srgb, var(--accent) 12%, var(--surface)); position: absolute; inset: 0; z-index: 20; pointer-events: none; color: var(--text); font: 14px/1.45 var(--font-ui); }
+.bp-notes > * { pointer-events: auto; }
+.bp-notes .rp-button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 32px; min-width: 32px; border-radius: 7px; padding: 5px 6px; color: inherit; background: none; font: inherit; cursor: pointer; }
+.bp-notes .rp-button:hover { color: var(--accent); background: var(--wash); }
+.bp-notes [aria-label="Study selection"] { display: none; }   /* needs the panels of the scrolling viewer */
+.bp-notes .rp-dialog textarea { padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text); font: inherit; }
+.bp-find { position: absolute; top: 62px; right: 16px; display: flex; align-items: center; gap: 4px; max-width: calc(100% - 32px); padding: 5px 5px 5px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-med); }
+.bp-find input { width: 180px; min-width: 60px; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
+.bp-count { min-width: 74px; text-align: right; font-size: 12.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+/* The bars come and go over the desk, as they do for other books. */
+@media (min-width: 901px) {
+  html[data-book][data-format="pdf"] .reader-topbar { position: absolute; }
+  html[data-book][data-format="pdf"][data-chrome="hidden"] .reader-topbar { opacity: 0; transform: translateY(-100%); pointer-events: none; }
+}
+html[data-book][data-format="pdf"] .edge-sensor-top { display: block; }
+html[data-book][data-format="pdf"] .edge-nav.next { right: 0; width: var(--bk-edge); min-width: 0; max-width: none; }
+html[data-book][data-format="pdf"] #pdf-dict-btn { display: none; }
+html[data-book-bare] :is(.reader-topbar, .reader-bottombar) { display: none !important; }
+html[data-book] .pdf-zoom-value { cursor: pointer; }
+@media (max-width: 640px) { .bp-find { left: 8px; right: 8px; } .bp-find input { flex: 1; } }
+html[data-book] .pdf-reader-container { background: none; }
+
+/* Highlights and highlighter ink tint the paper and leave the print black. */
+html[data-book][data-format="pdf"] :is(.viewer, .book-ink.under) { mix-blend-mode: multiply; }
+html[data-book][data-format="pdf"][data-appearance="dark"] :is(.viewer, .book-ink.under) { mix-blend-mode: screen; }

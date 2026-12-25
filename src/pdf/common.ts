@@ -5,6 +5,8 @@ export interface Hooks {
   downloadFigure?:(url:string,page:number)=>void;
   id:string;title:string;page:number;contents:Outline[];
   chapter:(page:number)=>string;
+  /** Where a measured box is seen, when the pages are not shown where they are laid out. */
+  seen?:(box:DOMRect)=>DOMRect;
   progress:(page:number)=>void;scale:(percent:number)=>void;
   notify:(text:string)=>void; fallback:()=>void;
   bookmarks:()=>{cfi:string;text:string}[];bookmark:()=>void;

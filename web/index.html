@@ -5,6 +5,8 @@
     <link rel="stylesheet" href="/src/styles.css" />
     <link rel="stylesheet" href="/src/mobile.css" />
     <link rel="stylesheet" href="/src/article.css" />
+    <link rel="stylesheet" href="/src/book.css" />
+    <link rel="stylesheet" href="/src/shelf.css" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Read</title>
     <meta name="description" content="Read — a distraction-free e-book and document reader that runs in your browser." />
@@ -41,6 +43,10 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7H4z"/><path d="M8 11h8M8 15h6M4 7l2-4h12l2 4"/></svg>
             <span>News</span>
             <span id="nav-news-count" class="sidebar-nav-count" hidden>0</span>
+          </button>
+          <button class="sidebar-nav-item" data-library-nav="kindle" aria-label="Kindle" title="Kindle status">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="2.5" width="14" height="19" rx="2.5"/><path d="M8.5 7h7M8.5 10.5h7M8.5 14h4M11 18.5h2"/></svg>
+            <span>Kindle</span>
           </button>
           <button class="sidebar-nav-item" data-library-nav="highlights">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l-4 4 4 4"/><path d="M5 15h9a5 5 0 0 0 0-10H11"/></svg>
@@ -156,10 +162,20 @@
               <button class="format-tab" data-filter="web" role="tab" aria-selected="false">Articles <span id="filter-count-web">0</span></button>
               <button class="format-tab" data-filter="read" role="tab" aria-selected="false">Read <span id="filter-count-read">0</span></button>
             </div>
+            <div class="library-tools">
+            <div class="library-view" role="group" aria-label="Show titles as">
+              <button type="button" data-library-view="grid" aria-pressed="true" title="Covers" aria-label="Covers">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="7"/><rect x="13.5" y="4" width="6.5" height="7"/><rect x="4" y="14" width="6.5" height="6"/><rect x="13.5" y="14" width="6.5" height="6"/></svg>
+              </button>
+              <button type="button" data-library-view="shelf" aria-pressed="false" title="Bookshelf" aria-label="Bookshelf">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 20h18M5 20V6h3.5v14M8.5 20V4H12v16M14 8.2l3-.9L20.5 19"/></svg>
+              </button>
+            </div>
             <button id="library-sort-btn" class="library-sort-btn" type="button">
               <span id="library-sort-label">Recently opened</span>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
             </button>
+            </div>
           </div>
 
           <!-- Empty state -->
@@ -177,8 +193,21 @@
 
           <!-- Book grid -->
           <div id="library-grid" class="library-grid" hidden></div>
+          <div id="bookshelf" class="bookshelf" hidden></div>
         </section>
 
+        <section id="kindle-view" class="kindle-view" aria-label="Kindle">
+          <header class="news-head">
+            <div>
+              <h1 class="library-title">Kindle</h1>
+              <p id="kindle-seen" class="library-subtitle" role="status"></p>
+            </div>
+            <div class="library-actions">
+              <button id="kindle-refresh" class="library-action-btn" type="button">Refresh</button>
+            </div>
+          </header>
+          <div id="kindle-cards" class="kindle-cards"></div>
+        </section>
         <section id="news-view" class="news-view" aria-label="News" hidden>
           <header class="news-head">
             <div class="library-heading">
@@ -276,6 +305,9 @@
             <button id="open-original-btn" class="topbar-icon-btn" title="Open original article in your browser" hidden>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>
             </button>
+            <button id="ink-btn" class="topbar-icon-btn" type="button" title="Write on the page (I)" aria-label="Write on the page">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l1.2-4.4L16.4 4.4a2 2 0 0 1 2.8 0l.4.4a2 2 0 0 1 0 2.8L8.4 18.8z"/><path d="M14.5 6.3l3.2 3.2"/></svg>
+            </button>
             <span class="reader-toolbar-sep" aria-hidden="true"></span>
             <button id="typography-btn" class="topbar-icon-btn" title="Typography">
               <span class="aa-label">Aa</span>
@@ -296,7 +328,16 @@
         <button type="button" id="article-dismiss" class="ghost-btn" aria-label="Hide article actions">×</button>
       </aside>
       <div class="reader-stage">
-        <div id="viewer" class="viewer"></div>
+        <div id="book-scene" class="book-scene"><div class="book-top"><div id="viewer" class="viewer"></div></div></div>
+        <div id="ink-tray" class="ink-tray" role="toolbar" aria-label="Writing tools" hidden>
+          <button type="button" data-ink-tool="pen">Pen</button>
+          <button type="button" data-ink-tool="pencil">Pencil</button>
+          <button type="button" data-ink-tool="marker">Highlighter</button>
+          <button type="button" data-ink-tool="eraser">Eraser</button>
+          <span id="ink-colors" class="ink-colors"></span>
+          <button type="button" id="ink-undo" title="Undo (Ctrl+Z)">Undo</button>
+          <button type="button" id="ink-done" title="Stop writing (Esc)">Done</button>
+        </div>
         <button id="prev-btn" class="edge-nav prev" aria-label="Previous">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
         </button>
@@ -387,12 +428,33 @@
             </div>
           </div>
 
-          <div class="control-group" id="layout-control-group" title="Page/Spread pagination is specific to EPUB's renderer">
+          <div class="control-group" id="layout-control-group" >
             <label class="control-label">Layout</label>
             <div class="segment" data-control="layout">
               <button data-value="paginated">Page</button>
               <button data-value="spread">Spread</button>
               <button data-value="scroll">Scroll</button>
+              <button data-value="book">Book</button>
+            </div>
+          </div>
+
+          <div class="control-group" id="paper-control-group">
+            <label class="control-label">Paper for this book</label>
+            <div class="segment paper-choice" data-control="paper">
+              <button data-value="theme">Theme</button>
+              <button data-value="white">White</button>
+              <button data-value="cream">Cream</button>
+              <button data-value="rough">Rough</button>
+              <button data-value="thin">Thin</button>
+            </div>
+          </div>
+
+          <div class="control-group" id="angle-control-group">
+            <label class="control-label">How the book lies</label>
+            <div class="segment" data-control="angle">
+              <button data-value="flat">Flat</button>
+              <button data-value="slight">Slight tilt</button>
+              <button data-value="natural">Natural</button>
             </div>
           </div>
 
@@ -928,7 +990,8 @@
                     <p>Keep the read-only OPDS catalog as a manual fallback. For the native dashboard, <a href="/readsync.zip" download>download the plugin</a>, unzip readsync.koplugin into koreader/plugins/, pair below, and copy the private readsync.json into koreader/settings/. Restart KOReader.</p>
                     <p>Open <strong>Read sync → Read dashboard</strong> in the file manager or a book. Automatic article downloads stay off until you confirm file access and choose a folder. Progress and highlight automation is limited to dashboard downloads bound to the current account; legacy OPDS files retain the manual load/overwrite actions.</p>
                     <p>Position conflicts and backward moves ask first. Offline changes retry only when already online; the plugin never turns on Wi-Fi. Downloads verify bytes and use a recoverable exclusive-folder fallback on FAT storage. Blocked operations can be retried or removed individually without stopping other books or deleting completed downloads. The dashboard uses bounded library/today queries; OPDS remains the complete-library fallback. Full-pair highlight edits/deletions are limited to KOReader-owned marks. Revoke the plugin and catalog separately.</p>
-                    <label><input type="checkbox" id="kindle-full" autocomplete="off"> <strong>Full pairing</strong>: dashboard, library downloads, remote highlights and highlight edits/deletions</label>
+                    <p>Full pairing also syncs finished marks and adds Kindle reading time to your journal and daily goal. Article downloads include pictures. Reading time and pictures can be turned off in the plugin settings.</p>
+                    <label><input type="checkbox" id="kindle-full" autocomplete="off"> <strong>Full pairing</strong>: dashboard, library downloads, finished marks, reading time, remote highlights and highlight edits/deletions</label>
                     <small class="byok-hint">Leave unchecked for core pairing: original progress sync and legacy highlight import only. Existing keys are core. Re-pair to change scope; the new key replaces the old one. Full pairing is required for dashboard and file access.</small>
                     <div class="piper-actions">
                       <button id="kindle-pair" class="pill-btn ghost" type="button">Pair KOReader</button>

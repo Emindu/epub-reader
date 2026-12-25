@@ -20,6 +20,7 @@ import {
 import { fetchArticleHtml } from './platform/article';
 import { fetchNewsFeedXml } from './platform/news-feed';
 import { initNewsView } from './news-view';
+import { initKindleView } from './kindle-view';
 import { renderKnowledge } from './journal-knowledge';
 import { renderExplore } from './journal-explore';
 import { activitySnapshots, boundedDay, remoteActivity, sharesActivity, shareActivity } from '../../src/journal-sync';
@@ -34,6 +35,12 @@ import { marked } from 'marked';
 import { Readability } from '@mozilla/readability';
 import DOMPurify from 'dompurify';
 import TurndownService from 'turndown';
+import { seenRect } from './book-scene';
+import { BookStage, MIN_SPREAD_WIDTH, type PaperKind, type TurnDir } from './book-view';
+import type { BookPdf } from './book-pdf';
+import { InkLayer, type InkHost, INKS, type InkMode, type InkTool, type Stroke } from './book-ink';
+import { Bookshelf, type ShelfBook } from './book-shelf';
+import type { PaintRoot } from './book-paint';
 import { sha256Key, articleKey } from './contentKey';
 import { Sync, SyncItem, SyncChange, GLOBAL } from './sync';
 import { enhanceCodeBlocks, prepareCodeForImport, addCodeFenceRule, restoreHeadings } from './codeblocks';
@@ -52,7 +59,7 @@ type FontKind = 'serif' | 'sans' | 'mono' | 'helix' | 'literata' | 'lora' | 'bit
 type LineKind = 'compact' | 'normal' | 'relaxed';
 type MarginKind = 'narrow' | 'medium' | 'wide';
 type MeasureKind = 'full' | 'ch60' | 'ch70' | 'ch80';
-type LayoutKind = 'paginated' | 'spread' | 'scroll';
+type LayoutKind = 'paginated' | 'spread' | 'scroll' | 'book';
 type HighlightColor = 'yellow' | 'green' | 'blue' | 'pink';
 type FocusTracker = 'off' | 'word' | 'sentence';
 export type BookFormat = 'epub' | 'pdf' | 'txt' | 'md';
@@ -66,6 +73,10 @@ interface Settings {
   margin: MarginKind;
   measure: MeasureKind;
   layout: LayoutKind;
+  libraryView: 'grid' | 'shelf';
+  bookAngle: 'flat' | 'slight' | 'natural';
+  textLayout: 'scroll' | 'book';   // articles and text files, which have no Page/Spread
+  pdfLayout?: 'scroll' | 'book';   // until it is chosen, PDFs open as other books do
   focusTracker: FocusTracker;
   lastHighlightColor: HighlightColor;
   focusModeWpm: number;
@@ -93,6 +104,7 @@ interface BookRecord {
   sourceUrl?: string;               // present for web articles saved via "Read mode"
   lastOpenedAt?: number;            // stamped every time the book is opened (drives "recently opened")
   finishedAt?: number;              // set when the user marks the book / article as read
+  paper?: PaperKind;                // Book layout: the paper this one is printed on
 }
 
 interface Bookmark {
@@ -174,6 +186,9 @@ const DEFAULT_SETTINGS: Settings = {
   margin: 'medium',
   measure: 'full',
   layout: 'paginated',
+  textLayout: 'scroll',
+  libraryView: 'grid',
+  bookAngle: 'natural',
   focusTracker: 'off',
   lastHighlightColor: 'yellow',
   focusModeWpm: 300,
@@ -305,6 +320,13 @@ let pdfTotalPages = 0;
 let pdfHasOutline = false;
 let pdfPageTextCache: Map<number, string> = new Map();
 let currentTextElement: HTMLDivElement | null = null;
+let inkLayer: InkLayer | null = null;     // drawings on those pages
+/** Measures with the open book lying flat, once for everything in `measure`. */
+const flat = <T>(measure: () => T): T => bookStage ? bookStage.scene.flat(measure) : measure();
+/** Where a place in the text is seen. Only the Book layout shows it anywhere else. */
+const onScreen = (x: number, y: number) => bookStage ? bookStage.scene.toScreen(x, y) : { x, y };
+let bookPdf: BookPdf | null = null;       // the PDF printed on those pages
+let bookStage: BookStage | null = null;   // set while the Book layout is showing
 let activeFormat: BookFormat = 'epub';
 let currentBookRecord: BookRecord | null = null;
 let currentMarks: BookMarks = { bookmarks: [], highlights: [] };
@@ -674,9 +696,13 @@ function hideAllPopovers() {
 let resizeRaf: number | undefined;
 let lastReflowW = 0;
 let lastReflowH = 0;
+let lastReflowAt = -1e4;
+let reflowAnchor: string | null = null;   // the place to keep while the size is changing
 let wasMinimized = false;
 
 function resetReflowTracking(): void {
+  reflowAnchor = null;
+  bookTextAnchor = null;
   lastReflowW = 0;
   lastReflowH = 0;
   wasMinimized = false;
@@ -721,6 +747,7 @@ function requestReflow(): void {
     // the compositor is showing a frame from before the minimize.
     if (!currentRendition) {
       if (restoring) { hideAllPopovers(); forceRepaint(); }
+      layoutBookText();
       return;
     }
 
@@ -766,8 +793,17 @@ function requestReflow(): void {
       // Both modes already refresh their word list when they detect an
       // iframe swap on the next tick (focusTick, cached rAF, piper rAF),
       // so the display() below fixing the layout is enough.
+      if (bookStage) {
+        const manager = (currentRendition as any).manager;
+        if (manager?.settings) manager.settings.gap = bookStage.gap;
+      }
       currentRendition.resize(w, h);
+      lastReflowAt = performance.now();
       if (currentLocationCfi) {
+        // Each reflow reports the start of whichever page now holds the text.
+        // Zooming in steps would creep backwards through the book if every step
+        // started from that, so hold on to the place the reader was at.
+        reflowAnchor ??= currentLocationCfi;
         // display() re-lays out columns against the new width but doesn't
         // re-fire the 'rendered' hook (that's a section-load event, not a
         // relayout event), so the vocab-underline overlay's cached rects go
@@ -775,7 +811,7 @@ function requestReflow(): void {
         // once the new layout is actually in place, not before — the rAF
         // inside scheduleVocabHighlightRefresh can otherwise beat this
         // still-in-flight async display() and re-measure the old rects.
-        currentRendition.display(currentLocationCfi)
+        currentRendition.display(reflowAnchor)
           .then(() => scheduleVocabHighlightRefresh())
           .catch(() => {});
       } else {
@@ -954,6 +990,7 @@ function applyReaderSettings() {
   if (currentTextElement) {
     currentTextElement.style.fontFamily = FONT_MAP[settings.font];
   }
+  if (bookStage) { bookStage.layout(); layoutBookText(); }
   // PDF's dark-mode approximation (filter:invert) is pure CSS keyed off
   // data-appearance — no JS override needed here.
 
@@ -971,11 +1008,15 @@ function applyReaderSettings() {
   const lineHeight = LINE_MAP[settings.line];
 
   currentRendition.themes.override('color', colors.text, true);
-  currentRendition.themes.override('background', colors.bg, true);
+  // On the Book layout the paper behind the section shows through.
+  const pageBg = bookStage ? 'transparent' : colors.bg;
+  currentRendition.themes.override('background', pageBg, true);
 
   currentRendition.themes.register('reader', {
+    // Some books paint the page itself, which shows wherever the body doesn't reach.
+    'html': { 'background': `${pageBg} !important`, ...(bookStage ? { 'color-scheme': 'light !important', 'touch-action': 'none' } : {}) },
     'body': {
-      'background': `${colors.bg} !important`,
+      'background': `${pageBg} !important`,
       'color': `${colors.text} !important`,
       'font-family': `${fontStack} !important`,
       'line-height': `${lineHeight} !important`,
@@ -999,7 +1040,7 @@ function applyReaderSettings() {
       'color': `${colors.muted} !important`,
       'font-style': 'italic',
     },
-    'img': { 'max-width': '100% !important', 'height': 'auto !important' },
+    'img': { 'max-width': '100% !important', 'height': 'auto !important', ...(bookStage ? { 'max-height': '94vh', 'object-fit': 'contain' } : {}) },
     'code, pre': { 'font-family': "'JetBrains Mono', monospace !important" },
     '::selection': { 'background': `${colors.accent}33` },
   });
@@ -1020,7 +1061,9 @@ function refreshTypographyUI() {
     if (control === 'line')   match = btn.dataset.value === settings.line;
     if (control === 'margin') match = btn.dataset.value === settings.margin;
     if (control === 'measure') match = btn.dataset.value === settings.measure;
-    if (control === 'layout') match = btn.dataset.value === settings.layout;
+    if (control === 'layout') match = btn.dataset.value === (activeFormat === 'pdf' ? pdfLayout() : currentTextElement ? settings.textLayout : settings.layout);
+    if (control === 'angle') match = btn.dataset.value === settings.bookAngle;
+    if (control === 'paper') match = btn.dataset.value === (currentBookRecord?.paper || 'theme');
     if (control === 'focusTracker') match = btn.dataset.value === settings.focusTracker;
     if (control === 'ruler')  match = btn.dataset.value === (settings.readingRuler ? 'on' : 'off');
     btn.classList.toggle('active', match);
@@ -1090,6 +1133,7 @@ function renderLibrary() {
   if (count === 0 || visible.length === 0) {
     el.libraryEmpty.hidden = false;
     el.libraryGrid.hidden = true;
+    bookshelfEl.hidden = true;
     const heading = el.libraryEmpty.querySelector('h2');
     const copy = el.libraryEmpty.querySelector('p');
     const addBtn = el.libraryEmpty.querySelector<HTMLButtonElement>('#import-btn-empty');
@@ -1106,13 +1150,56 @@ function renderLibrary() {
   }
 
   el.libraryEmpty.hidden = true;
-  el.libraryGrid.hidden = false;
+  const shelf = settings.libraryView === 'shelf';
+  document.querySelectorAll<HTMLButtonElement>('[data-library-view]').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.libraryView === settings.libraryView)));
+  el.libraryGrid.hidden = shelf;
+  bookshelfEl.hidden = !shelf;
   el.libraryGrid.innerHTML = '';
+  if (shelf) { (bookshelf ??= new Bookshelf(bookshelfEl)).show(visible.map(shelfBook)); return; }
 
   for (const book of visible) {
     el.libraryGrid.appendChild(renderBookCard(book));
   }
 }
+
+/* The same titles as a 3D bookshelf (book-shelf.ts). */
+const bookshelfEl = $<HTMLDivElement>('bookshelf');
+let bookshelf: Bookshelf | null = null;
+const pageCounts = new Map<string, number>();
+
+/** Roughly how long a book is, for its thickness on the shelf. */
+function pagesOf(book: BookRecord): number {
+  const known = pageCounts.get(book.id);
+  if (known) return known;
+  // Counted when an EPUB is first opened: one entry per 1600 characters.
+  const counted = localStorage.getItem(KEY_LOCATIONS(book.id))?.split('epubcfi').length;
+  if (counted) { pageCounts.set(book.id, counted); return counted; }
+  const kb = (book.fileSize || 0) / 1024;
+  const format = bookFormatOf(book);
+  if (!kb) return 180;
+  if (format === 'pdf') return Math.max(40, Math.min(500, kb / 32));
+  if (format === 'epub') return Math.max(110, Math.min(420, 110 + kb / 9));
+  return kb / 1.8;
+}
+
+function shelfBook(book: BookRecord): ShelfBook {
+  const format = bookFormatOf(book);
+  return {
+    id: book.id, title: book.title || 'Untitled', author: book.author || '',
+    kind: book.sourceUrl ? 'article' : format === 'epub' || format === 'pdf' ? format : 'text',
+    pages: pagesOf(book), progress: book.progress || 0, finished: !!book.finishedAt, cloud: !!book.cloudOnly,
+    color: coverPalette(book.id).bg,
+    cover: target => showBookThumbnail(target, book),
+    open: () => openFromLibrary(book),
+  };
+}
+
+document.querySelectorAll<HTMLButtonElement>('[data-library-view]').forEach(btn => btn.addEventListener('click', () => {
+  settings.libraryView = btn.dataset.libraryView as Settings['libraryView'];
+  persistSettings();
+  renderLibrary();
+}));
 
 type LibraryFilter = 'all' | 'epub' | 'pdf' | 'web' | 'read';
 type LibrarySort = 'recent' | 'added' | 'title' | 'author';
@@ -1517,6 +1604,7 @@ function removeBook(id: string, quiet = false) {
   coversWritten.delete(id);
   thumbnails.delete(id);
   void blobDelete(thumbnailKey(id)).catch(() => {});
+  void blobDelete(inkKey(id)).catch(() => {});
   persistLibrary();
   renderLibrary();
   if (rec?.storedRelPath) {
@@ -2190,6 +2278,7 @@ function cleanupCurrentReader() {
   stopPdfCapture();
   studyPdf?.destroy();
   studyPdf=null;
+  bookPdf=null;
   if (currentBook) {
     try { currentBook.destroy(); } catch {}
     currentBook = null;
@@ -2212,6 +2301,9 @@ function cleanupCurrentReader() {
   pdfHasOutline = false;
   pdfPageTextCache = new Map();
   currentTextElement = null;
+  closeInk();
+  bookStage?.destroy();
+  bookStage = null;
   el.viewer.innerHTML = '';
   delete document.documentElement.dataset.format;
   // Chat is per-book — a conversation about one book's chapter makes no
@@ -2259,7 +2351,7 @@ function renderTocTree(nodes: TocTreeNode[] | NavItem[]) {
           currentRendition.display(item.href);
         } else {
           const targetEl = document.getElementById(item.href);
-          if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth' });
+          if (targetEl && !showInBook(targetEl)) targetEl.scrollIntoView({ behavior: 'smooth' });
         }
         closeDrawers();
       });
@@ -2275,20 +2367,169 @@ function renderTocTree(nodes: TocTreeNode[] | NavItem[]) {
   build(nodes, el.tocList);
 }
 
-let pdfSelection:SpeechSynthesisUtterance|null=null;
-function stopPdfSelection(){
-  if(!pdfSelection)return;
-  pdfSelection=null;
-  speechSynthesis.cancel();
+/* Reading a selection aloud, in the voice chosen for read-aloud and with the
+   same bar of controls. Unlike read-aloud it ends with the selection. */
+interface SelectionSpeech {
+  chunks:string[];at:number;run:number;
+  state:'playing'|'paused'|'ended';
+  audio?:HTMLAudioElement;url?:string;
+  wavs:Map<number,Promise<Uint8Array>>;
+  hide:number;
 }
-function speakPdfSelection(text:string) {
-  if(!isTtsSupported())return toast('Use Read from here for narration.');
+let selectionSpeech:SelectionSpeech|null=null;
+function silenceSelection(speech:SelectionSpeech):void {
+  speech.run++;
+  clearTimeout(speech.hide);
+  $('voca-loading').hidden=true;
+  if(isTtsSupported())speechSynthesis.cancel();
+  if(speech.audio){speech.audio.onended=speech.audio.onerror=null;speech.audio.pause();speech.audio=undefined;}
+  if(speech.url){URL.revokeObjectURL(speech.url);speech.url=undefined;}
+}
+function stopPdfSelection(){
+  const speech=selectionSpeech;
+  if(!speech)return;
+  selectionSpeech=null;
+  silenceSelection(speech);
+  if(!ttsOn)el.ttsPanel.hidden=true;
+  updateTtsPlayIcon();
+}
+/** Sentences, joined up to a length that starts quickly and still flows. */
+function selectionChunks(text:string):string[] {
+  const clean=text.replace(/(\p{L})-\s*\n\s*(\p{Ll})/gu,'$1$2').replace(/\s+/g,' ').trim();
+  const chunks:string[]=[];
+  for (const sentence of clean.match(/.+?(?:[.!?\u0df4]+["'\u201d\u2019)\]]*(?=\s|$)|$)\s*/g)||[]) {
+    // A sentence without an end in sight is cut at a space.
+    for (const part of sentence.match(/.{1,300}(?:\s|$)|.{1,300}/g)||[]) {
+      const last=chunks.length-1;
+      if (chunks.length>1 && chunks[last].length+part.length<220) chunks[last]+=part;
+      else chunks.push(part);
+    }
+  }
+  return chunks.map(c=>c.trim()).filter(c=>/[\p{L}\p{N}]/u.test(c));
+}
+function speakPdfSelection(text:string):void {
+  const chunks=selectionChunks(text);
+  if(!chunks.length)return;
   if(ttsOn)stopTts();
-  speechSynthesis.cancel();
-  const utterance=new SpeechSynthesisUtterance(text);
-  pdfSelection=utterance;
-  utterance.onend=utterance.onerror=()=>{if(pdfSelection===utterance)pdfSelection=null;};
-  utterance.rate=ttsSettings.rate;utterance.voice=getSelectedVoice();speechSynthesis.speak(utterance);
+  stopPdfSelection();
+  stopPronounce();
+  selectionSpeech={chunks,at:0,run:0,state:'playing',wavs:new Map(),hide:0};
+  updateEngineUi();
+  el.ttsPanel.hidden=false;
+  void playSelection(0);
+}
+/** Reads on from one part of the selection to its end. */
+async function playSelection(from:number):Promise<void> {
+  const speech=selectionSpeech;
+  if(!speech)return;
+  silenceSelection(speech);
+  const run=speech.run,{engine}=ttsSettings,{chunks,wavs}=speech;
+  const current=()=>selectionSpeech===speech&&speech.run===run;
+  const enter=(state:SelectionSpeech['state'])=>{speech.state=state;updateTtsPlayIcon();};
+  speech.at=Math.max(0,Math.min(chunks.length-1,from));
+  if(engine==='system'&&!isTtsSupported()){enter('paused');toast('Text-to-speech not supported');return;}
+  if(engine==='piper'&&(!isPiperReady()||!ttsSettings.piperVoicePath)){enter('paused');void openPiperSetup();toast('Piper needs setup — see the panel');return;}
+  enter('playing');
+  const wav=(i:number)=>{
+    let made=wavs.get(i);
+    if(!made){
+      made=synthesizeSelection(chunks[i],current);
+      wavs.set(i,made);
+      made.catch(()=>{if(wavs.get(i)===made)wavs.delete(i);});
+    }
+    return made;
+  };
+  try {
+    for(;speech.at<chunks.length;speech.at++){
+      if(engine==='system'){
+        await new Promise<void>((resolve,reject)=>{
+          const utterance=new SpeechSynthesisUtterance(chunks[speech.at]);
+          utterance.rate=ttsSettings.rate;utterance.voice=getSelectedVoice();
+          utterance.onend=()=>resolve();
+          utterance.onerror=e=>current()?reject(e.error):resolve();
+          speechSynthesis.speak(utterance);
+        });
+      } else {
+        const bytes=await wav(speech.at);
+        if(!current())return;
+        if(speech.at+1<chunks.length)void wav(speech.at+1).catch(()=>{/* reported when its turn comes */});
+        const url=speech.url=URL.createObjectURL(new Blob([bytes.buffer as ArrayBuffer],{type:'audio/wav'}));
+        const audio=speech.audio=new Audio(url);
+        audio.playbackRate=currentPiperPlaybackRate();audio.preservesPitch=true;
+        await new Promise<void>((resolve,reject)=>{
+          audio.onended=()=>resolve();
+          audio.onerror=()=>reject(audio.error);
+          // Paused while the voice was being made: wait for Play.
+          if(speech.state==='playing')audio.play().catch(err=>{if(current()&&speech.state==='playing')reject(err);});
+        });
+        URL.revokeObjectURL(url);
+        if(current())speech.audio=speech.url=undefined;
+      }
+      if(!current())return;
+    }
+    speech.at=0;
+    enter('ended');
+    leaveSelectionBar(speech);
+  } catch(err) {
+    if(!current())return;
+    console.error('Selection could not be read aloud:',err);
+    silenceSelection(speech);
+    enter('paused');
+    toast(`${engine==='voca'?'Tiny Voca':engine==='piper'?'Piper':'The system voice'} could not read this selection`);
+  }
+}
+/** Once it has been read the bar stays a little, to replay it or change the
+    voice, and for as long as it is being used. */
+function leaveSelectionBar(speech:SelectionSpeech):void {
+  speech.hide=window.setTimeout(()=>{
+    if(selectionSpeech!==speech||speech.state!=='ended')return;
+    if(el.ttsPanel.matches(':hover,:focus-within'))leaveSelectionBar(speech);
+    else stopPdfSelection();
+  },8000);
+}
+async function synthesizeSelection(chunk:string,current:()=>boolean):Promise<Uint8Array> {
+  const {engine,piperVoicePath,vocaVoice}=ttsSettings;
+  if(engine==='piper')return piperSynthesize(chunk,piperVoicePath);
+  const voca=await import('../../src/voca');
+  const lang=voca.vocaLangForText(chunk);
+  if(!voca.isVocaReady(lang)){
+    const label=$('voca-loading-stage'),bar=$<HTMLProgressElement>('voca-loading-progress');
+    const report=(stage:string,step:number,steps:number)=>{
+      if(!current())return;
+      label.textContent=steps>0?`Tiny Voca · ${stage} (${step} of ${steps})`:stage;
+      if(steps>0){bar.max=steps;bar.value=step-1;}else bar.removeAttribute('value');
+    };
+    if(current()){
+      report('Preparing Tiny Voca…',0,0);
+      $('voca-loading').hidden=false;
+      voca.setVocaProgressListener((stage,step,steps,loading)=>{if(loading===lang)report(stage,step,steps);});
+    }
+    try {await voca.startVoca(lang);}
+    finally {if(current()){voca.setVocaProgressListener(null);$('voca-loading').hidden=true;}}
+  }
+  return voca.vocaSynthesize(chunk,vocaVoice);
+}
+function toggleSelectionSpeech():void {
+  const speech=selectionSpeech;
+  if(!speech)return;
+  if(speech.state==='playing'){
+    speech.state='paused';
+    if(ttsSettings.engine==='system')speechSynthesis.pause();
+    else speech.audio?.pause();
+  } else if(speech.state==='paused'&&(ttsSettings.engine==='system'?speechSynthesis.speaking:speech.audio||speech.wavs.has(speech.at))){
+    speech.state='playing';
+    if(ttsSettings.engine==='system')speechSynthesis.resume();
+    else speech.audio?.play().catch(err=>{console.warn('resume selection:',err);void playSelection(speech.at);});
+  } else {void playSelection(speech.at);return;}
+  updateTtsPlayIcon();
+}
+/** A new voice starts the present part again. */
+function revoiceSelection():void {
+  const speech=selectionSpeech;
+  if(!speech)return;
+  speech.wavs.clear();
+  if(speech.state==='playing')void playSelection(speech.at);
+  else {silenceSelection(speech);if(speech.state==='ended')leaveSelectionBar(speech);}
 }
 
 async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
@@ -2319,6 +2560,7 @@ async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
     stopPdfCapture();
     studyPdf?.destroy();
     studyPdf=null;
+    closePdfBook();
     const iframe=document.createElement('iframe');
     iframe.className='pdf-native-iframe';
     iframe.src=url+pdfViewerFragment(currentPdfPage,currentPdfZoom);
@@ -2326,7 +2568,8 @@ async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
     container.replaceChildren(iframe);
     currentPdfIframe=iframe;
   }
-  const study=localStorage.getItem('read.web.pdfViewer')!=='browser';
+  const asBook=pdfLayout()==='book';
+  const study=asBook||localStorage.getItem('read.web.pdfViewer')!=='browser';
   if (!study) browserViewer();
   else {
     const fallback=document.createElement('button');
@@ -2363,9 +2606,7 @@ async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
       updatePdfProgressUi(record);
     }
     if (study && !currentPdfIframe) {
-      const {mount}=await import('../../src/pdf/reader');
-      if (!active() || currentPdfIframe) return;
-      studyPdf=mount(container,doc,{
+      const hooks:import('../../src/pdf/common').Hooks={
         id:record.id,title:record.title,page:currentPdfPage,contents,chapter:pdfChapterLabelForPage,
         notify:toast,fallback:browserViewer,copy:writeClipboardText,exportFile:saveTextFile,
         bookmarks:()=>currentMarks.bookmarks,bookmark:toggleBookmark,
@@ -2406,7 +2647,14 @@ async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
           if (!model || !isLlmReady()) throw Error('Set up a model in Settings or copy the prompt to Claude.');
           return complete(llmTargetFor(model),chatMessages(passage,[],question),512);
         },
-      });
+      };
+      if (asBook) await openPdfBook(record,doc,container,hooks,active);
+      if (!active() || currentPdfIframe) return;
+      if (!studyPdf) {
+        const {mount}=await import('../../src/pdf/reader');
+        if (!active() || currentPdfIframe) return;
+        studyPdf=mount(container,doc,hooks);
+      }
       startPdfCapture();
     }
   } catch (err) {
@@ -2416,6 +2664,40 @@ async function openPdfReader(record: BookRecord, buffer: ArrayBuffer) {
   }
 
   refreshChatButtonVisibility();
+}
+
+/** Lays the PDF out as an open book. Leaves `studyPdf` unset if that fails, so
+    that the scrolling viewer takes over. */
+async function openPdfBook(record: BookRecord, doc: pdfjsLib.PDFDocumentProxy, container: HTMLElement,
+                           hooks: import('../../src/pdf/common').Hooks, active: () => boolean): Promise<void> {
+  try {
+    const { BookPdf, pageRatio } = await import('./book-pdf');
+    const ratio = await pageRatio(doc);
+    if (!active() || currentPdfIframe) return;
+    const book = bookPdf = new BookPdf(container, readerStage, doc, hooks, ratio);
+    studyPdf = book.reader;
+    bookStage = openBookStage(book);
+    openInk(record.id);
+    await book.show(currentPdfPage);
+    if (bookPdf !== book) return;
+    bookStage.refresh();
+    updatePdfProgressUi(record);
+    refreshTypographyUI();
+  } catch (err) {
+    if (!active()) return;
+    console.error('PDF could not be shown as a book:', err);
+    studyPdf?.destroy();
+    studyPdf = null;
+    closePdfBook();
+    toast('This PDF could not be shown as a book. Opening the scrolling view.');
+  }
+}
+function closePdfBook(): void {
+  if (!bookPdf) return;
+  bookPdf = null;
+  closeInk();
+  bookStage?.destroy();
+  bookStage = null;
 }
 
 // Walks a pdf.js outline tree, resolving each entry's destination to a
@@ -2527,11 +2809,13 @@ function pdfChapterLabelForPage(page: number): string {
 
 // The study viewer also calls this on page changes during normal scrolling.
 function updatePdfProgressUi(record: BookRecord, persist = false) {
-  const pct = pdfTotalPages > 1 ? (currentPdfPage - 1) / (pdfTotalPages - 1) : 0;
+  // With the last page open the book has been read, whichever side the reader is on.
+  const page = bookPdf && bookPdf.reached >= pdfTotalPages ? pdfTotalPages : currentPdfPage;
+  const pct = pdfTotalPages > 1 ? (page - 1) / (pdfTotalPages - 1) : 0;
   currentChapterLabel = pdfHasOutline ? pdfChapterLabelForPage(currentPdfPage) : record.title;
   el.progressChapter.textContent = currentChapterLabel;
   syncReaderChapterTitle();
-  el.progressRemaining.textContent = pdfTotalPages ? `Page ${currentPdfPage}/${pdfTotalPages}` : '';
+  el.progressRemaining.textContent = pdfTotalPages ? `Page ${bookPdf?.label ?? currentPdfPage}/${pdfTotalPages}` : '';
   el.progressPercent.textContent = `${Math.round(pct * 100)}%`;
   el.progressFill.style.width = `${pct * 100}%`;
 
@@ -2639,15 +2923,14 @@ async function openTextReader(record: BookRecord, buffer: ArrayBuffer) {
 
   if (record.progress > 0) {
     setTimeout(() => {
-      const totalScroll = container.scrollHeight - container.clientHeight;
-      container.scrollTop = record.progress * totalScroll;
+      if (currentTextElement === container) setTextPosition(record.progress);
     }, 100);
   }
 
   container.addEventListener('scroll', () => {
-    const totalScroll = container.scrollHeight - container.clientHeight;
-    if (totalScroll <= 0) return;
-    const pct = Math.min(1, Math.max(0, container.scrollTop / totalScroll));
+    const pct = textPosition();
+    if (pct === null || (bookStage && (!bookTextReady || container.clientWidth !== bookTextWidth))) return;
+    if (bookStage) bookTextAnchor = flat(() => firstTextOnPage(container));
     record.progress = pct;
     if(article)el.viewer.style.setProperty('--article-progress',String(pct));
     const pseudoCfi = `scroll-${pct.toFixed(4)}`;
@@ -2662,7 +2945,14 @@ async function openTextReader(record: BookRecord, buffer: ArrayBuffer) {
     el.progressPercent.textContent = `${Math.round(pct * 100)}%`;
     el.progressFill.style.width = `${pct * 100}%`;
     persistLibrary();
+    bookStage?.refresh();
   });
+  if (bookStage) {
+    // Pictures change where the pages break as they arrive.
+    container.addEventListener('load', () => layoutBookText(), true);
+    void document.fonts.ready.then(() => { if (currentTextElement === container) layoutBookText(); });
+    bindBookGestures(container);
+  }
 }
 
 async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
@@ -2670,7 +2960,7 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
 
   let flow = 'paginated';
   let spread = 'none';
-  if (settings.layout === 'spread') { spread = 'auto'; }
+  if (settings.layout === 'spread' || bookStage) { spread = 'auto'; }
   else if (settings.layout === 'scroll') { flow = 'scrolled'; }
 
   currentRendition = currentBook.renderTo('viewer', {
@@ -2680,10 +2970,21 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
     manager: 'continuous',
     flow: flow,
     allowScriptedContent: false,
-  });
+    // The space around the text is the page margin of the book.
+    ...(bookStage ? { gap: bookStage.gap, minSpreadWidth: MIN_SPREAD_WIDTH } : {}),
+  } as any);
+  if (bookStage) {
+    // Every chapter fills whole openings, so left pages stay on the left. The
+    // continuous manager resets this option, hence setting it on the manager.
+    currentRendition.on('started', () => {
+      const manager = (currentRendition as any)?.manager;
+      if (manager?.viewSettings) manager.viewSettings.forceEvenPages = true;
+    });
+  }
 
   currentRendition.on('relocated', (loc: Location) => {
     currentLocationCfi = loc.start.cfi;
+    if (performance.now() - lastReflowAt > 700) reflowAnchor = null;   // the reader moved
     updateChapterFromCfi(loc.start.href);
     updateProgress();
     refreshBookmarkButton();
@@ -2704,6 +3005,7 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
   });
 
   currentRendition.on('relocated', () => hideSelectionPopover());
+  currentRendition.on('relocated', () => bookStage?.refresh());
   currentRendition.hooks.content.register((contents: any) => {
     const doc: Document = contents.document;
     injectReaderFonts(doc);
@@ -2750,11 +3052,14 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
         if (href && (href.startsWith('#') || a.getAttribute('epub:type') === 'noteref' || a.textContent?.match(/^[\d\*\[\]]+$/))) {
           e.preventDefault();
           e.stopPropagation();
-          showFootnote(href, e.clientX, e.clientY);
+          const frame = bookStage && doc.defaultView?.frameElement?.getBoundingClientRect();
+          const at = frame ? onScreen(frame.left + e.clientX, frame.top + e.clientY) : { x: e.clientX, y: e.clientY };
+          showFootnote(href, at.x, at.y);
         }
       }
     }, true);
 
+    if (bookStage) { bindBookGestures(doc); clearWhitePaint(doc); }
     installFocusTracker(contents.document, contents.window?.frameElement ?? null);
     for (const event of ['pointerdown', 'keydown', 'scroll']) {
       contents.document.addEventListener(event, readerInput, { capture: true, passive: true });
@@ -2800,6 +3105,7 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
       try {
         (book.locations as any).load(cached);
         updateProgress();
+        bookStage?.refresh();
         return;
       } catch (err) {
         console.warn('Cached locations failed to load, regenerating:', err);
@@ -2815,6 +3121,7 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
       console.warn('locations.generate failed:', err);
     }
     updateProgress();
+    bookStage?.refresh();
   });
 }
 
@@ -2856,6 +3163,10 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
   // One layout tick so .viewer's box picks up the display change before
   // renderTo() reads its dimensions.
   await new Promise<void>(r => requestAnimationFrame(() => r()));
+
+  const wantsBook = activeFormat === 'epub' ? settings.layout === 'book'
+    : activeFormat !== 'pdf' && settings.textLayout === 'book';
+  if (wantsBook) { bookStage = openBookStage(); openInk(record.id); }
 
   if (activeFormat === 'pdf') {
     await openPdfReader(record, buffer);
@@ -2936,8 +3247,7 @@ function navigateToCfi(cfi: string) {
   if (cfi.startsWith('scroll-') && currentTextElement) {
     const pct = parseFloat(cfi.slice('scroll-'.length));
     if (!Number.isNaN(pct)) {
-      const totalScroll = currentTextElement.scrollHeight - currentTextElement.clientHeight;
-      currentTextElement.scrollTop = pct * totalScroll;
+      setTextPosition(pct);
     }
     return;
   }
@@ -3110,7 +3420,7 @@ function getVisiblePreviewText(): string {
       const blocks = currentTextElement.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6, blockquote');
       for (const node of blocks) {
         const r = node.getBoundingClientRect();
-        if (r.bottom > containerRect.top && r.top < containerRect.bottom) {
+        if (r.bottom > containerRect.top && r.top < containerRect.bottom && r.right > containerRect.left && r.left < containerRect.right) {
           const text = (node.textContent || '').trim().replace(/\s+/g, ' ');
           if (text) return text.slice(0, 160);
         }
@@ -3217,7 +3527,7 @@ function installFocusTracker(doc: Document, frameEl: HTMLIFrameElement | null) {
     if (settings.focusTracker === 'off' || !inScope(lastEvent.target)) { hide(); return; }
     const range = getRangeAtPoint(lastEvent.clientX, lastEvent.clientY, settings.focusTracker);
     if (!range) { hide(); return; }
-    const rect = range.getBoundingClientRect();
+    const rect = frameEl ? range.getBoundingClientRect() : seenRect(range);
     if (!rect.width || !rect.height) { hide(); return; }
     const sx = doc.defaultView?.scrollX || 0;
     const sy = doc.defaultView?.scrollY || 0;
@@ -3245,7 +3555,8 @@ function installFocusTracker(doc: Document, frameEl: HTMLIFrameElement | null) {
   if (frameEl) {
     doc.addEventListener('mousemove', (e: MouseEvent) => {
       if (!settings.readingRuler) return;
-      moveRuler(frameEl.getBoundingClientRect().top + e.clientY);
+      const frame = frameEl.getBoundingClientRect();
+      moveRuler(onScreen(frame.left + e.clientX, frame.top + e.clientY).y);
     });
     doc.addEventListener('mouseleave', () => {
       if (settings.readingRuler) el.readingRuler.style.opacity = '0';
@@ -3573,7 +3884,8 @@ function watchReaderSelection(doc: Document, contents?: any) {
       const range = doc.createRange();
       range.setStart(node, start);
       range.setEnd(node, start + match[0].length);
-      if (!Array.from(range.getClientRects()).some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) continue;
+      const p = contents || !bookStage ? { x, y } : bookStage.scene.toPaper(x, y);
+      if (!Array.from(range.getClientRects()).some(r => p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom)) continue;
       tap = window.setTimeout(() => {
         const frame = doc.defaultView?.frameElement;
         if (!node.isConnected || (contents && !frame?.isConnected) || dictionaryMode !== 'quick' ||
@@ -3581,7 +3893,8 @@ function watchReaderSelection(doc: Document, contents?: any) {
         const origin = frame?.getBoundingClientRect();
         hideAllPopovers();
         pendingSelectionContext = extractSentenceContext(range);
-        void lookupWord(match[0], x + (origin?.left || 0), y + (origin?.top || 0), ++dictionaryLookupId);
+        const at = origin ? onScreen(x + origin.left, y + origin.top) : { x, y };
+        void lookupWord(match[0], at.x, at.y, ++dictionaryLookupId);
       }, 280);
       break;
     }
@@ -3603,8 +3916,8 @@ function onSelected(cfiRange: string, contents: any) {
     const iframe = contents.window.frameElement as HTMLIFrameElement | null;
     if (!iframe) return;
     const iframeRect = iframe.getBoundingClientRect();
-    const pageX = iframeRect.left + rect.left + rect.width / 2;
-    const pageY = iframeRect.top + rect.top - 10;
+    const { x: pageX, y: top } = onScreen(iframeRect.left + rect.left + rect.width / 2, iframeRect.top + rect.top);
+    const pageY = top - 10;
 
     // Capture the sentence context up front so it's stable regardless of
     // when the dictionary API resolves.
@@ -3625,8 +3938,8 @@ function onTextReaderSelection() {
   const range = sel.getRangeAt(0);
   const rect = range.getBoundingClientRect();
   if (!rect.width && !rect.height) return;
-  const pageX = rect.left + rect.width / 2;
-  const pageY = rect.top - 10;
+  const { x: pageX, y: top } = onScreen(rect.left + rect.width / 2, rect.top);
+  const pageY = top - 10;
 
   const key = textRangeKey(currentTextElement, range);
   if (key && key === pendingSelectionCfi) return;
@@ -6212,12 +6525,29 @@ function removeCurrentReviewCard() {
   showReviewCard();
 }
 
+/** How PDFs open: as chosen, or else as a book once the reader uses the Book layout. */
+function pdfLayout(): 'scroll' | 'book' {
+  if (settings.pdfLayout) return settings.pdfLayout;
+  if (localStorage.getItem('read.web.pdfViewer') === 'browser') return 'scroll';
+  return settings.layout === 'book' || settings.textLayout === 'book' ? 'book' : 'scroll';
+}
+
 // Ensure Layout toggles work
 document.querySelectorAll<HTMLButtonElement>('[data-control="layout"] button').forEach(btn => {
   btn.addEventListener('click', () => {
     const v = btn.dataset.value as LayoutKind;
-    if (settings.layout === v) return;
-    settings.layout = v;
+    if (currentTextElement) {
+      const next = v === 'book' ? 'book' : 'scroll';
+      if (settings.textLayout === next) return;
+      settings.textLayout = next;
+    } else if (activeFormat === 'pdf') {
+      const next = v === 'book' ? 'book' : 'scroll';
+      if (pdfLayout() === next) return;
+      settings.pdfLayout = next;
+    } else {
+      if (settings.layout === v) return;
+      settings.layout = v;
+    }
     persistSettings();
     refreshTypographyUI();
     if (currentBookRecord) {
@@ -6245,8 +6575,7 @@ function seekFromClick(e: MouseEvent) {
     return;
   }
   if (currentTextElement) {
-    const totalScroll = currentTextElement.scrollHeight - currentTextElement.clientHeight;
-    if (totalScroll > 0) currentTextElement.scrollTop = pct * totalScroll;
+    setTextPosition(pct);
     return;
   }
   if (!currentBook || !currentRendition) return;
@@ -6370,6 +6699,620 @@ function getVisibleIframe(): HTMLIFrameElement | null {
 }
 
 /* ============================================================
+   Book layout — the text on the pages of an open book (book-view.ts).
+   EPUBs keep their epub.js spread; articles and text files are laid out in
+   columns, one per page, and move sideways by whole openings.
+   ============================================================ */
+function epubStart(): { cfi: string; location: number } | undefined {
+  // epub.js throws here until its first section has been displayed.
+  try { return (currentRendition?.currentLocation() as any)?.start; } catch { return undefined; }
+}
+
+const readerStage = document.querySelector('.reader-stage') as HTMLElement;
+function openBookStage(print?: BookPdf): BookStage {
+  const stage = new BookStage({
+    print,
+    stage: readerStage,
+    scene: $('book-scene'),
+    angle: () => ({ flat: 0, slight: 9, natural: 18 })[settings.bookAngle] ?? 18,
+    viewer: el.viewer,
+    edges: { prev: el.prevBtn, next: el.nextBtn },
+    roots: bookRoots,
+    paper: () => currentBookRecord?.paper || 'theme',
+    ink: (ctx, layer) => inkLayer?.paint(ctx, layer),
+    settled: () => { if (print?.stage) print.settled(); inkLayer?.redraw(); },
+    position: () => print ? print.position : currentTextElement ? String(currentTextElement.scrollLeft) : epubStart()?.cfi ?? '',
+    go: async (dir: TurnDir) => {
+      reflowAnchor = null;
+      if (print) await print.step(dir);
+      else if (currentTextElement) currentTextElement.scrollLeft += (dir === 'next' ? 1 : -1) * currentTextElement.clientWidth;
+      else await navStep(dir);
+    },
+    restore: async position => {
+      if (print) await print.show(Number(position));
+      else if (currentTextElement) currentTextElement.scrollLeft = Number(position);
+      else await currentRendition?.display(position);
+    },
+    furniture: () => {
+      const title = currentBookRecord?.title || '';
+      const progress = currentBookRecord?.progress || 0;
+      if (print) return { title: title || 'PDF', chapter: '', progress, left: '', right: '' };
+      if (currentTextElement) {
+        const box = currentTextElement;
+        const perOpening = bookStage?.spread === false ? 1 : 2;
+        const first = Math.round(box.scrollLeft / (box.clientWidth || 1)) * perOpening + 1;
+        return { title, chapter: '', progress, left: String(first), right: String(first + perOpening - 1) };
+      }
+      const start = epubStart();
+      const total = (currentBook?.locations as any)?.total || 0;
+      // Positions in the book, not sheets: they stay put when the type size changes.
+      const at = start && total > 0 && start.location >= 0 ? start.location + 1 : 0;
+      return {
+        title, chapter: currentChapterLabel, progress,
+        left: at ? `${at} of ${total + 1}` : '',
+        right: at ? `${Math.round(progress * 100)}%` : '',
+      };
+    },
+  }, () => ({ narrow: 64, medium: 104, wide: 156 })[settings.margin]);
+  if (print) print.stage = stage;
+  return stage;
+}
+
+/** Everything a picture of the open pages is made from. */
+function bookRoots(beyond = false): PaintRoot[] {
+  if (bookPdf) return [];
+  if (currentTextElement) {
+    const marks: PaintRoot['marks'] = [];
+    const tints: Record<string, string> = { yellow: 'rgba(253,230,138,.55)', green: 'rgba(187,247,208,.55)', blue: 'rgba(191,219,254,.55)', pink: 'rgba(251,207,232,.55)' };
+    for (const h of currentMarks.highlights) {
+      const range = h.cfi.startsWith('dom:') && rangeFromTextKey(currentTextElement, h.cfi);
+      if (range) for (const r of range.getClientRects()) marks.push({ x: r.left, y: r.top, w: r.width, h: r.height, color: tints[h.color] });
+    }
+    return [{ doc: document, root: currentTextElement, dx: 0, dy: 0, marks }];
+  }
+  const roots: PaintRoot[] = [];
+  const view = el.viewer.getBoundingClientRect();
+  for (const frame of el.viewer.querySelectorAll('iframe')) {
+    const r = frame.getBoundingClientRect();
+    const doc = frame.contentDocument;
+    const margin = beyond ? view.width : 0;
+    if (!doc?.body || r.right <= view.left - margin || r.left >= view.right + margin) continue;
+    // epub.js draws saved highlights as SVG beside the iframe, not inside it.
+    const marks = Array.from(frame.parentElement?.querySelectorAll<SVGRectElement>('svg g rect') || []).map(rect => {
+      const b = rect.getBoundingClientRect(), cs = getComputedStyle(rect);
+      const [red, green, blue] = (cs.fill.match(/[\d.]+/g) || ['255', '220', '100']).map(Number);
+      return { x: b.left, y: b.top, w: b.width, h: b.height, color: `rgba(${red},${green},${blue},${Number(cs.fillOpacity) * Number(cs.opacity)})` };
+    });
+    roots.push({ doc, root: doc.body, dx: r.left, dy: r.top, marks });
+  }
+  return roots;
+}
+
+document.querySelectorAll<HTMLButtonElement>('[data-control="angle"] button').forEach(btn => btn.addEventListener('click', () => {
+  settings.bookAngle = btn.dataset.value as Settings['bookAngle'];
+  persistSettings();
+  bookStage?.layout();
+  refreshTypographyUI();
+}));
+
+/* ---- Paper, chosen for each book ---- */
+document.querySelectorAll<HTMLButtonElement>('[data-control="paper"] button').forEach(btn => btn.addEventListener('click', () => {
+  if (!currentBookRecord || !bookStage) return;
+  const kind = btn.dataset.value as PaperKind;
+  if (kind === 'theme') delete currentBookRecord.paper; else currentBookRecord.paper = kind;
+  persistLibrary();
+  bookStage.refresh();
+  refreshTypographyUI();
+}));
+
+/* ---- Pen, pencil and highlighter ---- */
+const inkKey = (id: string) => `ink/${id}.json`;
+const inkTray = $<HTMLDivElement>('ink-tray');
+let inkSave: { id: string; strokes: Stroke[]; timer: number } | null = null;
+
+function flushInk(): void {
+  if (!inkSave) return;
+  const { id, strokes, timer } = inkSave;
+  clearTimeout(timer);
+  inkSave = null;
+  const write = strokes.length ? blobPut(inkKey(id), new TextEncoder().encode(JSON.stringify(strokes))) : blobDelete(inkKey(id));
+  void write.catch(err => { console.error('Drawing not saved', err); toast('Your drawing could not be saved in this browser'); });
+}
+window.addEventListener('pagehide', flushInk);
+
+function openInk(id: string): void {
+  const layer = new InkLayer(readerStage, el.viewer, {
+    paper: () => bookStage?.sheet ?? { x: 0, y: 0, w: 0, h: 0 },
+    anchorAt: (x0, x1, y) => flat(() => bookPdf ? bookPdf.inkAnchor(x0, x1) : inkAnchor(x0, x1, y)),
+    wordsAt: (x0, x1, y) => flat(() => bookPdf ? bookPdf.inkWords(x0, x1, y) : inkWords(x0, x1, y)),
+    locate: stroke => bookPdf ? bookPdf.inkPlace(stroke.anchor) : inkPlace(stroke),
+    turning: () => !!bookStage?.turning,
+    toPaper: (x, y) => bookStage?.scene.toPaper(x, y) ?? { x, y },
+    flat: measure => flat(measure),
+    resolution: () => bookStage?.resolution ?? 1,
+    scale: () => bookPdf ? bookPdf.inkScale : settings.sizePct / 100,
+    dark: () => settings.appearance === 'dark',
+    printed: () => !!bookPdf,
+    changed: strokes => {
+      if (inkSave) clearTimeout(inkSave.timer);
+      inkSave = { id, strokes, timer: window.setTimeout(flushInk, 400) };
+      refreshInkTray();
+    },
+    swipe: dir => void navGo(dir),
+    wheel: turnByWheel,
+  });
+  inkLayer = layer;
+  layer.use(null);
+  refreshInkTray();
+  void blobGet(inkKey(id)).then(bytes => {
+    if (!bytes || inkLayer !== layer) return;
+    // Anything drawn while these were loading goes on top.
+    layer.strokes = [...JSON.parse(new TextDecoder().decode(bytes)) as Stroke[], ...layer.strokes];
+    layer.redraw();
+  }).catch(err => console.warn('Drawings could not be read', err));
+}
+
+function closeInk(): void {
+  flushInk();
+  inkLayer?.destroy();
+  inkLayer = null;
+  inkTray.hidden = true;
+}
+
+type InkSpot = { doc: Document; frameX: number; frameY: number; contents?: any };
+function inkSpots(): InkSpot[] {
+  if (currentTextElement) return [{ doc: document, frameX: 0, frameY: 0 }];
+  const all: any[] = (currentRendition as any)?.getContents?.() ?? [];
+  return all.map(contents => {
+    const r = contents.document.defaultView?.frameElement?.getBoundingClientRect();
+    return { doc: contents.document, frameX: r?.left ?? 0, frameY: r?.top ?? 0, contents };
+  });
+}
+
+type InkFound = { spot: InkSpot; node: Node; from: number; to: number; r: DOMRect };
+/** The word (or picture) nearest to a point on the open pages, or on the line there. */
+function inkNearest(x: number, y: number, sameLine = false): InkFound | null {
+  const sheet = bookStage?.sheet;
+  if (!sheet) return null;
+  const fold = sheet.x + sheet.w / 2;
+  let best = Infinity, found: InkFound | null = null;
+  const consider = (r: DOMRect, spot: InkSpot, node: Node, from: number, to: number) => {
+    const left = r.left + spot.frameX, right = r.right + spot.frameX, top = r.top + spot.frameY, bottom = r.bottom + spot.frameY;
+    if (!r.width || !r.height || right < sheet.x || left > sheet.x + sheet.w) return false;
+    const dx = Math.max(left - x, 0, x - right), dy = Math.max(top - y, 0, y - bottom);
+    if (sameLine && dy) return false;
+    const across = bookStage!.spread && (left < fold) !== (x < fold) ? 1e4 : 0;
+    const d = Math.hypot(dx, dy) + across;
+    if (d >= best) return false;
+    best = d;
+    found = { spot, node, from, to, r };
+    return true;
+  };
+  for (const spot of inkSpots()) {
+    const root = currentTextElement ?? spot.doc.body;
+    const range = spot.doc.createRange();
+    const walker = spot.doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if (!node.data.trim()) continue;
+      range.selectNodeContents(node);
+      const lines = Array.from(range.getClientRects());
+      const before = best;
+      if (!lines.some(r => consider(r, spot, node, 0, 1))) continue;
+      // This paragraph is the closest so far: settle on one of its words.
+      best = before;
+      for (const m of node.data.matchAll(/\S+/g)) {
+        range.setStart(node, m.index);
+        range.setEnd(node, m.index + m[0].length);
+        consider(range.getClientRects()[0] ?? new DOMRect(), spot, node, m.index, m.index + m[0].length);
+      }
+    }
+    for (const img of root.querySelectorAll('img, svg')) consider(img.getBoundingClientRect(), spot, img, -1, -1);
+  }
+  return found;
+}
+
+/** The left and right edges of the text on the page that holds x. */
+function inkColumn(x: number): { l: number; r: number } {
+  const { sheet, spread, inset } = bookStage!;
+  const fold = spread ? sheet.x + sheet.w / 2 : x < sheet.x ? sheet.x : sheet.x + sheet.w;
+  return x < fold ? { l: sheet.x + inset, r: fold - inset } : { l: fold + inset, r: sheet.x + sheet.w - inset };
+}
+
+function inkAnchor(x0: number, x1: number, y: number): ReturnType<InkHost['anchorAt']> {
+  const x = (x0 + x1) / 2;
+  const found = inkNearest(x, y);
+  if (!found) return null;
+  const { spot, node, from, to, r } = found;
+  let anchor = '';
+  try {
+    const range = spot.doc.createRange();
+    if (from >= 0) { range.setStart(node, from); range.setEnd(node, to); }
+    if (spot.contents) anchor = from >= 0 ? spot.contents.cfiFromRange(range) : spot.contents.cfiFromNode(node);
+    else if (from >= 0) anchor = textRangeKey(currentTextElement!, range);
+    else anchor = `img:${Array.from(currentTextElement!.querySelectorAll('img, svg')).indexOf(node as Element)}`;
+  } catch (err) { console.warn('No place to keep this drawing', err); }
+  if (!anchor) return null;
+  const top = r.top + spot.frameY, column = inkColumn(x);
+  if (x1 < column.l + 4) return { anchor, side: 'l', x: column.l, y: top };
+  if (x0 > column.r - 4) return { anchor, side: 'r', x: column.r, y: top };
+  return { anchor, x: r.left + spot.frameX, y: top };
+}
+
+/** The boxes of a range, one for each line of print. */
+function inkLines(range: Range, spot: InkSpot): { x: number; y: number; w: number; h: number }[] {
+  const lines: { x: number; y: number; w: number; h: number }[] = [];
+  // Only text: a range across paragraphs also reports the paragraphs' own boxes.
+  const root = range.commonAncestorContainer;
+  const nodes: Node[] = [];
+  if (root.nodeType === Node.TEXT_NODE) nodes.push(root);
+  else {
+    const walker = spot.doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) if (range.intersectsNode(walker.currentNode)) nodes.push(walker.currentNode);
+  }
+  const part = spot.doc.createRange();
+  for (const node of nodes) {
+    part.selectNodeContents(node);
+    if (node === range.startContainer) part.setStart(node, range.startOffset);
+    if (node === range.endContainer) part.setEnd(node, range.endOffset);
+    for (const r of part.getClientRects()) {
+      if (!r.width || !r.height) continue;
+      const x = r.left + spot.frameX, y = r.top + spot.frameY, last = lines[lines.length - 1];
+      if (last && Math.abs(y + r.height / 2 - last.y - last.h / 2) < last.h / 2 && x >= last.x && x - last.x - last.w < 40) last.w = x + r.width - last.x;
+      else lines.push({ x, y, w: r.width, h: r.height });
+    }
+  }
+  return lines;
+}
+
+/** The words of one line that a highlighter has just run over. */
+function inkWords(x0: number, x1: number, y: number): { anchor: string; x: number; y: number; w: number } | null {
+  const line = inkNearest((x0 + x1) / 2, y);
+  if (!line || line.from < 0) return null;
+  // A stroke that falls between two lines belongs to the nearer one.
+  const at = (line.r.top + line.r.bottom) / 2 + line.spot.frameY;
+  if (Math.abs(at - y) > line.r.height) return null;
+  const a = inkNearest(x0 + 5, at, true), b = inkNearest(x1 - 5, at, true);
+  if (!a || !b || a.from < 0 || b.from < 0 || a.spot.doc !== b.spot.doc) return null;
+  try {
+    const range = a.spot.doc.createRange();
+    range.setStart(a.node, a.from);
+    range.setEnd(b.node, b.to);
+    const lines = inkLines(range, a.spot);
+    if (lines.length !== 1) return null;
+    const anchor = a.spot.contents ? a.spot.contents.cfiFromRange(range) : textRangeKey(currentTextElement!, range);
+    return anchor ? { anchor, ...lines[0] } : null;
+  } catch { return null; }
+}
+
+const inkRanges = new WeakMap<Node, Map<string, Range | Element | null>>();
+/** Where a stroke's words are now, or null when they are not on the open pages. */
+function inkPlace(stroke: Stroke): ReturnType<InkHost['locate']> {
+  const sheet = bookStage?.sheet;
+  if (!sheet) return null;
+  for (const spot of inkSpots()) {
+    if (spot.contents && !stroke.anchor.startsWith(`epubcfi(${spot.contents.cfiBase}!`)) continue;
+    const root: Node = currentTextElement ?? spot.doc;
+    let known = inkRanges.get(root);
+    if (!known) inkRanges.set(root, known = new Map());
+    let target = known.get(stroke.anchor);
+    if (target === undefined) {
+      try {
+        target = spot.contents ? spot.contents.range(stroke.anchor) as Range
+          : stroke.anchor.startsWith('img:') ? currentTextElement!.querySelectorAll('img, svg')[Number(stroke.anchor.slice(4))] ?? null
+          : rangeFromTextKey(currentTextElement!, stroke.anchor);
+        // A picture's place comes back as an empty range at it, which has no box.
+        if (target && 'startContainer' in target && target.collapsed) {
+          const at: Node = target.startContainer.childNodes[target.startOffset] ?? target.startContainer;
+          target = (at instanceof spot.doc.defaultView!.Element ? at : at.parentElement)?.closest('img, svg') ?? target;
+        }
+      } catch { target = null; }
+      known.set(stroke.anchor, target ?? null);
+    }
+    if (!target) return null;
+    if (stroke.w && 'startContainer' in target) {
+      const lines = inkLines(target, spot).filter(l => l.x + l.w > sheet.x && l.x < sheet.x + sheet.w);
+      if (!lines.length) return null;
+      const same = lines.length === 1 && Math.abs(lines[0].w - stroke.w * settings.sizePct / 100) < 2;
+      return same ? { x: lines[0].x, y: lines[0].y } : { ...lines[0], lines };
+    }
+    const r = target.getClientRects()[0] ?? target.getBoundingClientRect();
+    const x = r.left + spot.frameX, y = r.top + spot.frameY;
+    if (!r.height || x + r.width <= sheet.x || x >= sheet.x + sheet.w) return null;
+    return { x: stroke.side ? inkColumn(x + 1)[stroke.side] : x, y };
+  }
+  return null;
+}
+
+function setInkMode(mode: InkMode | null): void {
+  if (!inkLayer) return;
+  if (mode) { hideAllPopovers(); if (isFocusModeOn()) stopFocusMode(); }
+  inkLayer.use(mode);
+  refreshInkTray();
+}
+
+function refreshInkTray(): void {
+  const layer = inkLayer;
+  inkTray.hidden = !layer?.mode;
+  $('ink-btn').classList.toggle('active', !!layer?.mode);
+  if (!layer?.mode) return;
+  inkTray.querySelectorAll<HTMLButtonElement>('[data-ink-tool]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.inkTool === layer.mode)));
+  const box = $('ink-colors');
+  box.replaceChildren();
+  if (layer.mode !== 'eraser') {
+    const tool: InkTool = layer.mode;
+    for (const ink of INKS[tool]) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.title = ink.name;
+      b.setAttribute('aria-label', ink.name);
+      b.setAttribute('aria-pressed', String(layer.color[tool] === ink.name));
+      b.style.setProperty('--ink', settings.appearance === 'dark' ? ink.dark : ink.light);
+      b.addEventListener('click', () => { layer.color[tool] = ink.name; refreshInkTray(); });
+      box.append(b);
+    }
+  }
+  $<HTMLButtonElement>('ink-undo').disabled = !layer.canUndo;
+}
+$('ink-btn').addEventListener('click', () => setInkMode(inkLayer?.mode ? null : 'pen'));
+$('ink-done').addEventListener('click', () => setInkMode(null));
+$('ink-undo').addEventListener('click', () => { inkLayer?.undo(); refreshInkTray(); });
+inkTray.querySelectorAll<HTMLButtonElement>('[data-ink-tool]').forEach(b =>
+  b.addEventListener('click', () => setInkMode(b.dataset.inkTool as InkMode)));
+// Space and Enter press a tray button; they must not also turn the page.
+inkTray.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') e.stopPropagation(); });
+document.addEventListener('keydown', e => {
+  if (!inkLayer?.mode || el.html.dataset.screen !== 'reader') return;
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') { e.preventDefault(); inkLayer.undo(); refreshInkTray(); }
+  else if (e.key === 'Escape') setInkMode(null);
+});
+
+/** One page or opening forward, for read-aloud and focus mode. */
+async function nextOpening(): Promise<void> {
+  const go = async () => {
+    if (currentTextElement) currentTextElement.scrollLeft += currentTextElement.clientWidth;
+    else await currentRendition?.next();
+  };
+  if (bookStage) await bookStage.turn('next', async () => { await go(); await raf(); });
+  else await go();
+}
+
+// False while columns are being measured, so that a scroll event caused by the
+// layout itself is not saved as the reading position.
+let bookTextReady = false;
+let bookTextWidth = 0;
+// The first words on the page the reader turned to. Page counts change with the
+// size of the window and the type, so a percentage alone would drift.
+let bookTextAnchor: { node: Node; offset: number } | null = null;
+
+function firstTextOnPage(box: HTMLElement): { node: Node; offset: number } | null {
+  const page = box.getBoundingClientRect();
+  const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  const leftOf = (node: Node, at: number) => {
+    range.setStart(node, at);
+    range.setEnd(node, at + 1);
+    return range.getBoundingClientRect().left;
+  };
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    if (!node.data.trim()) continue;
+    range.selectNodeContents(node);
+    if (range.getBoundingClientRect().right <= page.left) continue;
+    // Text runs left to right through the columns, so halve down to the first letter.
+    let lo = node.data.search(/\S/), hi = node.data.trimEnd().length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (leftOf(node, mid) < page.left) lo = mid + 1; else hi = mid;
+    }
+    return { node, offset: lo };
+  }
+  return null;
+}
+
+/** Breaks an article or text file into pages, keeping the reader's place. */
+function layoutBookText(): void { flat(fitBookText); }
+function fitBookText(): void {
+  const box = currentTextElement;
+  if (!box || !bookStage || !currentBookRecord) return;
+  const place = currentBookRecord.progress;
+  bookTextReady = false;
+  const { inset, spread } = bookStage;
+  const width = box.clientWidth;
+  const step = spread ? width / 2 : width;
+  box.style.columnWidth = `${step - 2 * inset}px`;
+  box.style.columnGap = `${2 * inset}px`;
+  box.style.paddingInline = `${inset}px`;
+  let end = box.querySelector<HTMLElement>(':scope > .book-end');
+  if (!end) { end = document.createElement('i'); end.className = 'book-end'; box.append(end); }
+  end.style.left = '0';
+  // Every opening must be a full one, or the last could not scroll into place.
+  const columns = Math.max(1, Math.round((box.scrollWidth - inset) / step));
+  end.style.left = `${Math.ceil(columns * step / width) * width - 1}px`;
+  bookTextWidth = width;
+  if (bookTextAnchor && box.contains(bookTextAnchor.node)) {
+    const range = document.createRange();
+    range.setStart(bookTextAnchor.node, bookTextAnchor.offset);
+    range.setEnd(bookTextAnchor.node, bookTextAnchor.offset + 1);
+    const at = range.getBoundingClientRect().left - box.getBoundingClientRect().left + box.scrollLeft;
+    box.scrollLeft = Math.floor(at / width) * width;
+  } else setTextPosition(place);
+  requestAnimationFrame(() => { bookTextReady = true; bookStage?.refresh(); });
+}
+
+/** How far through a text document the view is, or null when it all fits. */
+function textPosition(): number | null {
+  const box = currentTextElement;
+  if (!box) return null;
+  const [at, total] = bookStage ? [box.scrollLeft, box.scrollWidth - box.clientWidth] : [box.scrollTop, box.scrollHeight - box.clientHeight];
+  return total <= 0 ? null : Math.min(1, Math.max(0, at / total));
+}
+
+function setTextPosition(pct: number): void {
+  const box = currentTextElement;
+  if (!box) return;
+  if (!bookStage) { box.scrollTop = pct * Math.max(0, box.scrollHeight - box.clientHeight); return; }
+  const width = box.clientWidth || 1;
+  box.scrollLeft = Math.round(pct * (box.scrollWidth - width) / width) * width;
+  bookStage.refresh();
+}
+
+/** Opens the book at an element. False when the Book layout is not in use. */
+function showInBook(target: HTMLElement): boolean {
+  const box = currentTextElement;
+  if (!bookStage || !box) return false;
+  const at = target.getBoundingClientRect().left - box.getBoundingClientRect().left + box.scrollLeft;
+  box.scrollLeft = Math.floor(at / box.clientWidth) * box.clientWidth;
+  return true;
+}
+
+/** Many books paint white behind their text, which would hide the paper. */
+function clearWhitePaint(doc: Document): void {
+  const win = doc.defaultView;
+  if (!win) return;
+  for (const node of doc.body.querySelectorAll<HTMLElement>('*')) {
+    const c = win.getComputedStyle(node).backgroundColor.match(/[\d.]+/g)?.map(Number);
+    if (c && (c[3] ?? 1) > 0 && Math.min(c[0], c[1], c[2]) >= 245) {
+      node.style.setProperty('background-color', 'transparent', 'important');
+    }
+  }
+}
+
+
+/** One scroll gesture turns one page. A trackpad keeps sending ever smaller
+    steps after the fingers lift, and those must not turn further pages. */
+const wheelState = { at: 0, sum: 0, size: 0, turnedAt: -1e4, quietUntil: 0, spent: false };
+function turnByWheel(e: WheelEvent): void {
+  // When the step was made, not when a busy page got round to it. Sections are
+  // separate documents, each with its own clock start.
+  const now = e.timeStamp + (e.view?.performance ?? performance).timeOrigin;
+  const w = wheelState;
+  // Ctrl+wheel and trackpad pinches zoom; their last few steps can arrive bare.
+  if (e.ctrlKey || e.metaKey) {
+    const k = e.deltaMode === 1 ? 33 : 1;
+    zoomBook((bookStage?.scene.zoom ?? 1) * Math.exp(-Math.max(-50, Math.min(50, e.deltaY * k)) * 0.0055), eventPoint(e, e.view?.document));
+    w.quietUntil = now + 700; w.spent = true; w.at = now; return; }
+  // Close up, scrolling moves around the page.
+  if (bookStage?.zoomed) {
+    w.spent = true; w.at = now;
+    const k = e.deltaMode === 1 ? 33 : 1;
+    bookStage.scene.slide(-(e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * k, e.shiftKey ? 0 : -e.deltaY * k);
+    return;
+  }
+  if (now < w.quietUntil) { w.spent = true; w.at = now; return; }
+  let amount = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+  if (e.deltaMode === 1) amount *= 33;
+  const size = Math.abs(amount);
+  if (now - w.at > 180) { w.spent = false; w.sum = 0; }
+  else if (w.spent && now - w.turnedAt > 480 && (size >= 100 && size >= w.size || size > w.size * 1.8 && size > 30)) {
+    // A new notch of a mouse wheel, or a fresh push before the last ran out.
+    w.spent = false; w.sum = 0;
+  }
+  w.at = now;
+  w.size = size;
+  if (w.spent) return;
+  w.sum = Math.sign(w.sum) === -Math.sign(amount) ? amount : w.sum + amount;
+  if (Math.abs(w.sum) < 40) return;
+  w.spent = true;
+  w.turnedAt = now;
+  void navGo(w.sum > 0 ? 'next' : 'prev');
+}
+
+/* Zooming in the Book layout brings the paper closer. The browser's own zoom
+   would enlarge the bars and buttons as well, so it is held back here. */
+function zoomBook(zoom: number, at?: { x: number; y: number }): void {
+  if (!bookStage) return;
+  hideAllPopovers();
+  bookStage.zoomTo(zoom, at);
+}
+/** Where an event happened on screen; events inside a section know only their own frame. */
+function eventPoint(e: { clientX: number; clientY: number }, doc: Document | undefined): { x: number; y: number } {
+  const frame = doc && doc !== document ? doc.defaultView?.frameElement?.getBoundingClientRect() : null;
+  return frame ? onScreen(frame.left + e.clientX, frame.top + e.clientY) : { x: e.clientX, y: e.clientY };
+}
+function zoomByKey(e: KeyboardEvent): void {
+  if (!bookStage || el.html.dataset.screen !== 'reader' || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const step = e.key === '+' || e.key === '=' ? 1.2 : e.key === '-' || e.key === '_' ? 1 / 1.2 : e.key === '0' ? 0 : null;
+  if (step === null) return;
+  e.preventDefault();
+  zoomBook(step ? bookStage.scene.zoom * step : 1);
+}
+document.addEventListener('keydown', zoomByKey);
+// Over the bars and the desk too: nowhere in the reader should the whole app grow.
+document.addEventListener('wheel', e => {
+  if (!bookStage || el.html.dataset.screen !== 'reader') return;
+  const zooming = e.ctrlKey || e.metaKey;
+  if (zooming) e.preventDefault();
+  if (currentTextElement?.contains(e.target as Node) || (e.target as Element).closest?.('.book-ink')) return;
+  if (zooming || readerStage.contains(e.target as Node)) turnByWheel(e);
+}, { passive: false });
+for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, e => { if (bookStage) e.preventDefault(); });
+
+/** Wheel and swipe turn pages, since there is nothing to scroll. Two fingers
+    zoom the paper, and one moves it around once it is close. */
+function bindBookGestures(target: Document | HTMLElement): void {
+  const doc = target instanceof HTMLElement ? document : target;
+  if (doc !== document) {
+    doc.addEventListener('keydown', zoomByKey);
+    for (const type of ['gesturestart', 'gesturechange']) doc.addEventListener(type, e => e.preventDefault());
+  }
+  target.addEventListener('wheel', event => {
+    const e = event as WheelEvent;
+    if (e.ctrlKey || e.metaKey) e.preventDefault();
+    // Wide code and tables scroll by themselves.
+    const wide = (e.target as Element).closest?.('pre, table');
+    if (wide && wide.scrollWidth > wide.clientWidth + 1 && Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    turnByWheel(e);
+  }, { passive: false });
+  bindTouches(target, doc);
+}
+
+function bindTouches(target: Document | HTMLElement, doc: Document, ignore?: (target: Element) => boolean): void {
+  const other = (e: Event) => !bookStage || !!ignore?.(e.target as Element);
+  let x = 0, y = 0, one = false;
+  // Screen positions: positions inside a section shift as the paper itself moves.
+  let last: { x: number; y: number; span: number } | null = null, spot = { x: 0, y: 0 };
+  const read = (t: TouchList) => t.length > 1
+    ? { x: (t[0].screenX + t[1].screenX) / 2, y: (t[0].screenY + t[1].screenY) / 2, span: Math.hypot(t[0].screenX - t[1].screenX, t[0].screenY - t[1].screenY) }
+    : { x: t[0].screenX, y: t[0].screenY, span: 0 };
+  const begin = (t: TouchList) => {
+    last = read(t);
+    spot = eventPoint(t.length > 1 ? { clientX: (t[0].clientX + t[1].clientX) / 2, clientY: (t[0].clientY + t[1].clientY) / 2 } : t[0], doc);
+  };
+  target.addEventListener('touchstart', event => {
+    if (other(event)) { one = false; last = null; return; }
+    const t = (event as TouchEvent).touches;
+    one = t.length === 1 && !inkLayer?.mode && !bookStage?.zoomed;
+    x = t[0].screenX; y = t[0].screenY;
+    begin(t);
+  }, { passive: true });
+  target.addEventListener('touchmove', event => {
+    const t = (event as TouchEvent).touches, stage = bookStage;
+    if (!stage || !last || (t.length < 2 && !stage.zoomed) || inkLayer?.mode && t.length < 2) return;
+    if (t.length < 2 && !doc.getSelection()?.isCollapsed) return;
+    if (event.cancelable) event.preventDefault();
+    const now = read(t);
+    if ((now.span > 0) !== (last.span > 0)) { begin(t); return; }
+    spot = { x: spot.x + now.x - last.x, y: spot.y + now.y - last.y };
+    if (stage.scene.zoom !== 1) stage.scene.slide(now.x - last.x, now.y - last.y);
+    if (now.span) zoomBook(stage.scene.zoom * now.span / last.span, spot);
+    last = now;
+  }, { passive: false });
+  target.addEventListener('touchend', event => {
+    const e = event as TouchEvent;
+    if (other(e)) return;
+    last = null;
+    if (e.touches.length) { begin(e.touches); return; }
+    const t = e.changedTouches[0];
+    if (!one || bookStage?.zoomed || !doc.getSelection()?.isCollapsed) return;
+    const dx = t.screenX - x;
+    if (Math.abs(dx) > 45 && Math.abs(dx) > 1.6 * Math.abs(t.screenY - y)) void navGo(dx < 0 ? 'next' : 'prev');
+  }, { passive: true });
+}
+// The paper around the text of an EPUB, and the sheet that pens write on.
+bindTouches(readerStage, document, t => !!currentTextElement?.contains(t) || !!t.closest('.edge-nav, .ink-tray, .book-zoom'));
+
+/* ============================================================
    Page navigation — serialized prev/next that reliably crosses chapters.
 
    epub.js's continuous manager (v0.3.93) turns pages by *scrolling* the
@@ -6420,14 +7363,34 @@ function viewportIsBlank(): boolean {
 }
 
 async function navGo(dir: 'prev' | 'next'): Promise<void> {
-  if (activeFormat === 'pdf') {
+  if (activeFormat === 'pdf' && !bookPdf) {
     navigateToPdfPage(currentPdfPage + (dir === 'prev' ? -1 : 1));
     return;
   }
+  if (navBusy) return;
+  if (bookStage) {
+    // Close to a printed page, there is more of it to see first.
+    if (bookPdf && bookStage.advance(dir)) return;
+    navBusy = true;
+    try {
+      const from = bookPdf?.position;
+      await bookStage.turn(dir);
+      if (bookPdf && bookPdf.position !== from) bookStage.showPage(dir === 'next' && bookPdf.position !== '1' ? 'left' : 'right', dir === 'prev');
+    }
+    catch (err) { console.warn(`book ${dir} failed:`, err); }
+    finally { navBusy = false; }
+    return;
+  }
+  if (!currentRendition) return;
+  navBusy = true;
+  try { await navStep(dir); } finally { navBusy = false; }
+}
+
+/** Moves the EPUB by one page or opening, crossing chapters reliably. */
+async function navStep(dir: 'prev' | 'next'): Promise<void> {
   const r = currentRendition;
   const book = currentBook;
-  if (!r || navBusy) return;
-  navBusy = true;
+  if (!r) return;
   try {
     const before = r.currentLocation() as any;
     const beforeCfi = before?.start?.cfi;
@@ -6461,8 +7424,6 @@ async function navGo(dir: 'prev' | 'next'): Promise<void> {
     }
   } catch (err) {
     console.warn(`nav ${dir} failed:`, err);
-  } finally {
-    navBusy = false;
   }
 }
 
@@ -6471,7 +7432,7 @@ async function navGo(dir: 'prev' | 'next'): Promise<void> {
 // native browser scrolling instead), so this adds a matching one-viewport
 // scroll step for those formats.
 function vimPageNav(dir: 'prev' | 'next'): void {
-  if (currentRendition) { navGo(dir); return; }
+  if (currentRendition || bookStage) { navGo(dir); return; }
   if (currentTextElement) {
     const box = currentTextElement;
     box.scrollTop += (dir === 'next' ? 1 : -1) * box.clientHeight * 0.9;
@@ -6483,8 +7444,10 @@ async function vimGoToStart(): Promise<void> {
   if (currentRendition && currentBook) {
     const first = (currentBook.spine as any).first();
     if (first?.href) await currentRendition.display(first.href).catch(() => {});
+  } else if (bookPdf) {
+    navigateToPdfPage(1);
   } else if (currentTextElement) {
-    currentTextElement.scrollTop = 0;
+    setTextPosition(0);
   }
 }
 
@@ -6492,8 +7455,10 @@ async function vimGoToEnd(): Promise<void> {
   if (currentRendition && currentBook) {
     const last = (currentBook.spine as any).last();
     if (last?.href) await currentRendition.display(last.href).catch(() => {});
+  } else if (bookPdf) {
+    navigateToPdfPage(pdfTotalPages);
   } else if (currentTextElement) {
-    currentTextElement.scrollTop = currentTextElement.scrollHeight;
+    setTextPosition(1);
   }
 }
 
@@ -6795,6 +7760,11 @@ function classifyWord(fw: FocusWord): { pos: WordPos; range: Range | null; rect:
   // offset translation needed.
   if (currentTextElement) {
     const box = currentTextElement.getBoundingClientRect();
+    if (bookStage) {
+      if (rect.right <= box.left + 4) return { pos: 'before', range, rect };
+      if (rect.left >= box.right - 4) return { pos: 'after', range, rect };
+      return { pos: 'visible', range, rect };
+    }
     if (rect.bottom <= box.top + 4) return { pos: 'before', range, rect };
     if (rect.top >= box.bottom - 4) return { pos: 'after', range, rect };
     return { pos: 'visible', range, rect };
@@ -7036,13 +8006,14 @@ async function turnPageAndContinue(cb: () => void): Promise<void> {
     if (!focusModeOn && !ttsOn) { cb(); return; }
     advancingPage = true;
     const box = currentTextElement;
-    const before = box.scrollTop;
-    const max = box.scrollHeight - box.clientHeight;
-    box.scrollTop = Math.min(max, before + box.clientHeight * 0.85);
+    const at = () => bookStage ? box.scrollLeft : box.scrollTop;
+    const before = at();
+    if (bookStage) await nextOpening();
+    else box.scrollTop = Math.min(box.scrollHeight - box.clientHeight, before + box.clientHeight * 0.85);
     await raf();
     advancingPage = false;
     if (!focusModeOn && !ttsOn) return;
-    if (box.scrollTop <= before) {
+    if (at() <= before) {
       // Scroll position didn't move — genuinely nothing left below the fold.
       toast('End of book');
       if (focusModeOn) stopFocusMode();
@@ -7061,7 +8032,7 @@ async function turnPageAndContinue(cb: () => void): Promise<void> {
   try {
     // Rendition.next() resolves after the transition has been queued to the
     // DOM. Awaiting is the only way to know the layout has been updated.
-    await currentRendition.next();
+    await nextOpening();
   } catch (err) {
     console.warn('focus: page turn failed:', err);
   }
@@ -7625,6 +8596,7 @@ function followPdfSpeech(index:number) {
   if(index<pdfSpeechStart)pdfSpeechStart=0;
   const from=Math.max(start,pdfSpeechStart);
   studyPdf.voice.follow(from,end);
+  bookPdf?.reveal();
   journalNoteSentence(from,end);
 }
 function startTts(pdfStart?:import('../../src/pdf/speech').Start): void {
@@ -7733,13 +8705,14 @@ function resumeTts(): void {
 }
 
 function toggleTtsPause(): void {
+  if (selectionSpeech) { toggleSelectionSpeech(); return; }
   if (!ttsOn) return;
   if (ttsPaused) resumeTts(); else pauseTts();
 }
 
 function updateTtsPlayIcon(): void {
   // SVG elements have no .hidden property — toggle the attribute instead.
-  const showPlay = !ttsOn || ttsPaused;
+  const showPlay = selectionSpeech ? selectionSpeech.state !== 'playing' : !ttsOn || ttsPaused;
   el.ttsIconPlay.toggleAttribute("hidden", !showPlay);
   el.ttsIconPause.toggleAttribute("hidden", showPlay);
 }
@@ -7764,6 +8737,7 @@ function clearTtsResumeKeepAlive(): void {
 }
 
 function stepTts(delta: number): void {
+  if (selectionSpeech) { void playSelection(selectionSpeech.at + delta); return; }
   if (!ttsOn) return;
   if(studyPdf){
     if(pdfLoadingSpeech||!focusWords.length)return;
@@ -7839,6 +8813,8 @@ function setTtsRate(rate: number): void {
   ttsSettings.rate = Math.max(0.5, Math.min(2, rate));
   persistTts();
   el.ttsRateLabel.textContent = `${ttsSettings.rate.toFixed(1)}×`;
+  if (selectionSpeech?.audio) selectionSpeech.audio.playbackRate = ttsSettings.rate;
+  else if (ttsSettings.engine === 'system') revoiceSelection();
   if (!ttsOn) return;
 
   if (ttsSettings.engine !== 'system') {
@@ -7862,6 +8838,7 @@ function setTtsVoice(value: string): void {
     ttsSettings.voiceUri = value;
   }
   persistTts();
+  revoiceSelection();
   if (ttsOn) {
     cancelCurrentUtterance();
     speakNextChunk();
@@ -8301,6 +9278,7 @@ async function setTtsEngine(engine: TtsEngine): Promise<void> {
   if (engine === 'piper' && !piperStatus) await refreshPiperStatus();
   updateEngineUi();
   warmReaderVoice();
+  revoiceSelection();
   if (ttsOn) {
     cancelCurrentUtterance();
     speakNextChunk();
@@ -8520,7 +9498,7 @@ let ttsSpillTurnPending = false;
 function ttsTurnForSpill(): void {
   if (ttsSpillTurnPending || !currentRendition) return;
   ttsSpillTurnPending = true;
-  Promise.resolve(currentRendition.next())
+  nextOpening()
     .catch(() => {})
     .finally(() => { window.setTimeout(() => { ttsSpillTurnPending = false; }, 400); });
 }
@@ -9293,7 +10271,7 @@ function startCachedPaintLoop(): void {
             paintRange(cls.range, cls.rect, range.startWordIdx);
           } else if (cls.pos === 'after') {
             // Word is on a later page — auto-turn so the reader keeps up.
-            currentRendition?.next().catch(() => {});
+            void nextOpening().catch(() => {});
           }
           focusIndex = range.startWordIdx;
         }
@@ -9375,7 +10353,7 @@ async function tryStartCachedPlayback(): Promise<boolean> {
     stopCachedPlayback();
     // Advance to next section; if IT'S cached we'll pick it up in the
     // next speakNextChunk. Otherwise pipelined takes over.
-    currentRendition?.next().then(() => {
+    nextOpening().then(() => {
       if (ttsOn) speakNextChunk();
     }).catch(() => stopTts());
   };
@@ -9557,6 +10535,13 @@ function wire() {
     },
     openArticle: item => saveArticleFromUrl(item.link, item),
   });
+  initKindleView({
+    signedIn: () => !!sync?.email,
+    load: day => sync!.kindleStatus(day),
+    canOpen: key => library.some(b => b.contentKey === key),
+    open: key => { const book = library.find(b => b.contentKey === key); if (book) void openFromLibrary(book); },
+    openSettings: () => $('library-settings-btn').click(),
+  });
   const savePreview = $<HTMLButtonElement>('save-news-preview');
   async function savePreviewArticle() {
     const preview = newsPreview;
@@ -9668,6 +10653,7 @@ function wire() {
       const main = document.querySelector<HTMLElement>('.library-main');
       if (nav === 'library') {
         if (main) delete main.dataset.view;
+        document.querySelectorAll('.sidebar-nav-item[data-library-nav]').forEach(b => b.classList.toggle('active', b === item));
         el.librarySearch.value = '';
         libraryQuery = '';
         libraryFilter = 'all';
@@ -9678,7 +10664,7 @@ function wire() {
         });
         renderLibrary();
         document.querySelector('.library-main')?.scrollTo({ top: 0, behavior: 'smooth' });
-      } else if (nav !== 'news') {
+      } else if (nav !== 'news' && nav !== 'kindle') {
         toast(nav === 'highlights'
           ? 'Open a book to browse its highlights'
           : 'Open a book to browse its bookmarks');
@@ -9731,6 +10717,7 @@ function wire() {
 
   el.backBtn.addEventListener('click', () => {
     clearArticleLink();
+    stopPdfSelection();
     stopJournalActivity();
     newsPreview = undefined;
     if(activeFormat==='pdf')cleanupCurrentReader();
@@ -9746,6 +10733,7 @@ function wire() {
   el.tocBtn.addEventListener('click', () => openDrawer('toc', 'toc'));
   el.pdfZoomOutBtn.addEventListener('click', () => setPdfZoom(currentPdfZoom - 10));
   el.pdfZoomInBtn.addEventListener('click', () => setPdfZoom(currentPdfZoom + 10));
+  el.pdfZoomValue.addEventListener('click', () => { if (bookPdf) bookStage?.fitWidth(); });
   el.closeTocBtn.addEventListener('click', closeDrawers);
   el.typographyBtn.addEventListener('click', () => openDrawer('typography'));
   el.closeTypographyBtn.addEventListener('click', closeDrawers);
@@ -9789,7 +10777,7 @@ function wire() {
   el.ttsToggleBtn.addEventListener('click', toggleTtsPause);
   el.ttsPrevBtn.addEventListener('click', () => stepTts(-1));
   el.ttsNextBtn.addEventListener('click', () => stepTts(+1));
-  el.ttsCloseBtn.addEventListener('click', stopTts);
+  el.ttsCloseBtn.addEventListener('click', () => { if (selectionSpeech) stopPdfSelection(); else stopTts(); });
   el.ttsRateSlider.value = String(ttsSettings.rate);
   el.ttsRateLabel.textContent = `${ttsSettings.rate.toFixed(1)}×`;
   el.ttsRateSlider.addEventListener('input', () => {
@@ -10090,6 +11078,7 @@ function wire() {
       else { if (isFocusModeOn()) stopFocusMode(); startTts(); }
       return;
     }
+    if (selectionSpeech && e.key === ' ' && tag !== 'SELECT') { e.preventDefault(); toggleTtsPause(); return; }
     if (isTtsOn()) {
       if (e.key === ' ') { e.preventDefault(); toggleTtsPause(); return; }
       if (e.key === 'ArrowLeft')  { stepTts(-1); return; }
@@ -10098,6 +11087,7 @@ function wire() {
 
     if (e.key === 'ArrowLeft' || e.key === 'PageUp')  navGo('prev');
     if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') navGo('next');
+    if ((e.key === 'i' || e.key === 'I') && !e.ctrlKey && !e.metaKey) setInkMode(inkLayer?.mode ? null : 'pen');
     if (e.key === 'b' || e.key === 'B') toggleBookmark();
     if (e.key === 't' || e.key === 'T') cycleTheme();
 
@@ -10131,6 +11121,7 @@ function wire() {
       let hidSomething = false;
       if (isFocusModeOn()) { stopFocusMode(); hidSomething = true; }
       if (isTtsOn()) { stopTts(); hidSomething = true; }
+      if (selectionSpeech) { stopPdfSelection(); hidSomething = true; }
       if (!el.selectionPopover.hidden) { hideSelectionPopover(); hidSomething = true; }
       if (!el.dictPopover.hidden) { hideDictPopover(); hidSomething = true; }
       if (!el.footnotePopover.hidden) { hideFootnotePopover(); hidSomething = true; }

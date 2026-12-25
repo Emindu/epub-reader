@@ -1,0 +1,147 @@
+/* Book layout: an open book on a desk (book-view.ts sets the --bk-* sizes). */
+html[data-book] .reader-stage {
+  --desk: color-mix(in srgb, var(--bg) 80%, #6b5236);
+  background: radial-gradient(120% 95% at 38% 22%, color-mix(in srgb, var(--desk) 84%, #fff) 0%, var(--desk) 48%, color-mix(in srgb, var(--desk) 82%, #1d130a) 100%);
+  align-items: stretch;
+  overflow: hidden;
+}
+html[data-book][data-appearance="dark"] .reader-stage {
+  --desk: color-mix(in srgb, var(--bg) 72%, #000);
+  background: radial-gradient(120% 95% at 38% 22%, color-mix(in srgb, var(--desk) 95%, #fff) 0%, var(--desk) 50%, color-mix(in srgb, var(--desk) 70%, #000) 100%);
+}
+/* .book-scene and .book-top always wrap the viewer, so that turning the Book
+   layout on never moves (and so reloads) the frames inside it. */
+.book-scene, .book-top { display: contents; }
+html[data-book] .book-scene { display: block; position: absolute; inset: 0; transform-origin: 0 0; transform-style: preserve-3d; }
+html[data-book] .book-top { display: flex; justify-content: center; position: absolute; inset: 0; isolation: isolate; }
+.book-desk { position: absolute; inset: 0; pointer-events: none; transform-style: preserve-3d; }
+html[data-book] .book-scene.flat, .flat > .book-desk { transform-style: flat; }
+.book-desk > * { position: absolute; transform-origin: 0 0; }
+.book-desk > [hidden] { display: none; }
+.book-shade {
+  border-radius: 8px;
+  background: rgba(20,12,4,.4);
+  box-shadow: 0 0 14px 3px rgba(20,12,4,.42), 0 18px 34px 2px rgba(20,12,4,.34), 0 46px 80px 4px rgba(20,12,4,.34);
+}
+.book-boards, .book-hinge { --cover: color-mix(in srgb, var(--accent) 52%, #35261a); background: var(--cover); }
+.book-boards { box-shadow: inset 0 0 0 1px rgba(0,0,0,.18), inset 0 1.5px 0 rgba(255,255,255,.16), 0 3px 0 color-mix(in srgb, var(--cover) 62%, #000); }
+.book-boards.left { border-radius: 7px 0 0 7px; background: linear-gradient(90deg, rgba(255,255,255,.12), transparent 5%), var(--cover); }
+.book-boards.right { border-radius: 0 7px 7px 0; background: linear-gradient(270deg, rgba(0,0,0,.24), transparent 5%), var(--cover); }
+.book-hinge { background: linear-gradient(90deg, rgba(0,0,0,.4), rgba(0,0,0,.1) 50%, rgba(0,0,0,.4)), var(--cover); }
+.book-block, .book-front, .book-under { --sheet: color-mix(in srgb, var(--bg) 80%, #b59c74); --gap: color-mix(in srgb, var(--sheet) 76%, #4a3820); }
+/* The cut edges of the pages: along the side, and facing the reader. */
+.book-block { background: linear-gradient(90deg, rgba(60,40,15,.1), rgba(60,40,15,.34)), repeating-linear-gradient(90deg, var(--sheet) 0 1.3px, var(--gap) 1.3px 2.1px); }
+.book-block.left { transform-origin: 100% 0; background: linear-gradient(270deg, transparent, rgba(60,40,15,.24)), repeating-linear-gradient(270deg, var(--sheet) 0 1.3px, var(--gap) 1.3px 2.1px); }
+.book-front { background: linear-gradient(180deg, rgba(60,40,15,.12), rgba(60,40,15,.42)), repeating-linear-gradient(180deg, var(--sheet) 0 1.3px, var(--gap) 1.3px 2.3px); }
+.book-under { background: repeating-linear-gradient(0deg, var(--gap) 0 1px, var(--sheet) 1px 2.4px); }
+.book-page { display: block; position: absolute; }
+.book-page[hidden] { display: none; }
+
+/* Zooming brings the paper closer; this shows how close, and takes it back. */
+.book-zoom {
+  position: absolute; right: 16px; bottom: 64px; z-index: 18;
+  height: 34px; padding: 0 13px;
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface); color: var(--text);
+  font: 500 13px var(--font-ui);
+  box-shadow: var(--shadow-med);
+}
+html[data-book] .reader-stage, html[data-book] .text-reader-container { touch-action: none; }
+html[data-book] .text-reader-container :is(pre, table) { touch-action: pan-x; }
+
+html[data-book] .viewer {
+  position: relative;
+  z-index: 1;
+  max-width: none !important;
+  padding: var(--bk-t) var(--bk-r) var(--bk-b) var(--bk-l) !important;
+}
+/* A frame whose colour scheme differs from its document is painted opaque. */
+html[data-book] .viewer iframe { color-scheme: light; }
+html[data-book] .viewer:has(> .web-article)::after { display: none; }
+.book-turn {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 110ms linear;
+}
+.book-turn.on { opacity: 1; transition: none; }
+
+/* The outer margin of each page is what you take hold of. */
+html[data-book] .edge-nav {
+  width: var(--bk-edge);
+  min-width: 0;
+  max-width: none;
+  touch-action: none;
+  cursor: grab;
+}
+html[data-book] .edge-nav:active { cursor: grabbing; }
+html[data-book] .edge-nav svg { opacity: .55; }
+
+/* Articles and text files: one column per page, moved sideways. */
+html[data-book] .text-reader-container,
+html[data-book] .text-reader-container.web-article {
+  position: relative;
+  max-width: none;
+  padding-block: 0;
+  margin: 0;
+  overflow: hidden;
+  column-fill: auto;
+  scrollbar-gutter: auto;
+  background: transparent;
+  overflow-wrap: break-word;
+}
+html[data-book] .text-reader-container > * { max-width: 100%; margin-left: 0; margin-right: 0; }
+html[data-book] .text-reader-container > :first-child { margin-top: 0; }
+html[data-book] .text-reader-container p { orphans: 2; widows: 2; }
+html[data-book] .text-reader-container :is(h1, h2, h3, h4) { break-after: avoid; break-inside: avoid; }
+html[data-book] .text-reader-container :is(img, svg, figure, tr) { break-inside: avoid; }
+html[data-book] .text-reader-container img { max-height: calc(var(--bk-h) * .82); width: auto; }
+/* These cannot be drawn on a moving page, so leave them out of a still one too. */
+html[data-book] .web-article .article-headline::before,
+html[data-book] .web-article .article-byline a::after { content: none; }
+.book-end { position: absolute; top: 0; width: 1px; height: 1px; pointer-events: none; }
+
+/* Writing on the pages (book-ink.ts). Highlighter lies under the print. */
+.book-ink { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.book-ink.under { z-index: 1; }
+.book-ink.over { z-index: 2; }
+html[data-book] .viewer { z-index: 1; }
+html[data-ink] .book-ink.over { pointer-events: auto; touch-action: none; }
+html[data-ink="pen"] .book-ink.over, html[data-ink="pencil"] .book-ink.over { cursor: crosshair; }
+html[data-ink="marker"] .book-ink.over { cursor: text; }
+html[data-ink="eraser"] .book-ink.over { cursor: cell; }
+/* Leave the margins free to write in; pages still turn from the desk. */
+html[data-ink] .edge-nav { width: 26px; }
+/* Close up, the margins belong to the page and not to turning it. */
+html[data-book-zoom] .edge-nav { display: none; }
+html:not([data-book]) :is(#ink-btn, #paper-control-group, #angle-control-group) { display: none; }
+#ink-btn.active { color: var(--accent); }
+.ink-tray {
+  position: absolute; bottom: 64px; left: 50%; z-index: 19;   /* clear of the bottom bar, and never moving under a finger */
+  transform: translateX(-50%);
+  display: flex; align-items: center; gap: 2px;
+  max-width: calc(100% - 16px);
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-med);
+}
+.ink-tray > button { height: 34px; padding: 0 11px; border-radius: 9px; font-size: 13px; font-weight: 500; color: var(--text-muted); white-space: nowrap; }
+.ink-tray > button:hover { background: var(--surface-hover); color: var(--text); }
+.ink-tray > button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.ink-tray > button:disabled { opacity: .4; pointer-events: none; }
+.ink-colors { display: flex; gap: 2px; padding: 0 6px; }
+.ink-colors:empty { display: none; }
+.ink-colors button { width: 28px; height: 34px; display: grid; place-items: center; }
+.ink-colors button::before { content: ''; width: 18px; height: 18px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 1px rgba(0,0,0,.12); }
+.ink-colors button[aria-pressed="true"]::before { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
+@media (max-width: 640px) {
+  .ink-tray { flex-wrap: wrap; justify-content: center; width: calc(100% - 16px); }
+  .ink-tray > button { padding: 0 9px; }
+}
+.paper-choice button { font-size: .8rem; padding-inline: .3rem; }
+html[data-book] .edge-nav:focus-visible { outline: none; }
+html[data-book] .edge-nav:focus-visible svg { opacity: 1; border-radius: 6px; outline: 2px solid var(--accent); outline-offset: 3px; }
