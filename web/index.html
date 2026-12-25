@@ -255,6 +255,7 @@
               <p class="library-subtitle">What you saved, sorted by the time you have.</p>
             </div>
             <div class="library-actions">
+              <button id="articles-paste" class="library-action-btn" type="button">Paste an article</button>
               <button id="articles-save" class="pill-btn" type="button">Save a link</button>
             </div>
           </header>
@@ -1063,6 +1064,18 @@
       <button type="button" class="ghost-btn" id="article-restore" hidden>Restore from original</button>
       <button type="button" class="ghost-btn" id="article-cancel">Library</button>
     </dialog>
+    <dialog id="paste-dialog" aria-labelledby="paste-heading">
+      <h2 id="paste-heading">Paste an article</h2>
+      <label for="paste-title">Title</label>
+      <input type="text" id="paste-title" class="url-import-input" placeholder="Taken from the text" autocomplete="off" maxlength="300">
+      <div class="paste-label"><span id="paste-label">Article</span><button type="button" id="paste-read" class="paper-link">Paste from clipboard</button></div>
+      <div id="paste-text" class="is-empty" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="paste-label" data-hint="Copy an article anywhere, then paste it here. Headings, lists, tables and links are kept."></div>
+      <div class="paste-foot">
+        <p id="paste-status" role="status"></p>
+        <button type="button" id="paste-cancel" class="ghost-btn">Cancel</button>
+        <button type="button" id="paste-save" class="pill-btn" disabled>Save article</button>
+      </div>
+    </dialog>
     <div id="url-import-modal" class="modal-backdrop" hidden>
       <div class="modal-container url-import-container">
         <div class="modal-header">
@@ -1085,6 +1098,7 @@
             </button>
           </form>
           <div id="article-shortcuts">
+            <button type="button" id="paste-instead" class="ghost-btn">Paste the text instead of a link</button>
             <button type="button" id="paste-article" class="ghost-btn">Paste &amp; preview</button>
             <details id="bookmark-help">
               <summary>Read from another website</summary>

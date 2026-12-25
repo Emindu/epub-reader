@@ -129,7 +129,7 @@ export function initArticlesView(options: {
 
     body!.replaceChildren();
     if (!everything.length) {
-      body!.append(make('p', 'news-empty', 'No articles yet. Save a link, or keep a story from the paper.'));
+      body!.append(make('p', 'news-empty', 'No articles yet. Save a link, paste an article, or keep a story from the paper.'));
       return;
     }
     if (started.length) {

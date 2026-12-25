@@ -7,7 +7,7 @@ import DOMPurify from 'dompurify';
 
 type Mode = 'summary' | 'map';
 type Options = {
-  title:string; url:string; text:string; account?:string;
+  title:string; url:string; text:string; account?:string; pasted?:boolean;
   engine?:{name:string; limit:number; run:(prompt:string,tokens:number,signal:AbortSignal)=>Promise<string>};
   copy:(value:string)=>Promise<boolean>;
   save:(title:string,markdown:string)=>Promise<string>;
@@ -114,7 +114,7 @@ export function openArticleStudy(opts:Options,initial:Mode){
     const instruction=mode==='map'?map+' Use Read Connect create_mind_map with exactly one root and short labels.':
       summary+' Use Read Connect send_document to propose the summary with the source URL.';
     const prompt=instruction+' Only submit this draft. If unavailable, return the result in chat. '+safety+
-      '\n\nSource data\n'+JSON.stringify({title,url,text});
+      '\n\nSource data\n'+JSON.stringify(opts.pasted?{title,text}:{title,url,text});
     status.textContent=await opts.copy(prompt)?'Copied. Paste into Claude or ChatGPT, then review the draft in Connect Inbox.':'Clipboard unavailable.';
   };
   get('copy').onclick=async()=>{
@@ -130,7 +130,7 @@ export function openArticleStudy(opts:Options,initial:Mode){
         status.textContent='Map saved for this article on this device.';
         render();
       }else{
-        await opts.save('Summary · '+title,checkedMarkdown(answer+'\n\n[Original article](<'+url+'>)'));
+        await opts.save('Summary · '+title,checkedMarkdown(opts.pasted?answer:answer+'\n\n[Original article](<'+url+'>)'));
         status.textContent='Summary saved to your library.';
       }
     }catch(e){status.textContent=String(e)}

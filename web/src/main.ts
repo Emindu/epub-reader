@@ -21,6 +21,7 @@ import { fetchArticleHtml } from './platform/article';
 import { fetchNewsFeedXml } from './platform/news-feed';
 import { initNewsView } from './news-view';
 import { initArticlesView, isRead, type ArticleRow } from './articles-view';
+import { initPasteArticle, isPasted, pastedUrl } from './paste-article';
 import { initKindleView } from './kindle-view';
 import { renderKnowledge } from './journal-knowledge';
 import { renderExplore } from './journal-explore';
@@ -102,7 +103,7 @@ interface BookRecord {
   addedAt: number;
   updatedAt: number;
   format?: BookFormat;
-  sourceUrl?: string;               // present for web articles saved via "Read mode"
+  sourceUrl?: string;               // present for web articles saved via "Read mode"; pasted:<id> for a pasted one
   lastOpenedAt?: number;            // stamped every time the book is opened (drives "recently opened")
   finishedAt?: number;              // set when the user marks the book / article as read
   paper?: PaperKind;                // Book layout: the paper this one is printed on
@@ -1241,7 +1242,7 @@ function renderRecentArticles() {
     title.textContent=book.title;
     const meta=document.createElement('small');
     let host=book.author;
-    try {host=new URL(book.sourceUrl!).hostname.replace(/^www\./,'');} catch { /* older imports */ }
+    try {host=new URL(book.sourceUrl!).hostname.replace(/^www\./,'')||host;} catch { /* older imports */ }
     const date=new Date(book.addedAt);
     meta.textContent=[host,date.toLocaleDateString(undefined,{month:'short',day:'numeric'}),date.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})].filter(Boolean).join(' · ');
     item.append(title,meta);
@@ -1885,7 +1886,7 @@ function showUrlImportStatus(kind: 'busy' | 'error', message: string) {
 // domain/path without a scheme ("example.com/post") is common; assume https.
 function normalizeArticleUrl(raw: string): string {
   const trimmed = raw.trim();
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^https?:\/\//i.test(trimmed) || isPasted(trimmed)) return trimmed;
   return `https://${trimmed}`;
 }
 
@@ -1918,7 +1919,7 @@ function linkStatus(title: string, message: string, retry = '') {
 }
 
 function articleOpenError(link:ArticleLink,error:unknown,restore=false) {
-  const host=new URL(link.url).hostname;
+  const host=new URL(link.url).hostname || 'your library';
   let message=error instanceof Error ? error.message : String(error);
   const login=!!sync && /sign in|sign-in|token expired|HTTP 401/i.test(message);
   const missing=/no stored file|HTTP 404|cloud file is empty/i.test(message);
@@ -1933,7 +1934,7 @@ function articleOpenError(link:ArticleLink,error:unknown,restore=false) {
 }
 
 async function openArticleLink(link: ArticleLink,restore=false) {
-  const host = new URL(link.url).hostname;
+  const host = new URL(link.url).hostname || 'Pasted article';
   linkStatus('Opening article', host);
   try {
     await sync?.pendingSync;
@@ -1967,7 +1968,7 @@ async function studyArticle(mode:'summary'|'map') {
   const cloud=isCloudReady();
   const account=sync?.readerAccount;
   openArticleStudy({
-    title:record.title,url:record.sourceUrl,text,account,
+    title:record.title,url:record.sourceUrl,text,account,pasted:isPasted(record.sourceUrl),
     engine:cloud ? {
       name:'Cloud AI · '+byokCfg.model+' ('+byokCfg.baseUrl.split('/')[2]+')',
       limit:byokCfg.maxContextTokens,
@@ -2217,6 +2218,25 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: Art
     else showUrlImportStatus('error', `Couldn't save that page: ${String(err)}`);
     setUrlImportBusy(false);
   }
+}
+
+/** Saves pasted text as an article of its own. Every paste is a new one, even of the same text. */
+async function savePastedArticle(title: string, markdown: string): Promise<void> {
+  const id = safeUuid(), url = pastedUrl(id), key = bookStorageKey(id, 'md');
+  const bytes = new TextEncoder().encode(markdown);
+  ensurePersistentStorage();
+  await blobPut(key, bytes);
+  const now = Date.now();
+  const record: BookRecord = {
+    id, title, author: 'Pasted article', filePath: url, fileSize: bytes.byteLength, storedRelPath: key,
+    coverDataUrl: generateTextCoverDataUrl(title, 'md', true), lastCfi: null, progress: 0,
+    addedAt: now, updatedAt: now, format: 'md', sourceUrl: url, contentKey: articleKey(url),
+  };
+  library.push(record);
+  persistLibrary();
+  sync?.noteChanged(4000);
+  void openFromLibrary(record);
+  toast('Saved to Articles');
 }
 
 function safeUuid(): string {
@@ -3184,9 +3204,9 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
   // in this order means .viewer is measurable before display() runs.
   el.bookTitle.textContent = record.title;
   if (el.readerChapterTitle) el.readerChapterTitle.textContent = '';
-  el.openOriginalBtn.hidden = !record.sourceUrl;
+  el.openOriginalBtn.hidden = !record.sourceUrl || isPasted(record.sourceUrl);
   $('send-kindle').hidden = !record.sourceUrl;
-  $('share-article').hidden = !record.sourceUrl;
+  $('share-article').hidden = !record.sourceUrl || isPasted(record.sourceUrl);
   $('article-ai').hidden = !record.sourceUrl;
   $('save-news-preview').hidden = newsPreview?.record !== record;
   goToScreen('reader');
@@ -3846,7 +3866,7 @@ async function copyForAi(): Promise<void> {
 
   let from = '"' + rec.title + '"' + (rec.author ? ' by ' + rec.author : '');
   if (currentChapterLabel && activeFormat === 'epub') from += ' (chapter: ' + currentChapterLabel + ')';
-  if (rec.sourceUrl) from += ' — ' + rec.sourceUrl;
+  if (rec.sourceUrl && !isPasted(rec.sourceUrl)) from += ' — ' + rec.sourceUrl;
   const text = "I'm reading " + from + '. Here is the ' + scope + ':\n\n<passage>\n' + body + '\n</passage>\n\nMy question: ';
 
   const words = body.split(/\s+/).filter(Boolean).length;
@@ -10778,6 +10798,12 @@ function wire() {
   // Save Article (web page → reader mode)
   el.importUrlBtn.addEventListener('click', openUrlImportModal);
   el.closeUrlImportBtn.addEventListener('click', closeUrlImportModal);
+  const paste = initPasteArticle(savePastedArticle);
+  $('articles-paste').addEventListener('click', paste.open);
+  $('paste-instead').addEventListener('click', () => {
+    closeUrlImportModal();
+    if (el.urlImportModal.hidden) paste.open();
+  });
   el.urlImportModal.addEventListener('click', (e) => {
     if (e.target === el.urlImportModal) closeUrlImportModal();
   });
