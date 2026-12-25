@@ -1098,14 +1098,16 @@
             </button>
           </form>
           <div id="article-shortcuts">
-            <button type="button" id="paste-instead" class="ghost-btn">Paste the text instead of a link</button>
-            <button type="button" id="paste-article" class="ghost-btn">Paste &amp; preview</button>
+            <div class="paste-row">
+              <button type="button" id="paste-article" class="library-action-btn">Paste &amp; preview</button>
+              <button type="button" id="paste-instead" class="library-action-btn">Paste the article text</button>
+            </div>
             <details id="bookmark-help">
               <summary>Read from another website</summary>
               <p>Drag <strong>Read this</strong> to your bookmarks bar. Click it on an article to open a preview in Read.</p>
               <div class="bookmark-row">
                 <a id="read-bookmarklet" draggable="true">Read this</a>
-                <button type="button" class="ghost-btn" id="copy-bookmarklet">Copy bookmark code</button>
+                <button type="button" class="library-action-btn" id="copy-bookmarklet">Copy bookmark code</button>
               </div>
               <p>If dragging is unavailable, edit a bookmark and replace its address with the copied code. Some sites block bookmarklets. Use Paste &amp; preview instead.</p>
             </details>
@@ -1119,7 +1121,7 @@
                 <li>Add Open URLs, then name the shortcut Read this.</li>
               </ol>
               <code id="shortcut-prefix"></code>
-              <button type="button" class="ghost-btn" id="copy-shortcut">Copy shortcut prefix</button>
+              <button type="button" class="library-action-btn" id="copy-shortcut">Copy shortcut prefix</button>
             </details>
             <p id="capture-status" role="status"></p>
           </div>

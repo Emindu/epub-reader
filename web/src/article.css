@@ -137,7 +137,17 @@
   #recent-articles-all {font-size:13px}
 }
 
+#article-link button {margin:0 6px 6px 0}
+.url-import-container .modal-header {flex-wrap:nowrap;align-items:flex-start}
+
+#prefix-help {padding:12px 14px;background:var(--bg);border:1px solid var(--border);border-radius:12px;line-height:1.55}
+#prefix-help summary {font-weight:600;color:var(--text)}
+#prefix-help p {margin:10px 0}
+#article-shortcuts {margin-bottom:8px}
+#copy-shortcut {margin-top:10px}
+
 /* Paste an article */
+.paste-row {display:flex;flex-wrap:wrap;gap:8px}
 #paste-dialog {margin:auto;width:min(760px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:24px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:24px;box-shadow:var(--shadow-pop)}
 #paste-dialog[open] {display:flex;flex-direction:column;gap:8px}
 #paste-dialog::backdrop {background:#18182055;backdrop-filter:blur(5px)}
@@ -164,7 +174,7 @@
 #paste-text :is(td,th) {border:1px solid var(--border-strong);padding:6px 10px;text-align:left;vertical-align:top;min-width:7em}
 .paste-foot {display:flex;align-items:center;gap:8px;margin-top:8px}
 #paste-status {flex:1;margin:0;font-size:14px;line-height:1.4;color:var(--text-muted)}
-.paste-foot button {min-height:44px;white-space:nowrap;padding-inline:16px}
+.paste-foot button {min-height:44px;white-space:nowrap}
 @media(max-width:620px){
   #paste-dialog {padding:16px}
   #paste-title {font-size:16px}

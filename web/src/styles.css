@@ -364,7 +364,7 @@ html[data-screen="reader"]  .library-screen { display: none; }
 .pill-btn:active { transform: translateY(0); }
 
 .ghost-btn {
-  width: 34px;
+  min-width: 34px;
   height: 34px;
   border-radius: var(--radius-md);
   display: inline-flex;
@@ -372,6 +372,11 @@ html[data-screen="reader"]  .library-screen { display: none; }
   justify-content: center;
   color: var(--text-muted);
   transition: background var(--dur-fast), color var(--dur-fast);
+}
+/* With words instead of an icon, the button is as wide as its words. */
+.ghost-btn:not(:has(svg)) {
+  padding-inline: 12px;
+  white-space: nowrap;
 }
 .ghost-btn:hover {
   background: var(--surface-hover);
