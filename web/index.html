@@ -39,10 +39,13 @@
             <span>Library</span>
             <span id="nav-library-count" class="sidebar-nav-count">0</span>
           </button>
-          <button class="sidebar-nav-item" data-library-nav="news" aria-label="News feed">
+          <button class="sidebar-nav-item" data-library-nav="news" aria-label="News">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7H4z"/><path d="M8 11h8M8 15h6M4 7l2-4h12l2 4"/></svg>
             <span>News</span>
-            <span id="nav-news-count" class="sidebar-nav-count" hidden>0</span>
+          </button>
+          <button class="sidebar-nav-item" data-library-nav="articles" aria-label="Articles">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M9 11h7M9 15h7M15 3v4h4"/></svg>
+            <span>Articles</span>
           </button>
           <button class="sidebar-nav-item" data-library-nav="kindle" aria-label="Kindle" title="Kindle status">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="2.5" width="14" height="19" rx="2.5"/><path d="M8.5 7h7M8.5 10.5h7M8.5 14h4M11 18.5h2"/></svg>
@@ -211,17 +214,19 @@
         <section id="news-view" class="news-view" aria-label="News" hidden>
           <header class="news-head">
             <div class="library-heading">
-              <h1 class="library-title">News</h1>
-              <p id="news-status" class="library-subtitle">Not refreshed yet</p>
+              <h1 id="news-title" class="library-title">News</h1>
+              <p id="news-subtitle" class="library-subtitle"></p>
             </div>
             <div class="library-actions">
-              <button id="news-refresh-btn" class="library-action-btn" type="button" title="Fetch the latest from enabled feeds">Refresh</button>
-              <button id="news-mark-all-btn" class="library-action-btn" type="button">Mark all read</button>
+              <select id="news-earlier" class="library-action-btn" aria-label="Choose a paper" hidden></select>
               <button id="news-sources-btn" class="library-action-btn" type="button">Sources</button>
-              <button id="news-back-btn" class="library-action-btn" type="button">Library</button>
             </div>
           </header>
           <section id="news-sources" class="news-sources" aria-label="News sources" hidden>
+            <div class="news-remake">
+              <p>Changes count from tomorrow’s paper.</p>
+              <button id="news-remake-btn" class="library-action-btn" type="button">Make today’s paper again</button>
+            </div>
             <div id="news-source-list"></div>
             <form id="news-add-form" class="news-add-form">
               <input id="news-add-input" type="url" placeholder="Add a feed: https://example.com/feed/" autocomplete="url" spellcheck="false" aria-label="Feed URL">
@@ -229,8 +234,33 @@
             </form>
             <p id="news-add-status" class="news-add-status" hidden></p>
           </section>
-          <div id="news-chips" class="subject-bar" aria-label="News categories and sources"></div>
-          <div id="news-list" class="news-list" aria-live="polite"></div>
+          <div id="news-paper" class="news-paper"></div>
+          <section id="news-all" class="news-all" aria-label="All headlines" hidden>
+            <header class="news-head">
+              <div>
+                <h2 class="articles-heading">All headlines</h2>
+                <p id="news-status" class="library-subtitle">Not refreshed yet</p>
+              </div>
+              <div class="library-actions">
+                <button id="news-refresh-btn" class="library-action-btn" type="button" title="Fetch the latest from enabled feeds">Refresh</button>
+                <button id="news-mark-all-btn" class="library-action-btn" type="button">Mark all read</button>
+              </div>
+            </header>
+            <div id="news-chips" class="subject-bar" aria-label="News categories and sources"></div>
+            <div id="news-list" class="news-list" aria-live="polite"></div>
+          </section>
+        </section>
+        <section id="articles-view" class="articles-view" aria-label="Articles">
+          <header class="news-head">
+            <div class="library-heading">
+              <h1 class="library-title">Articles</h1>
+              <p class="library-subtitle">What you saved, sorted by the time you have.</p>
+            </div>
+            <div class="library-actions">
+              <button id="articles-save" class="pill-btn" type="button">Save a link</button>
+            </div>
+          </header>
+          <div id="articles-body" class="articles-body"></div>
         </section>
       </main>
     </section>

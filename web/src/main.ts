@@ -20,6 +20,7 @@ import {
 import { fetchArticleHtml } from './platform/article';
 import { fetchNewsFeedXml } from './platform/news-feed';
 import { initNewsView } from './news-view';
+import { initArticlesView, isRead, type ArticleRow } from './articles-view';
 import { initKindleView } from './kindle-view';
 import { renderKnowledge } from './journal-knowledge';
 import { renderExplore } from './journal-explore';
@@ -1117,6 +1118,19 @@ function cycleTheme() {
 /* ============================================================
    Library rendering
    ============================================================ */
+/* The Articles page (articles-view.ts) shows the saved articles on their own. */
+let articlesView: { render: () => void } | undefined;
+function articleRow(b: BookRecord): ArticleRow {
+  return { id: b.id, key: b.contentKey || b.id, title: b.title, by: articleBy(b), progress: b.progress || 0,
+    finished: !!b.finishedAt, addedAt: b.addedAt || 0, lastRead: lastRead(b), here: !b.cloudOnly };
+}
+function articleBy(b: BookRecord): string {
+  let host = '';
+  try { host = new URL(b.sourceUrl!).hostname.replace(/^www\./, ''); } catch { /* older imports */ }
+  const author = (b.author || '').replace(/\s*\(@[^)]*\)$/, '').trim();
+  return author && host && author !== host ? `${author}, ${host}` : author || host;
+}
+
 function renderLibrary() {
   const count = library.length;
   el.libraryCount.textContent = `${count} title${count === 1 ? '' : 's'}`;
@@ -1124,6 +1138,7 @@ function renderLibrary() {
 
   refreshLibraryVocabButton();
   refreshReadingTimes();
+  articlesView?.render();
   renderContinueReading();
   renderFormatCounts();
   renderRecentArticles();
@@ -2057,8 +2072,9 @@ function wireArticleLinks() {
   }
 }
 
-async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: ArticleLink, restore=false) {
-  if (urlImportInFlight) return;
+/** `keep` saves a news story to the library without opening it. */
+async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: ArticleLink, restore=false, keep=false) {
+  if (urlImportInFlight) { if (keep) toast('Another article is being saved. Try again in a moment.'); return; }
   const url = normalizeArticleUrl(rawUrl);
 
   let hostname: string;
@@ -2073,6 +2089,7 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: Art
   const existing = findArticle(url);
   const account=sync?.readerAccount;
   if (existing && !restore) {
+    if (keep) return;
     el.urlImportModal.hidden = true;
     await openFromLibrary(existing,link);
     return;
@@ -2080,7 +2097,8 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: Art
   if(restore && !existing)throw Error('The article was removed from your library.');
 
   if (!link) setUrlImportBusy(true);
-  if (preview) toast('Opening article…');
+  if (preview && !keep) toast('Opening article…');
+  else if (keep) { /* the button shows it */ }
   else if (!link) showUrlImportStatus('busy', 'Fetching and cleaning up the page…');
 
   try {
@@ -2163,7 +2181,7 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: Art
       contentKey: articleKey(url),
     };
 
-    if (preview || link) {
+    if ((preview && !keep) || link) {
       const bytes = new TextEncoder().encode(markdown);
       delete record.contentKey;
       newsPreview = { record, bytes };
@@ -2181,6 +2199,11 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: Art
     sync?.noteChanged(4000);
 
     setUrlImportBusy(false);
+    if (keep) {
+      renderLibrary();
+      toast(readable ? 'Kept in Articles' : 'Kept in Articles. Only the summary could be saved.');
+      return;
+    }
     el.urlImportModal.hidden = true;
     openFromLibrary(record);
     toast('Article saved to your library');
@@ -2188,8 +2211,8 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: Art
     if (link) throw err;
     console.error('saveArticleFromUrl failed:', err);
     if (preview) {
-      if (el.html.dataset.screen === 'reader') el.backBtn.click();
-      toast(`Couldn't open that article: ${String(err)}`);
+      if (!keep && el.html.dataset.screen === 'reader') el.backBtn.click();
+      toast(`Couldn't ${keep ? 'save' : 'open'} that article: ${String(err)}`);
     }
     else showUrlImportStatus('error', `Couldn't save that page: ${String(err)}`);
     setUrlImportBusy(false);
@@ -2927,11 +2950,24 @@ async function openTextReader(record: BookRecord, buffer: ArrayBuffer) {
     }, 100);
   }
 
+  // Reaching the end of a saved article marks it as read, unless it was
+  // opened there or only flicked through.
+  const openedAt = Date.now(), openedAtEnd = record.progress >= 0.995;
+  let endTimer = 0;
+  const watchForEnd = (pct: number) => {
+    window.clearTimeout(endTimer);
+    if (!record.sourceUrl || openedAtEnd || record.finishedAt || pct < 0.995) return;
+    endTimer = window.setTimeout(() => {
+      if (currentTextElement !== container || record.finishedAt || !library.includes(record)) return;
+      toggleBookFinished(record);
+    }, Math.max(1500, 20_000 - (Date.now() - openedAt)));
+  };
   container.addEventListener('scroll', () => {
     const pct = textPosition();
     if (pct === null || (bookStage && (!bookTextReady || container.clientWidth !== bookTextWidth))) return;
     if (bookStage) bookTextAnchor = flat(() => firstTextOnPage(container));
     record.progress = pct;
+    watchForEnd(pct);
     if(article)el.viewer.style.setProperty('--article-progress',String(pct));
     const pseudoCfi = `scroll-${pct.toFixed(4)}`;
     record.lastCfi = pseudoCfi;
@@ -10534,6 +10570,43 @@ function wire() {
       return fetchNewsFeedXml(url, token);
     },
     openArticle: item => saveArticleFromUrl(item.link, item),
+    keepArticle: item => saveArticleFromUrl(item.link, item, undefined, false, true),
+    isKept: item => !!findArticle(normalizeArticleUrl(item.link)),
+    savedLongRead: () => {
+      const waiting = library.filter(b => b.sourceUrl && !isRead(articleRow(b))).sort((a, b) => a.addedAt - b.addedAt)[0];
+      return waiting ? { title: waiting.title, by: articleBy(waiting), text: 'From your saved articles.', libraryId: waiting.id } : null;
+    },
+    openSaved: id => {
+      const book = library.find(b => b.id === id);
+      if (book) void openFromLibrary(book); else toast('That article is no longer in your library');
+    },
+    saveBodies: (day, bodies) => blobPut(`news/${day}.json`, new TextEncoder().encode(JSON.stringify(bodies))),
+    loadBodies: async day => {
+      const bytes = await blobGet(`news/${day}.json`);
+      return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : {};
+    },
+    dropBodies: day => blobDelete(`news/${day}.json`),
+  });
+  articlesView = initArticlesView({
+    list: () => library.filter(b => b.sourceUrl).map(articleRow),
+    text: async id => {
+      const path = library.find(b => b.id === id)?.storedRelPath;
+      const bytes = path ? await blobGet(path) : null;
+      return bytes ? new TextDecoder().decode(bytes) : null;
+    },
+    open: id => { const book = library.find(b => b.id === id); if (book) void openFromLibrary(book); },
+    toKindle: async id => {
+      if (!sync?.email) { toast('Sign in under Settings > Sync first'); return false; }
+      const book = library.find(b => b.id === id);
+      try {
+        await sync.syncNow();
+        if (!book?.contentKey) { toast('Wait for the article to sync and try again'); return false; }
+        await sync.kindle('send', book.contentKey);
+        toast('Queued in the Send to Kindle shelf in KOReader');
+        return true;
+      } catch (err) { toast(String(err)); return false; }
+    },
+    saveLink: openUrlImportModal,
   });
   initKindleView({
     signedIn: () => !!sync?.email,
@@ -10664,7 +10737,7 @@ function wire() {
         });
         renderLibrary();
         document.querySelector('.library-main')?.scrollTo({ top: 0, behavior: 'smooth' });
-      } else if (nav !== 'news' && nav !== 'kindle') {
+      } else if (nav !== 'news' && nav !== 'articles' && nav !== 'kindle') {
         toast(nav === 'highlights'
           ? 'Open a book to browse its highlights'
           : 'Open a book to browse its bookmarks');

@@ -1,10 +1,14 @@
 import { CATEGORY_ORDER, DEFAULT_FEEDS, parseFeed, timeAgo, type NewsFeed, type NewsItem } from '../../src/news';
+import { dayDate, makePaper, paperDay, paperStories, sourceName, type LongRead, type Paper, type PaperStory } from './paper';
+import './paper.css';
 
 const ITEMS_KEY = 'read.news.items';
 const READ_KEY = 'read.news.read';
 const CUSTOM_KEY = 'read.news.custom';
 const OFF_KEY = 'read.news.off';
 const FETCHED_KEY = 'read.news.fetched';
+const PAPERS_KEY = 'read.news.papers';
+const PAPERS_KEPT = 14;
 const STALE_MS = 20 * 60 * 1000;
 const PER_FEED = 40;
 const READ_CAP = 2000;
@@ -17,6 +21,16 @@ function load<T>(key: string, fallback: T): T {
 export function initNewsView(options: {
   fetchFeed: (url: string) => Promise<string>;
   openArticle: (item: NewsItem) => Promise<void>;
+  /** Save a story to Articles without opening it. */
+  keepArticle: (item: NewsItem) => Promise<void>;
+  isKept: (item: NewsItem) => boolean;
+  /** An unread saved article, for days when My Reading has nothing new. */
+  savedLongRead: () => LongRead | null;
+  openSaved: (libraryId: string) => void;
+  /** Full story text that feeds ship, kept with its paper so a story opens the same all day. */
+  saveBodies: (day: string, bodies: Record<string, string>) => Promise<void>;
+  loadBodies: (day: string) => Promise<Record<string, string>>;
+  dropBodies: (day: string) => Promise<void>;
 }): void {
   let items = load<NewsItem[]>(ITEMS_KEY, []);
   const read = new Set(load<string[]>(READ_KEY, []));
@@ -26,6 +40,11 @@ export function initNewsView(options: {
   let category = 'all';
   let source = 'all';
   let refreshing = false;
+  let papers = load<Paper[]>(PAPERS_KEY, []);
+  let shownDay = '';            // an earlier paper being looked at; '' = the latest
+  let page = 0;                 // the story on screen on a phone
+  let problem = '';             // why today's paper could not be made
+  let showAll = false;
   const errors: Record<string, string> = {};
   const allFeeds = () => [...DEFAULT_FEEDS, ...custom];
   const activeFeeds = () => allFeeds().filter(f => !off.has(f.id));
@@ -40,6 +59,9 @@ export function initNewsView(options: {
     return categoryList().filter(c => present.has(c));
   };
   const sortKey = (item: NewsItem) => item.published || item.fetchedAt;
+  const withoutBody = <T extends NewsItem>({ html: _html, ...item }: T) => item;
+  const storedPaper = (p: Paper) => ({ ...p, lead: withoutBody(p.lead), stories: p.stories.map(withoutBody),
+    long: p.long && { ...p.long, item: p.long.item && withoutBody(p.long.item) } });
   const persist = () => {
     try {
       localStorage.setItem(ITEMS_KEY, JSON.stringify(items.map(({ html: _html, ...item }) => item)));
@@ -47,6 +69,7 @@ export function initNewsView(options: {
       localStorage.setItem(CUSTOM_KEY, JSON.stringify(custom));
       localStorage.setItem(OFF_KEY, JSON.stringify([...off]));
       localStorage.setItem(FETCHED_KEY, JSON.stringify(fetchedAt));
+      localStorage.setItem(PAPERS_KEY, JSON.stringify(papers.map(storedPaper)));
     } catch (error) { console.warn('News state could not be saved', error); }
   };
   const unreadCount = (feedId?: string, cat?: string) => {
@@ -64,23 +87,204 @@ export function initNewsView(options: {
   const addForm = document.getElementById('news-add-form') as HTMLFormElement | null;
   const addInput = document.getElementById('news-add-input') as HTMLInputElement | null;
   const addStatus = document.getElementById('news-add-status');
-  if (!main || !view || !list || !chips || !status || !sourcePanel || !sourceList || !addForm || !addInput || !addStatus) return;
+  const sheet = document.getElementById('news-paper');
+  const heading = document.getElementById('news-title');
+  const earlier = document.getElementById('news-earlier') as HTMLSelectElement | null;
+  const all = document.getElementById('news-all');
+  if (!main || !view || !list || !chips || !status || !sourcePanel || !sourceList || !addForm || !addInput || !addStatus ||
+    !sheet || !heading || !earlier || !all) return;
+  const phone = matchMedia('(max-width: 620px)');
 
   const setView = (open: boolean) => {
     if (open) main.dataset.view = 'news';
     else if (main.dataset.view === 'news') delete main.dataset.view;
     view.hidden = !open;
     document.querySelectorAll<HTMLButtonElement>('.sidebar-nav-item[data-library-nav]').forEach(b => b.classList.toggle('active', b.dataset.libraryNav === (open ? 'news' : 'library')));
-    if (open) { render(); void refresh(false); main.scrollTo({ top: 0 }); }
+    if (open) { shownDay = ''; showAll = false; render(); void refresh(!today()); main.scrollTo({ top: 0 }); }
   };
   const renderStatus = () => {
     const failed = Object.keys(errors).length;
     status.textContent = refreshing ? 'Refreshing…' : `${fetchedAt ? `Updated ${timeAgo(fetchedAt)}` : 'Not refreshed yet'}${unreadCount() ? ` · ${unreadCount()} unread` : ''}${failed ? ` · ${failed} source${failed === 1 ? '' : 's'} unavailable` : ''}`;
     const refresh = document.getElementById('news-refresh-btn') as HTMLButtonElement | null;
     if (refresh) { refresh.disabled = refreshing; refresh.classList.toggle('busy', refreshing); }
-    const badge = document.getElementById('nav-news-count');
-    if (badge) { const n = unreadCount(); badge.hidden = n === 0; badge.textContent = n > 99 ? '99+' : String(n); }
   };
+
+  /* ------------------------------------------------------------- the paper */
+  const today = () => papers.find(p => p.day === paperDay());
+  const shown = () => papers.find(p => p.day === shownDay) || today() || papers[0];
+  const make = (tag: string, className = '', text = '') => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  };
+  const press = (className: string, text: string, action: () => void) => {
+    const b = make('button', className, text) as HTMLButtonElement;
+    b.type = 'button'; b.addEventListener('click', action);
+    return b;
+  };
+  const weekday = (day: string) => dayDate(day).toLocaleDateString(undefined, { weekday: 'long' });
+  const markRead = (id: string) => { read.add(id); persist(); };
+
+  /** A story as it is opened: with its full text when the feed shipped one. */
+  const opened = async (paper: Paper, item: NewsItem): Promise<NewsItem> =>
+    item.html ? item : { ...item, html: (await options.loadBodies(paper.day).catch((): Record<string, string> => ({})))[item.id] };
+  const openStory = async (paper: Paper, item: NewsItem) => {
+    markRead(item.id); render();
+    await options.openArticle(await opened(paper, item));
+  };
+  const openLong = (paper: Paper) => {
+    if (paper.long?.item) void openStory(paper, paper.long.item);
+    else if (paper.long?.libraryId) options.openSaved(paper.long.libraryId);
+  };
+  const keepButton = (paper: Paper, item: NewsItem, className = 'paper-link') => {
+    const say = (text: string) => { b.textContent = text; b.setAttribute('aria-label', `${text}: ${item.title}`); };
+    const settle = () => { const kept = options.isKept(item); b.disabled = kept; say(kept ? 'Kept in Articles' : 'Keep in Articles'); };
+    const b = press(className, '', async () => {
+      b.disabled = true; say('Saving…');
+      await options.keepArticle(await opened(paper, item));
+      settle();
+    });
+    settle();
+    return b;
+  };
+  const sourceLine = (s: PaperStory) => `${read.has(s.id) ? 'Read. ' : ''}${s.source}${s.also.length ? `, also in ${s.also.join(' and ')}` : ''}, ${timeAgo(sortKey(s))}`;
+  const longLine = (long: LongRead) => `${long.item && read.has(long.item.id) ? 'Read. ' : ''}${long.by}${long.minutes ? `, ${long.minutes} min` : ''}`;
+  const storyNode = (paper: Paper, s: PaperStory, lead = false) => {
+    const node = make('article', `paper-story${lead ? ' is-lead' : ''}${read.has(s.id) ? ' is-read' : ''}`);
+    node.lang = feedOf(s.feedId)?.lang || 'en';
+    const title = make(lead ? 'h2' : 'h4', 'paper-title');
+    title.append(press('paper-open', s.title, () => { void openStory(paper, s); }));
+    node.append(title);
+    if (s.summary) node.append(make('p', 'paper-text', s.summary));
+    node.append(make('p', 'paper-meta', sourceLine(s)), keepButton(paper, s));
+    return node;
+  };
+  const allButton = () => {
+    const b = press('paper-link', showAll ? 'Hide the other headlines' : 'See what was left out', () => {
+      showAll = !showAll; render();
+      if (showAll) { void refresh(false); all.scrollIntoView({ block: 'start' }); }
+    });
+    b.setAttribute('aria-expanded', String(showAll)); b.setAttribute('aria-controls', 'news-all');
+    return b;
+  };
+  const endWords = (paper: Paper): [string, string] => {
+    if (paper.day !== paperDay()) return [`That was ${weekday(paper.day)}’s paper`, ''];
+    const ids = [...paperStories(paper).map(s => s.id), ...(paper.long?.item ? [paper.long.item.id] : [])];
+    return [ids.every(id => read.has(id)) ? 'You have read the whole paper' : 'That is the paper for today', 'The next one arrives tomorrow morning.'];
+  };
+
+  const renderPhone = (paper: Paper) => {
+    const cards: { section: string; title: string; text: string; meta: string; item?: NewsItem; open: () => void }[] =
+      paperStories(paper).map((s, i) => ({ section: i ? s.section : 'Top story', title: s.title, text: s.summary, meta: sourceLine(s), item: s, open: () => { void openStory(paper, s); } }));
+    const long = paper.long;
+    if (long) cards.push({ section: 'One long read', title: long.title, text: long.text, meta: longLine(long), item: long.item, open: () => openLong(paper) });
+    page = Math.min(page, cards.length);
+    const done = page === cards.length;
+    const box = make('div', 'paper-phone');
+    const bars = make('div', 'paper-bars'); bars.setAttribute('aria-hidden', 'true');
+    cards.forEach((_, i) => bars.append(make('span', i <= page ? 'on' : '')));
+    box.append(bars, make('p', 'paper-count', done ? 'Finished' : `${page + 1} of ${cards.length}`));
+    const body = make('div', 'paper-card');
+    if (done) {
+      const [title, text] = endWords(paper);
+      body.append(make('h2', 'paper-title', title));
+      if (text) body.append(make('p', 'paper-text', text));
+      body.append(allButton());
+    } else {
+      const c = cards[page];
+      if (c.item) body.lang = feedOf(c.item.feedId)?.lang || 'en';
+      body.append(make('p', 'paper-section', c.section), make('h2', 'paper-title', c.title));
+      if (c.text) body.append(make('p', 'paper-text', c.text));
+      body.append(make('p', 'paper-meta', c.meta));
+    }
+    box.append(body);
+    const go = (to: number) => {
+      page = to; renderPaper(); main.scrollTo({ top: 0 });
+      const title = sheet.querySelector<HTMLElement>('.paper-title');   // so a screen reader reads the new story
+      if (title) { title.tabIndex = -1; title.focus({ preventScroll: true }); }
+    };
+    if (!done) {
+      const c = cards[page], row = make('div', 'paper-buttons');
+      row.append(press('library-action-btn', 'Read in full', c.open));
+      if (c.item) row.append(keepButton(paper, c.item, 'library-action-btn'));
+      box.append(row);
+    }
+    const nav = make('div', 'paper-buttons');
+    const back = press('library-action-btn', 'Back', () => go(page - 1)); back.disabled = page === 0;
+    nav.append(back, done ? press('pill-btn', 'Start again', () => go(0))
+      : press('pill-btn', page === cards.length - 1 ? 'Finish' : 'Next', () => go(page + 1)));
+    box.append(nav);
+    sheet.append(box);
+  };
+
+  const renderWide = (paper: Paper) => {
+    const top = make('div', 'paper-top');
+    top.append(storyNode(paper, paper.lead, true));
+    if (paper.long) {
+      const long = paper.long;
+      const node = make('article', `paper-long${long.item && read.has(long.item.id) ? ' is-read' : ''}`);
+      const title = make('h3', 'paper-title');
+      title.append(press('paper-open', long.title, () => openLong(paper)));
+      node.append(make('p', 'paper-section', 'One long read'), title);
+      if (long.text) node.append(make('p', 'paper-text', long.text));
+      node.append(make('p', 'paper-meta', longLine(long)));
+      if (long.item) node.append(keepButton(paper, long.item));
+      top.append(node);
+    }
+    const columns = make('div', 'paper-columns');
+    for (const name of new Set(paper.stories.map(s => s.section))) {
+      const column = make('section', 'paper-column');
+      column.append(make('h3', 'paper-section', name), ...paper.stories.filter(s => s.section === name).map(s => storyNode(paper, s)));
+      columns.append(column);
+    }
+    const end = make('footer', 'paper-end');
+    const [title, text] = endWords(paper);
+    end.append(make('p', 'paper-title', title));
+    if (text) end.append(make('p', 'paper-meta', text));
+    end.append(allButton());
+    sheet.append(top, columns, end);
+  };
+
+  const renderPaper = () => {
+    const paper = shown();
+    const day = paper?.day || paperDay();
+    heading.textContent = `${weekday(day)}’s paper`;
+    const sub = document.getElementById('news-subtitle')!;
+    const n = paper ? paperStories(paper).length : 0;
+    sub.textContent = [dayDate(day).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }),
+      paper && `${n} ${n === 1 ? 'story' : 'stories'}${paper.long ? ' and one long read' : ''}`].filter(Boolean).join('. ');
+    earlier.hidden = papers.length < 2;
+    earlier.replaceChildren(...papers.map(p => {
+      const o = make('option', '', p.day === paperDay() ? 'Today' : dayDate(p.day).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })) as HTMLOptionElement;
+      o.value = p.day; o.selected = p === paper;
+      return o;
+    }));
+    sheet.replaceChildren();
+    if (!today() && !shownDay) {
+      const note = make('div', 'paper-note');
+      note.append(make('p', '', refreshing ? 'Making today’s paper…' : problem || 'Today’s paper is not ready yet.'));
+      if (!refreshing) note.append(press('library-action-btn', 'Try again', () => { void refresh(true); }));
+      sheet.append(note);
+      if (!paper) { if (!refreshing) sheet.append(allButton()); return; }
+    }
+    if (phone.matches) renderPhone(paper!); else renderWide(paper!);
+  };
+
+  /** Make today's paper once. It then stays as it is until tomorrow. */
+  const printPaper = async () => {
+    if (today()) return;
+    const paper = makePaper({ items, feeds: activeFeeds(), read, saved: options.savedLongRead(),
+      used: new Set(papers.flatMap(p => [...paperStories(p).map(s => s.id), ...(p.long?.item ? [p.long.item.id] : [])])) });
+    if (!paper) { problem = 'There are no new stories for a paper yet.'; return; }
+    const bodies: Record<string, string> = {};
+    for (const item of [...paperStories(paper), ...(paper.long?.item ? [paper.long.item] : [])]) if (item.html) bodies[item.id] = item.html;
+    await options.saveBodies(paper.day, bodies).catch(error => console.warn('Story text could not be kept', error));
+    papers = [paper, ...papers].sort((a, b) => b.day.localeCompare(a.day));
+    for (const old of papers.splice(PAPERS_KEPT)) void options.dropBodies(old.day).catch(() => {});
+    page = 0; problem = '';
+  };
+
   const renderSources = () => {
     sourceList.innerHTML = '';
     let lastCategory = '';
@@ -107,7 +311,10 @@ export function initNewsView(options: {
     }
   };
   const render = () => {
-    renderStatus(); chips.innerHTML = ''; list.innerHTML = '';
+    renderStatus(); renderPaper();
+    all.hidden = !showAll;
+    if (!showAll) return;
+    chips.innerHTML = ''; list.innerHTML = '';
     const addChip = (row: HTMLElement, label: string, count: number, active: boolean, action: () => void) => {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'subject-chip' + (active ? ' active' : '');
       const text = document.createElement('span'); text.textContent = label; button.append(text);
@@ -126,7 +333,7 @@ export function initNewsView(options: {
       if (inCategory.length > 1) {
         const sourceRow = row(); sourceRow.classList.add('news-chip-sources');
         addChip(sourceRow, 'Every source', 0, source === 'all', () => { source = 'all'; render(); });
-        for (const feed of inCategory) addChip(sourceRow, feed.name.replace(/ \(Sinhala\)$/, ''), unreadCount(feed.id), source === feed.id, () => { source = feed.id; render(); });
+        for (const feed of inCategory) addChip(sourceRow, sourceName(feed), unreadCount(feed.id), source === feed.id, () => { source = feed.id; render(); });
       }
     }
     const active = new Set(activeFeeds().map(f => f.id));
@@ -141,7 +348,7 @@ export function initNewsView(options: {
       const button = document.createElement('button'); button.type = 'button'; button.className = 'news-item' + (read.has(item.id) ? ' is-read' : '');
       const meta = document.createElement('div'); meta.className = 'news-item-meta';
       const dot = document.createElement('span'); dot.className = 'news-dot';
-      const src = document.createElement('span'); src.textContent = feed?.name.replace(/ \(Sinhala\)$/, '') || 'Unknown source';
+      const src = document.createElement('span'); src.textContent = feed ? sourceName(feed) : 'Unknown source';
       const when = document.createElement('span'); when.textContent = timeAgo(sortKey(item)); meta.append(dot, src, when);
       if (feed?.lang === 'si') { const tag = document.createElement('span'); tag.className = 'news-tag'; tag.textContent = 'Sinhala'; meta.append(tag); }
       const title = document.createElement('div'); title.className = 'news-item-title'; title.textContent = item.title;
@@ -157,7 +364,7 @@ export function initNewsView(options: {
   };
   async function refresh(force: boolean): Promise<void> {
     if (refreshing || (!force && items.length && Date.now() - fetchedAt < STALE_MS)) return;
-    refreshing = true; renderStatus();
+    refreshing = true; renderStatus(); renderPaper();
     const feeds = activeFeeds();
     const results = new Array<PromiseSettledResult<NewsItem[]>>(feeds.length);
     let next = 0;
@@ -181,12 +388,21 @@ export function initNewsView(options: {
     items = [...byId.values()].filter(i => known.has(i.feedId)).sort((a, b) => sortKey(b) - sortKey(a)).filter(i => {
       const n = (perFeed.get(i.feedId) || 0) + 1; perFeed.set(i.feedId, n); return n <= PER_FEED;
     });
-    if (results.some(r => r.status === 'fulfilled')) fetchedAt = Date.now();
+    const reached = results.filter(r => r.status === 'fulfilled').length;
+    if (reached) fetchedAt = Date.now();
+    // Half the sources missing would make a lopsided paper that then stays all day.
+    if (reached && reached * 2 >= feeds.length) await printPaper();
+    else if (!today()) problem = feeds.length ? `Today’s paper could not be made. ${Object.values(errors)[0] || ''}`.trim() : 'All sources are switched off. Choose some under Sources.';
     refreshing = false; persist(); render();
   }
 
   document.querySelector<HTMLButtonElement>('[data-library-nav="news"]')?.addEventListener('click', () => setView(true));
-  document.getElementById('news-back-btn')?.addEventListener('click', () => setView(false));
+  earlier.addEventListener('change', () => { shownDay = earlier.value === paperDay() ? '' : earlier.value; page = 0; render(); });
+  phone.addEventListener('change', () => { if (!view.hidden) renderPaper(); });
+  document.getElementById('news-remake-btn')?.addEventListener('click', () => {
+    papers = papers.filter(p => p.day !== paperDay()); shownDay = ''; sourcePanel.hidden = true;
+    render(); void refresh(true);
+  });
   document.getElementById('news-refresh-btn')?.addEventListener('click', () => { void refresh(true); });
   document.getElementById('news-sources-btn')?.addEventListener('click', () => { sourcePanel.hidden = !sourcePanel.hidden; if (!sourcePanel.hidden) renderSources(); });
   document.getElementById('news-mark-all-btn')?.addEventListener('click', () => {

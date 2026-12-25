@@ -1,0 +1,210 @@
+// The daily paper and the Articles page: picking rules, then both pages in a browser.
+//   node scripts/test-news-paper.mjs            (after npm run build in web/)
+// READ_BROWSER picks the browser channel (msedge by default); NEWS_SCREEN=<prefix> saves screenshots.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+import { preview } from 'vite';
+import { headlineWords, makePaper, paperDay, paperStories, sameEvent } from '../web/src/paper.ts';
+
+const NOW = new Date(2026, 11, 25, 18).getTime(), HOUR = 3600_000;
+const feeds = [
+  ['lnw', 'Sri Lanka News'], ['onlanka', 'Sri Lanka News'], ['economynext', 'Economy & Finance'], ['latentspace', 'Tech & AI'],
+  ['prageng', 'Tech & AI'], ['gtrendslk', 'Trending'], ['myreading', 'My Reading'],
+].map(([id, category]) => ({ id, name: id, url: `https://${id}.example/feed`, category, lang: 'en', topic: '' }));
+const headlines = {
+  lnw: ['Sri Lanka–Nepal Trade Pact Opens Doors beyond Traditional Markets', 'Dollar Borrowing Could Reopen Sri Lanka’s Debt Trap',
+    'India’s Fading FTA Interest Exposes Sri Lanka’s Trade Imbalance', 'Rising Prices Turn Christmas into another Household Financial Burden',
+    'Sri Lanka’s 2026 Tourist Arrivals Pass 2.3 Million', 'President and Prime Minister Issue Christmas Messages Calling for Peace, Unity and Compassion'],
+  onlanka: ['Sri Lanka and Rwanda strengthen ties with visa and tourism agreements', 'Police remove disputed fence in Arisimalai following court order',
+    'Sri Lanka PM calls for global peace and stronger national unity in Christmas message', 'Sri Lanka President urges unity to revive economy and rebuild lives in Christmas message'],
+  economynext: ['Sri Lanka rupee weaker at 335.60/90 to US dollar spot, bond yields steady', 'Sri Lanka stocks close down, turnover at Rs1.33bn',
+    'Sri Lanka services growth slows in November, financial services support activity', 'Sri Lanka manufacturing growth slows in November amid apparel contraction',
+    'Sri Lanka rupee at 335.45/55 to US dollar spot, bond yields steady'],
+  latentspace: ['[AINews] Agent Oversight at OpenAI (EIM-1), Anthropic and Thinking Machines'],
+  prageng: ['The Pragmatic Engineer in 2026'],
+  gtrendslk: ['cricket score'],
+  myreading: ['Cognitive Mercantilism'],
+};
+const words = 'Birds return to the garden every spring. They build nests in the trees and search for food among the flowers. ';
+const items = Object.entries(headlines).flatMap(([feedId, titles]) => titles.map((title, i) => ({
+  id: `https://${feedId}.example/${i}`, link: `https://${feedId}.example/${i}`, feedId, title, summary: words.trim(),
+  published: NOW - (i + 1) * HOUR, fetchedAt: NOW,
+  html: feedId === 'myreading' ? `<p>${words.repeat(60)}</p>` : undefined,
+})));
+
+/* ---- rules */
+const same = (a, b) => sameEvent(headlineWords(a), headlineWords(b));
+assert.ok(same(headlines.lnw[5], headlines.onlanka[2]), 'one event in two sources');
+assert.ok(!same(headlines.economynext[2], headlines.economynext[3]), 'two events that share words');
+assert.ok(!same('ශ්‍රී ලංකා ජනාධිපති පණිවිඩය', 'කොළඹ මාර්ග වසා තබයි'), 'Sinhala words stay whole');
+const paper = makePaper({ items, feeds, now: NOW });
+const all = paperStories(paper);
+assert.equal(all.length, 8);
+assert.equal(paper.day, '2026-12-25');
+const by = key => Object.values(Object.groupBy(all, s => s[key])).map(g => g.length);
+assert.ok(Math.max(...by('feedId')) <= 3 && Math.max(...by('section')) <= 3);
+assert.match(paper.lead.title, /Christmas message/i);
+assert.equal(paper.lead.also.length, 1);
+assert.equal(all.filter(s => /Christmas message/i.test(s.title)).length, 1);
+assert.ok(!all.some(s => ['gtrendslk', 'myreading'].includes(s.feedId)));
+assert.equal(paper.long.title, 'Cognitive Mercantilism');
+assert.equal(paper.long.minutes, 6);
+const next = makePaper({ items, feeds, now: NOW, used: new Set([...all.map(s => s.id), paper.long.item.id]), saved: { title: 'Saved one', by: 'me', text: '', libraryId: 'x' } });
+assert.ok(!paperStories(next).some(s => all.some(o => o.id === s.id)), 'no repeats');
+assert.equal(next.long.libraryId, 'x');
+assert.equal(makePaper({ items: [], feeds, now: NOW }), null);
+assert.equal(paperDay(new Date(2026, 11, 26, 1).getTime()), '2026-12-25');
+assert.equal(paperDay(new Date(2026, 11, 26, 5).getTime()), '2026-12-26');
+console.log('Picking rules passed');
+for (const s of all) console.log(`  ${s.section}: ${s.title}${s.also.length ? ` (also ${s.also})` : ''}`);
+
+/* ---- pages */
+const xml = id => `<rss><channel><title>${id}</title>${items.filter(i => i.feedId === id).map(i =>
+  `<item><title><![CDATA[${i.title}]]></title><link>${i.link}</link><pubDate>${new Date(i.published).toUTCString()}</pubDate><description><![CDATA[${i.summary}]]></description>${
+    i.html ? `<content:encoded xmlns:content="http://purl.org/rss/1.0/modules/content/"><![CDATA[${i.html}]]></content:encoded>` : ''}</item>`).join('')}</channel></rss>`;
+const hostOf = { 'lankanewsweb.net': 'lnw', 'www.onlanka.com': 'onlanka', 'economynext.com': 'economynext', 'latent.space': 'latentspace',
+  'newsletter.pragmaticengineer.com': 'prageng', 'trends.google.com': 'gtrendslk', 'emindu.github.io': 'myreading' };
+const page_ = title => `<html><head><title>${title}</title></head><body><article><h1>${title}</h1>${`<p>${words.repeat(3)}</p>`.repeat(20)}</article></body></html>`;
+const server = await preview({ root: 'web', preview: { host: '127.0.0.1', port: 0 } });
+const url = 'http://127.0.0.1:' + server.httpServer.address().port;
+const browser = await chromium.launch(process.env.READ_BROWSER_PATH ? { executablePath: process.env.READ_BROWSER_PATH } : { channel: process.env.READ_BROWSER || 'msedge' });
+const shot = async (page, name) => { if (process.env.NEWS_SCREEN) await page.screenshot({ path: `${process.env.NEWS_SCREEN}${name}.png`, fullPage: false }); };
+try {
+  for (const mobile of [false, true]) {
+    const ctx = await browser.newContext({ isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block', viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1200 } });
+    ctx.setDefaultTimeout(10_000);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(String(e)));
+    await page.clock.install({ time: NOW });
+    let up = false, feedCalls = 0;
+    await ctx.route('**/api/feed?*', r => {
+      feedCalls++;
+      const id = hostOf[new URL(new URL(r.request().url()).searchParams.get('url')).hostname];
+      return !up ? r.fulfill({ status: 502, body: 'The source did not answer.' })
+        : r.fulfill({ contentType: 'text/xml', body: id ? xml(id) : '<rss><channel><item><title>Old</title><link>https://old.example/1</link><pubDate>Tue, 01 Sep 2026 00:00:00 GMT</pubDate></item></channel></rss>' });
+    });
+    await ctx.route('**/api/article?*', r => r.fulfill({ contentType: 'text/html', body: page_('Saved ' + new URL(r.request().url()).searchParams.get('url').split('/').pop()) }));
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    const nav = name => page.locator(`[data-library-nav=${name}]`).click();
+
+    // No sources: no paper, a reason and a way on.
+    await nav('news');
+    await page.getByText('The source did not answer.').waitFor();
+    up = true;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    const title = page.locator('#news-paper .paper-title').first();
+    await title.waitFor();
+    assert.equal(await page.innerText('#news-title'), 'Friday’s paper');
+    assert.match(await page.innerText('#news-subtitle'), /8 stories and one long read/);
+    assert.ok(await page.locator('#news-all').isHidden());
+    await shot(page, mobile ? 'phone-news' : 'news');
+    const wide = () => page.evaluate(() => { const m = document.querySelector('.library-main'); return m.scrollWidth - m.clientWidth; });
+    assert.ok(await wide() <= 1, 'news fits the width');
+    const stored = await page.evaluate(() => localStorage['read.news.papers']);
+    assert.ok(!stored.includes('Birds return to the garden every spring. They build nests in the trees and search for food among the flowers. Birds'));
+
+    // Keep a story, open one, come back to the same paper.
+    if (mobile) {
+      await page.getByRole('button', { name: 'Next', exact: true }).click();
+      assert.equal(await page.innerText('.paper-count'), '2 of 9');
+      await page.getByRole('button', { name: /^Keep in Articles/ }).click();
+      await page.getByRole('button', { name: /^Kept in Articles/ }).waitFor();
+      await page.getByRole('button', { name: 'Read in full' }).click();
+    } else {
+      await page.locator('.is-lead').getByRole('button', { name: /^Keep in Articles/ }).click();
+      await page.locator('.is-lead').getByRole('button', { name: /^Kept in Articles/ }).waitFor();
+      await page.locator('.is-lead .paper-open').click();
+    }
+    await page.waitForSelector('#text-container');
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage['read.library']).length), 1);
+    // Reading to the end marks it as read.
+    await page.clock.runFor(25_000);
+    await page.evaluate(() => { const c = document.querySelector('#text-container'); c.scrollTop = c.scrollHeight; });
+    await page.waitForFunction(() => document.querySelector('#progress-percent, #text-container'));
+    await page.waitForTimeout(200);
+    await page.clock.runFor(3000);
+    assert.ok(await page.evaluate(() => JSON.parse(localStorage['read.library'])[0].finishedAt), 'finished at the end');
+    await page.locator('#back-to-library-btn').evaluate(b => b.click());
+    assert.equal(await page.innerText('#news-title'), 'Friday’s paper');
+
+    // The paper stays the same: after a reload, and with no new fetching.
+    const calls = feedCalls;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await nav('news');
+    await title.waitFor();
+    await page.clock.runFor(1000);
+    assert.equal(feedCalls, calls);
+    assert.equal(await page.evaluate(() => localStorage['read.news.papers']), stored);
+    if (mobile) {
+      for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Next', exact: true }).click();
+      await page.getByText('One long read', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Finish' }).click();
+      await page.getByText('That is the paper for today').waitFor();
+      await shot(page, 'phone-end');
+      await page.getByRole('button', { name: 'Back', exact: true }).click();
+      await page.getByRole('button', { name: 'Read in full' }).click();
+    } else await page.locator('.paper-long .paper-open').click();
+    // The long read's text came with the feed and is still here after the reload.
+    await page.locator('#text-container').getByText('Birds return').first().waitFor();
+    assert.equal(await page.locator('#text-container h1').innerText(), 'Cognitive Mercantilism');
+    await page.locator('#back-to-library-btn').evaluate(b => b.click());
+
+    // Everything else is one click away.
+    if (mobile) await page.getByRole('button', { name: 'Finish' }).click();
+    await page.getByRole('button', { name: 'See what was left out' }).click();
+    assert.ok(await page.locator('.news-item').count() >= 18);
+    await page.locator('#news-chips').getByText('Trending').click();
+    assert.equal(await page.locator('.news-item').count(), 1);
+
+    // The next morning there is a new paper, without yesterday's stories.
+    await page.clock.setSystemTime(NOW + 14 * HOUR);
+    await nav('library'); await nav('news');
+    await page.getByRole('heading', { name: 'Saturday’s paper' }).waitFor();
+    await page.locator('#news-paper .paper-title').first().waitFor();
+    await page.waitForFunction(() => JSON.parse(localStorage['read.news.papers']).length === 2);
+    const [sat, fri] = JSON.parse(await page.evaluate(() => localStorage['read.news.papers']));
+    assert.ok(![sat.lead, ...sat.stories].some(s => [fri.lead, ...fri.stories].some(o => o.id === s.id)));
+    await page.selectOption('#news-earlier', fri.day);
+    await page.getByRole('heading', { name: 'Friday’s paper' }).waitFor();
+
+    // Articles page.
+    await page.evaluate(now => {
+      const lib = JSON.parse(localStorage['read.library']);
+      const add = (id, title, progress, days, words) => {
+        lib.push({ ...lib[0], id, title, progress, contentKey: 'url:https://a.example/' + id, sourceUrl: 'https://a.example/' + id, finishedAt: undefined, lastCfi: null,
+          addedAt: now - days * 86400_000, lastOpenedAt: undefined, updatedAt: now, cloudOnly: !words || undefined });
+        const w = JSON.parse(localStorage['read.articles.words'] || '{}');
+        if (words) w['url:https://a.example/' + id] = words;
+        localStorage['read.articles.words'] = JSON.stringify(w);
+      };
+      add('half', 'Half read article', 0.52, 3, 4000); add('nearly', 'Nearly finished article', 0.74, 2, 2000);
+      add('short', 'A short one', 0, 1, 900); add('long', 'A long one', 0, 1.5, 6000); add('cloud', 'Not on this device', 0, 4, 0);
+      add('old', 'Forgotten since autumn', 0.1, 45, 3000); add('end', 'Read to the end', 1, 5, 1000);
+      localStorage['read.library'] = JSON.stringify(lib);
+    }, NOW);
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await nav('articles');
+    assert.deepEqual(await page.locator('.article-card .paper-title').allInnerTexts(), ['Nearly finished article', 'Half read article']);
+    const rows = page.locator('.articles-rows .paper-title');
+    assert.deepEqual(await rows.allInnerTexts(), ['A short one', 'A long one', 'Not on this device']);
+    assert.ok(await wide() <= 1, 'articles fit the width');
+    await shot(page, mobile ? 'phone-articles' : 'articles');
+    await page.getByRole('button', { name: '5 minutes', exact: true }).click();
+    assert.deepEqual(await rows.allInnerTexts(), ['A short one']);
+    await page.getByText('1 article is not on this device').waitFor();
+    await page.getByRole('button', { name: 'Any time' }).click();
+    await page.getByRole('button', { name: 'Drop: A long one' }).click();
+    await page.getByRole('button', { name: 'Undo: A long one' }).click();
+    await page.getByRole('button', { name: 'Drop: A long one' }).click();
+    await nav('library'); await nav('articles');
+    assert.deepEqual(await rows.allInnerTexts(), ['A short one', 'Not on this device']);
+    await page.getByRole('button', { name: 'Look through them' }).click();
+    await page.getByRole('button', { name: 'Bring back: Forgotten since autumn' }).click();
+    assert.ok((await page.locator('.article-card .paper-title').allInnerTexts()).includes('Forgotten since autumn'));
+    await page.getByText('2 finished articles are in the Library').waitFor();
+    assert.deepEqual(errors, []);
+    await ctx.close();
+    console.log(mobile ? 'Phone' : 'Desktop', 'news paper and Articles page passed');
+  }
+} finally { await browser.close(); await server.close(); }
