@@ -23,12 +23,14 @@ export interface LongRead {
   item?: NewsItem;        // from the My Reading feed
   libraryId?: string;     // or an unread article already saved in Read
 }
+export interface Quote { text: string; by: string; own?: boolean }   // own: the reader highlighted it
 export interface Paper {
   day: string;            // YYYY-MM-DD
   madeAt: number;
   lead: PaperStory;
   stories: PaperStory[];  // everything but the lead, in section order
   long?: LongRead;
+  quote?: Quote;          // for the back page
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -114,13 +116,11 @@ export function makePaper({ items, feeds, used = new Set(), read = new Set(), sa
   }
   pool.sort((a, b) => b.at - a.at);
   const within = (hours: number) => joinEvents(pool.filter(c => c.at >= now - hours * HOUR));
-  let groups = within(24);
-  if (groups.length < STORY_COUNT) groups = within(48);   // a quiet day
 
   const picked: PaperStory[] = [];
   const perSource = new Map<string, number>(), perSection = new Map<string, number>();
   const count = (m: Map<string, number>, k: string) => m.get(k) || 0;
-  const left = new Set(groups);
+  let left = new Set(within(24));
   const pick = (sectionCap: number) => {
     while (picked.length < STORY_COUNT) {
       let best: { group: Candidate[]; c: Candidate; score: number } | null = null;
@@ -145,6 +145,11 @@ export function makePaper({ items, feeds, used = new Set(), read = new Set(), sa
     }
   };
   pick(PER_SECTION);
+  if (picked.length < STORY_COUNT) {   // yesterday's stories from other sections, before more of the same
+    const ids = new Set(picked.map(s => s.id));
+    left = new Set(within(48).filter(g => !g.some(c => ids.has(c.item.id))));
+    pick(PER_SECTION);
+  }
   pick(STORY_COUNT);      // too few sections switched on to fill the page
   if (!picked.length) return null;
 

@@ -25,22 +25,55 @@
 .paper-link:disabled { cursor: default; }
 .is-read > .paper-title { color: var(--text-muted); }
 
-.paper-top { display: flex; flex-wrap: wrap; gap: 28px 48px; padding-top: 28px; border-top: 2px solid var(--text); }
-.paper-story { display: flex; flex-direction: column; gap: 7px; min-width: 0; font-size: 14px; }
-.paper-story > .paper-title { font-size: 22px; }
+.paper-head { display: flex; flex-direction: column; }
+.paper-head .library-actions { justify-content: flex-end; }
+.paper-name { margin: 4px 0 14px; font-family: var(--font-display); font-size: clamp(44px, 8.6vw, 104px); font-weight: 600; line-height: 1; letter-spacing: -0.035em; text-align: center; color: var(--text); }
+.paper-dateline { margin: 0; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 24px; padding: 8px 0; border-top: 3px double var(--text); border-bottom: 1px solid var(--text); font-family: var(--font-display); font-size: 16px; color: var(--text); }
+
+/* Columns keep their dividing line inside the gap; the first line of each row is cut off at the edge. */
+.paper-top, .paper-back-columns { --gutter: 26px; display: flex; flex-wrap: wrap; margin-inline: calc(var(--gutter) * -1); overflow: hidden; row-gap: 28px; }
+.paper-top > *, .paper-back-columns > * { box-sizing: border-box; min-width: 0; margin-inline-start: -1px; padding-inline: var(--gutter); border-inline-start: 1px solid var(--border-strong); }
+.paper-story { display: flex; flex-direction: column; gap: 7px; min-width: 0; font-family: var(--font-display); font-size: 16px; }
+.paper-story > .paper-title { font-size: 23px; font-weight: 600; line-height: 1.14; }
+.paper-story > .paper-text, .paper-long > .paper-text { display: block; overflow: visible; line-height: 1.42; }
+.paper-story > .paper-meta, .paper-long > .paper-meta { font-family: var(--font-ui); }
 .paper-story > .paper-link { font-size: 13px; margin-top: -8px; }
-.paper-story.is-lead { flex: 2 1 420px; gap: 14px; }
-.paper-story.is-lead > .paper-title { font-size: clamp(32px, 4vw, 50px); line-height: 1.07; letter-spacing: -0.02em; }
-.paper-story.is-lead > .paper-text { max-width: 40em; font-family: var(--font-display); font-size: 20px; }
-.paper-long { flex: 1 1 270px; min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; font-size: 15px; }
-.paper-long > .paper-title { font-size: 28px; line-height: 1.15; }
-.paper-long > .paper-text { -webkit-line-clamp: 6; }
-.paper-long > .paper-link { margin-top: auto; }
-.paper-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 36px 40px; }
-.paper-column { min-width: 0; display: flex; flex-direction: column; gap: 18px; padding-top: 12px; border-top: 1px solid var(--text); }
-.paper-end { display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 32px; border-top: 2px solid var(--text); text-align: center; }
-.paper-end .paper-title { font-size: 28px; }
-.paper-end .paper-link { align-self: center; margin-top: 6px; }
+.paper-story.is-lead { flex: 2 1 460px; gap: 14px; }
+.paper-story.is-lead > .paper-title { font-size: clamp(34px, 4.4vw, 56px); line-height: 1.03; letter-spacing: -0.025em; }
+.paper-story.is-lead > .paper-text { font-size: 20px; }
+.paper-long { flex: 1 1 290px; display: flex; flex-direction: column; gap: 12px; font-family: var(--font-display); font-size: 17px; }
+.paper-long > .paper-title { font-size: 30px; font-style: italic; line-height: 1.1; }
+.paper-columns { columns: 3 250px; column-gap: 52px; column-rule: 1px solid var(--border-strong); padding-top: 24px; border-top: 1px solid var(--text); }
+.paper-columns > *, .paper-start > .paper-story { break-inside: avoid; }
+.paper-columns > .paper-story { margin-top: 10px; padding-top: 16px; border-top: 1px solid var(--border-strong); }
+.paper-start:not(:first-child) { margin-top: 24px; }
+.paper-start > .paper-section { margin-bottom: 12px; padding-bottom: 5px; border-bottom: 2px solid var(--text); }
+
+.paper-rule-title { margin: 0 0 26px; padding: 7px 0; border-top: 3px double var(--text); border-bottom: 1px solid var(--text); font-family: var(--font-display); font-size: 20px; font-weight: 600; text-align: center; color: var(--text); }
+.paper-back-columns > * { flex: 1 1 270px; }
+.back-quote { margin-block: 0; margin-inline-end: 0; display: flex; flex-direction: column; gap: 14px; }
+.back-quote blockquote { margin: 0; font-family: var(--font-display); font-size: 27px; font-style: italic; line-height: 1.25; text-wrap: pretty; overflow-wrap: anywhere; color: var(--text); }
+.back-puzzle { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.back-puzzle > .paper-section { align-self: stretch; }
+.back-puzzle > .paper-link { align-self: center; margin-block: -8px; }
+.puzzle-grid, .puzzle-pad { width: 100%; max-width: 288px; display: grid; }
+.puzzle-grid { grid-template-columns: repeat(6, 1fr); border: 2px solid var(--text); }
+.puzzle-square { aspect-ratio: 1; min-width: 0; padding: 0; border: 0 solid var(--border-strong); border-width: 0 1px 1px 0; background: none; font: 400 24px/1 var(--font-display); font-variant-numeric: lining-nums; color: var(--accent); cursor: pointer; }
+.puzzle-square:nth-child(6n) { border-right-width: 0; }
+.puzzle-square:nth-child(n+31) { border-bottom-width: 0; }
+.puzzle-square.ends-box { border-right: 2px solid var(--text); }
+.puzzle-square.ends-band { border-bottom: 2px solid var(--text); }
+.puzzle-square.is-clue { font-weight: 600; color: var(--text); }
+.puzzle-square.is-at { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.puzzle-square.is-wrong { text-decoration: underline wavy 1.5px; text-underline-offset: 4px; }
+.puzzle-square:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.puzzle-pad { grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.puzzle-pad button { min-height: 44px; border: 1px solid var(--border-strong); border-radius: 6px; background: none; font: 500 18px var(--font-display); color: var(--text); cursor: pointer; }
+.puzzle-pad button:hover { background: var(--surface-hover); }
+.puzzle-pad .is-clear { grid-column: 1 / -1; font: 500 14px var(--font-ui); }
+.puzzle-key { margin: 0; display: flex; flex-direction: column; transform: rotate(180deg); font: 15px/1.3 var(--font-display); font-variant-numeric: lining-nums tabular-nums; color: var(--text-muted); }
+.paper-end { display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+.paper-end .paper-title { font-size: 30px; }
 
 .paper-phone { display: flex; flex-direction: column; gap: 12px; min-height: calc(100dvh - 285px); }
 .paper-bars { display: flex; gap: 4px; }
@@ -51,6 +84,12 @@
 .paper-card .paper-title { font-size: 34px; line-height: 1.12; }
 .paper-card .paper-text { font-family: var(--font-display); font-size: 19px; -webkit-line-clamp: 7; }
 .paper-card .paper-meta { font-size: 14px; }
+/* The last card is the back page: it starts at the top and may be longer than the screen. */
+.paper-card.is-back { justify-content: flex-start; gap: 28px; }
+.paper-card.is-back > .paper-text { margin-top: -20px; }
+.is-back .back-quote { margin: 0; padding-top: 22px; border-top: 3px double var(--text); }
+.is-back .back-puzzle { padding-top: 22px; border-top: 1px solid var(--border-strong); }
+.is-back .puzzle-grid, .is-back .puzzle-pad { max-width: 320px; }
 .paper-buttons { display: flex; gap: 10px; }
 .paper-buttons > * { flex: 1; min-height: 50px; justify-content: center; }
 .paper-buttons > .pill-btn { flex: 2; }
@@ -80,6 +119,10 @@
 @media (max-width: 620px) {
   .news-view, .articles-view { gap: 18px; }
   .news-paper { padding-top: 0; }
+  .paper-head { gap: 0; }
+  .paper-head .library-actions { display: flex; }
+  .paper-name { margin: 12px 0 10px; font-size: clamp(38px, 13.2vw, 60px); }
+  .paper-dateline { font-size: 14px; padding: 6px 0; }
   .articles-times { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }
   .articles-times .library-action-btn { min-height: 44px; justify-content: center; }
   .article-row-words { flex-basis: 100%; }

@@ -4,6 +4,8 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { preview } from 'vite';
+import { clashes, makePuzzle, solve } from '../web/src/puzzle.ts';
+import { QUOTES } from '../web/src/quotes.ts';
 import { headlineWords, makePaper, paperDay, paperStories, sameEvent } from '../web/src/paper.ts';
 
 const NOW = new Date(2026, 11, 25, 18).getTime(), HOUR = 3600_000;
@@ -52,11 +54,25 @@ assert.equal(paper.long.minutes, 6);
 const next = makePaper({ items, feeds, now: NOW, used: new Set([...all.map(s => s.id), paper.long.item.id]), saved: { title: 'Saved one', by: 'me', text: '', libraryId: 'x' } });
 assert.ok(!paperStories(next).some(s => all.some(o => o.id === s.id)), 'no repeats');
 assert.equal(next.long.libraryId, 'x');
+// A quiet day in one section reaches back to yesterday before another section takes more than its share.
+const quiet = items.map(i => ['economynext', 'latentspace', 'prageng'].includes(i.feedId) ? { ...i, published: i.published - 26 * HOUR } : i);
+assert.ok(Math.max(...Object.values(Object.groupBy(paperStories(makePaper({ items: quiet, feeds, now: NOW })), s => s.section)).map(g => g.length)) <= 3);
 assert.equal(makePaper({ items: [], feeds, now: NOW }), null);
 assert.equal(paperDay(new Date(2026, 11, 26, 1).getTime()), '2026-12-25');
 assert.equal(paperDay(new Date(2026, 11, 26, 5).getTime()), '2026-12-26');
 console.log('Picking rules passed');
 for (const s of all) console.log(`  ${s.section}: ${s.title}${s.also.length ? ` (also ${s.also})` : ''}`);
+
+for (let i = 0; i < 400; i++) {
+  const day = new Date(Date.UTC(2026, 11, 25 + i)).toISOString().slice(0, 10), { clues, answer } = makePuzzle(day);
+  const ways = solve(clues);
+  assert.equal(ways.length, 1, 'one answer'); assert.deepEqual(ways[0], answer);
+  assert.ok(!answer.includes(0) && !clashes(answer).size && clues.every((n, j) => !n || n === answer[j]));
+  assert.ok(clues.filter(Boolean).length <= 17, `${day} has ${clues.filter(Boolean).length} clues`);
+}
+assert.deepEqual(makePuzzle('2026-12-25'), makePuzzle('2026-12-25'));
+assert.equal(new Set(QUOTES.map(q => q[0])).size, QUOTES.length);
+console.log('Puzzles for 400 days passed');
 
 /* ---- pages */
 const xml = id => `<rss><channel><title>${id}</title>${items.filter(i => i.feedId === id).map(i =>
@@ -95,8 +111,8 @@ try {
     await page.getByRole('button', { name: 'Try again' }).click();
     const title = page.locator('#news-paper .paper-title').first();
     await title.waitFor();
-    assert.equal(await page.innerText('#news-title'), 'Friday’s paper');
-    assert.match(await page.innerText('#news-subtitle'), /8 stories and one long read/);
+    assert.equal(await page.innerText('#news-title'), 'The Daily Read');
+    assert.match(await page.innerText('#news-subtitle'), /Friday, December 25, 2026\s*8 stories and one long read/);
     assert.ok(await page.locator('#news-all').isHidden());
     await shot(page, mobile ? 'phone-news' : 'news');
     const wide = () => page.evaluate(() => { const m = document.querySelector('.library-main'); return m.scrollWidth - m.clientWidth; });
@@ -126,7 +142,7 @@ try {
     await page.clock.runFor(3000);
     assert.ok(await page.evaluate(() => JSON.parse(localStorage['read.library'])[0].finishedAt), 'finished at the end');
     await page.locator('#back-to-library-btn').evaluate(b => b.click());
-    assert.equal(await page.innerText('#news-title'), 'Friday’s paper');
+    assert.match(await page.innerText('#news-subtitle'), /Friday/);
 
     // The paper stays the same: after a reload, and with no new fetching.
     const calls = feedCalls;
@@ -150,8 +166,34 @@ try {
     assert.equal(await page.locator('#text-container h1').innerText(), 'Cognitive Mercantilism');
     await page.locator('#back-to-library-btn').evaluate(b => b.click());
 
+    // The back page: a line, and a puzzle that is still there after a reload.
+    const finish = async () => { if (mobile) await page.getByRole('button', { name: 'Finish' }).click(); };
+    await finish();
+    assert.equal(await page.locator('.back-quote blockquote').innerText(), QUOTES[Date.UTC(2026, 11, 25) / 86400_000 % QUOTES.length][0]);
+    const { clues, answer } = makePuzzle('2026-12-25'), empty = clues.flatMap((n, i) => n ? [] : [i]);
+    const square = i => page.locator('.puzzle-square').nth(i);
+    const write = async i => { await square(i).click(); await page.getByRole('button', { name: `Write ${answer[i]}` }).click(); };
+    const wrong = clues.find((n, i) => n && Math.floor(i / 6) === Math.floor(empty[0] / 6));
+    await square(empty[0]).click();
+    if (mobile) await page.getByRole('button', { name: `Write ${wrong}` }).click(); else await page.keyboard.press(String(wrong));
+    await page.getByText('A number is there twice.').waitFor();
+    await page.getByRole('button', { name: 'Clear', exact: true }).click();
+    await write(empty[0]); await write(empty[1]);
+    await page.getByRole('button', { name: 'Show the answer' }).click();
+    assert.equal((await page.locator('.puzzle-key').innerText()).replace(/\D/g, ''), answer.join(''));
+    await page.locator('.back-puzzle').scrollIntoViewIfNeeded();
+    await shot(page, mobile ? 'phone-back' : 'back');
+    await page.getByRole('button', { name: 'Hide the answer' }).click();
+    assert.ok(await wide() <= 1, 'the back page fits the width');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await nav('news');
+    if (mobile) { for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Next', exact: true }).click(); }
+    await finish();
+    assert.equal(await square(empty[1]).innerText(), String(answer[empty[1]]));
+    for (const i of empty.slice(2)) await write(i);
+    await page.getByText('Solved. Well done.').waitFor();
+
     // Everything else is one click away.
-    if (mobile) await page.getByRole('button', { name: 'Finish' }).click();
     await page.getByRole('button', { name: 'See what was left out' }).click();
     assert.ok(await page.locator('.news-item').count() >= 18);
     await page.locator('#news-chips').getByText('Trending').click();
@@ -160,13 +202,30 @@ try {
     // The next morning there is a new paper, without yesterday's stories.
     await page.clock.setSystemTime(NOW + 14 * HOUR);
     await nav('library'); await nav('news');
-    await page.getByRole('heading', { name: 'Saturday’s paper' }).waitFor();
+    await page.locator('#news-subtitle').getByText('Saturday').waitFor();
     await page.locator('#news-paper .paper-title').first().waitFor();
     await page.waitForFunction(() => JSON.parse(localStorage['read.news.papers']).length === 2);
     const [sat, fri] = JSON.parse(await page.evaluate(() => localStorage['read.news.papers']));
     assert.ok(![sat.lead, ...sat.stories].some(s => [fri.lead, ...fri.stories].some(o => o.id === s.id)));
+    assert.ok(sat.quote.text !== fri.quote.text);
     await page.selectOption('#news-earlier', fri.day);
-    await page.getByRole('heading', { name: 'Friday’s paper' }).waitFor();
+    await page.locator('#news-subtitle').getByText('Friday').waitFor();
+
+    // A highlight of the reader's own takes its turn, tidied, with the book's name.
+    await page.evaluate(() => {
+      const [book] = JSON.parse(localStorage['read.library']);
+      localStorage['read.marks.' + book.id] = JSON.stringify({ bookmarks: [], highlights: [{ text: 'too short' }, { text: 'They build nests in the trees\n and search for food among the flowers.' }] });
+      localStorage['read.news.papers'] = JSON.stringify(JSON.parse(localStorage['read.news.papers']).map(p => ({ ...p, quote: undefined })));
+    });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await nav('news');
+    const quotes = [];
+    for (const day of [sat.day, fri.day]) {
+      await page.selectOption('#news-earlier', day);
+      if (mobile) { while (await page.getByRole('button', { name: 'Next', exact: true }).count()) await page.getByRole('button', { name: 'Next', exact: true }).click(); await finish(); }
+      quotes.push(await page.locator('.back-quote').innerText());
+    }
+    assert.equal(quotes.filter(q => /A line you highlighted\s+They build nests in the trees and search for food among the flowers\.\s+\S/.test(q)).length, 1, quotes.join('|'));
 
     // Articles page.
     await page.evaluate(now => {

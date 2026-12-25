@@ -1,5 +1,6 @@
 import { CATEGORY_ORDER, DEFAULT_FEEDS, parseFeed, timeAgo, type NewsFeed, type NewsItem } from '../../src/news';
-import { dayDate, makePaper, paperDay, paperStories, sourceName, type LongRead, type Paper, type PaperStory } from './paper';
+import { dayDate, makePaper, paperDay, paperStories, sourceName, type LongRead, type Paper, type PaperStory, type Quote } from './paper';
+import { pickQuote, puzzleNode, quoteNode } from './back-page';
 import './paper.css';
 
 const ITEMS_KEY = 'read.news.items';
@@ -27,6 +28,8 @@ export function initNewsView(options: {
   /** An unread saved article, for days when My Reading has nothing new. */
   savedLongRead: () => LongRead | null;
   openSaved: (libraryId: string) => void;
+  /** The reader's own highlights, for the back page. */
+  highlights: () => Quote[];
   /** Full story text that feeds ship, kept with its paper so a story opens the same all day. */
   saveBodies: (day: string, bodies: Record<string, string>) => Promise<void>;
   loadBodies: (day: string) => Promise<Record<string, string>>;
@@ -88,11 +91,10 @@ export function initNewsView(options: {
   const addInput = document.getElementById('news-add-input') as HTMLInputElement | null;
   const addStatus = document.getElementById('news-add-status');
   const sheet = document.getElementById('news-paper');
-  const heading = document.getElementById('news-title');
   const earlier = document.getElementById('news-earlier') as HTMLSelectElement | null;
   const all = document.getElementById('news-all');
   if (!main || !view || !list || !chips || !status || !sourcePanel || !sourceList || !addForm || !addInput || !addStatus ||
-    !sheet || !heading || !earlier || !all) return;
+    !sheet || !earlier || !all) return;
   const phone = matchMedia('(max-width: 620px)');
 
   const setView = (open: boolean) => {
@@ -125,6 +127,20 @@ export function initNewsView(options: {
   };
   const weekday = (day: string) => dayDate(day).toLocaleDateString(undefined, { weekday: 'long' });
   const markRead = (id: string) => { read.add(id); persist(); };
+
+  const quoteOf = (paper: Paper): Quote => {
+    if (!paper.quote) {
+      paper.quote = pickQuote(paper.day, options.highlights(), new Set(papers.flatMap(p => p.quote ? [p.quote.text] : [])));
+      persist();
+    }
+    return paper.quote;
+  };
+  // One puzzle at a time, kept while the page is drawn again so a half-done one is not disturbed.
+  let puzzle: { day: string; node: HTMLElement } | null = null;
+  const puzzleOf = (paper: Paper) => {
+    if (puzzle?.day !== paper.day) puzzle = { day: paper.day, node: puzzleNode(paper, () => papers.map(p => p.day)) };
+    return puzzle!.node;
+  };
 
   /** A story as it is opened: with its full text when the feed shipped one. */
   const opened = async (paper: Paper, item: NewsItem): Promise<NewsItem> =>
@@ -190,7 +206,8 @@ export function initNewsView(options: {
       const [title, text] = endWords(paper);
       body.append(make('h2', 'paper-title', title));
       if (text) body.append(make('p', 'paper-text', text));
-      body.append(allButton());
+      body.classList.add('is-back');
+      body.append(quoteNode(quoteOf(paper)), puzzleOf(paper), allButton());
     } else {
       const c = cards[page];
       if (c.item) body.lang = feedOf(c.item.feedId)?.lang || 'en';
@@ -232,28 +249,33 @@ export function initNewsView(options: {
       if (long.item) node.append(keepButton(paper, long.item));
       top.append(node);
     }
+    // Sections run on from column to column, as in print.
     const columns = make('div', 'paper-columns');
     for (const name of new Set(paper.stories.map(s => s.section))) {
-      const column = make('section', 'paper-column');
-      column.append(make('h3', 'paper-section', name), ...paper.stories.filter(s => s.section === name).map(s => storyNode(paper, s)));
-      columns.append(column);
+      const [first, ...rest] = paper.stories.filter(s => s.section === name).map(s => storyNode(paper, s));
+      const start = make('div', 'paper-start');   // a section's name stays with its first story
+      start.append(make('h3', 'paper-section', name), first);
+      columns.append(start, ...rest);
     }
-    const end = make('footer', 'paper-end');
+    const end = make('div', 'paper-end');
     const [title, text] = endWords(paper);
     end.append(make('p', 'paper-title', title));
     if (text) end.append(make('p', 'paper-meta', text));
     end.append(allButton());
-    sheet.append(top, columns, end);
+    const back = make('footer', 'paper-back');
+    const cells = make('div', 'paper-back-columns');
+    cells.append(quoteNode(quoteOf(paper)), puzzleOf(paper), end);
+    back.append(make('h2', 'paper-rule-title', 'The back page'), cells);
+    sheet.append(top, columns, back);
   };
 
   const renderPaper = () => {
     const paper = shown();
     const day = paper?.day || paperDay();
-    heading.textContent = `${weekday(day)}’s paper`;
     const sub = document.getElementById('news-subtitle')!;
     const n = paper ? paperStories(paper).length : 0;
-    sub.textContent = [dayDate(day).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' }),
-      paper && `${n} ${n === 1 ? 'story' : 'stories'}${paper.long ? ' and one long read' : ''}`].filter(Boolean).join('. ');
+    sub.replaceChildren(...[dayDate(day).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
+      paper ? `${n} ${n === 1 ? 'story' : 'stories'}${paper.long ? ' and one long read' : ''}` : ''].filter(Boolean).map(t => make('span', '', t)));
     earlier.hidden = papers.length < 2;
     earlier.replaceChildren(...papers.map(p => {
       const o = make('option', '', p.day === paperDay() ? 'Today' : dayDate(p.day).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })) as HTMLOptionElement;
@@ -282,6 +304,7 @@ export function initNewsView(options: {
     await options.saveBodies(paper.day, bodies).catch(error => console.warn('Story text could not be kept', error));
     papers = [paper, ...papers].sort((a, b) => b.day.localeCompare(a.day));
     for (const old of papers.splice(PAPERS_KEPT)) void options.dropBodies(old.day).catch(() => {});
+    quoteOf(paper);
     page = 0; problem = '';
   };
 

@@ -10580,6 +10580,7 @@ function wire() {
       const book = library.find(b => b.id === id);
       if (book) void openFromLibrary(book); else toast('That article is no longer in your library');
     },
+    highlights: () => library.flatMap(b => load<Partial<BookMarks>>(KEY_MARKS(b.id), {}).highlights?.map(h => ({ text: h.text || '', by: b.title })) ?? []),
     saveBodies: (day, bodies) => blobPut(`news/${day}.json`, new TextEncoder().encode(JSON.stringify(bodies))),
     loadBodies: async day => {
       const bytes = await blobGet(`news/${day}.json`);
