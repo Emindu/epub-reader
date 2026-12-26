@@ -1,3 +1,4 @@
+import { installVocaStudio } from '../../src/voca-studio';
 import { articleLink, bookmarklet, shareUrl, type ArticleLink } from './article-prefix';
 import {openArticleStudy} from './article-study';
 import {styleArticle} from './article';
@@ -10505,6 +10506,7 @@ async function cacheCurrentChapter(): Promise<void> {
 }
 
 function wire() {
+  installVocaStudio(() => ttsSettings.vocaVoice, () => { if (ttsOn) stopTts(); });
   const todayView = $('journal-activity');
   journalActivity = createJournalActivity(todayView, id => {
     const record = library.find(book => book.id === id);

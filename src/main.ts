@@ -1,3 +1,4 @@
+import { installVocaStudio } from './voca-studio';
 import { createActivityClock } from './reading-activity';
 import { activitySnapshots, boundedDay, remoteActivity, sharesActivity, shareActivity } from './journal-sync';
 import { open, save as saveDialog } from '@tauri-apps/plugin-dialog';
@@ -12922,6 +12923,7 @@ async function cacheCurrentChapter(): Promise<void> {
 }
 
 function wire() {
+  installVocaStudio(() => ttsSettings.vocaVoice, () => { if (ttsOn) stopTts(); });
   wirePhone();
   // Taps on Markdown / text / PDF pages and the page margins. EPUB pages are
   // iframes whose clicks don't bubble here; the content hook handles those.

@@ -1,3 +1,4 @@
+import { getVocaStyle, paceVoca, vocaStyles } from './voca-pacing';
 /* Client for the Tiny Voca worker: lazy start, request/response by id, and
    WAV encoding so the audio drops into the same <audio> pipeline Piper uses. */
 
@@ -116,7 +117,9 @@ export async function vocaSynthesizeSamples(text: string, voice: VocaVoice, spee
   await startVoca(lang);
   // Sinhala model voices: M1 = 0, F1 = 1. English: F2 = 0, M2 = 1.
   const index = lang === 'si' ? (isFemale ? 1 : 0) : (isFemale ? 0 : 1);
-  return request<VocaSamples>({ type: 'synth', text, voice: index, speed, lang });
+  const style = getVocaStyle();
+  const result = await request<VocaSamples>({ type: 'synth', text, voice: index, speed: speed * vocaStyles[style].speed, lang });
+  return paceVoca(result, text, style);
 }
 
 /** Synthesizes `text` and returns a 16-bit mono WAV. */
