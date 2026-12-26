@@ -4,6 +4,6 @@ WORKDIR /app
 COPY --chown=node:node server/ server/
 COPY --chown=node:node dist/ dist/
 USER node
-RUN test -r dist/index.html && test -r server/server.mjs
+RUN test -r dist/index.html.br && test -r server/server.mjs
 ENV PORT=8080
 CMD ["node","server/server.mjs"]
