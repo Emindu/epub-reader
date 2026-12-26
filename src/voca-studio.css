@@ -1,0 +1,32 @@
+.voca-studio {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(28rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  overflow: auto;
+  padding: 1.25rem;
+  border: 1px solid var(--border, GrayText);
+  border-radius: 1rem;
+  background: var(--bg, Canvas);
+  color: var(--text, CanvasText);
+  box-shadow: 0 14px 48px #0004;
+}
+.voca-studio::backdrop { background: #0006; }
+.voca-studio h2 { margin-bottom: .5rem; font-size: 1.25rem; }
+.voca-studio p { margin: .75rem 0; line-height: 1.45; }
+.voca-studio label { display: grid; gap: .35rem; }
+.voca-studio-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5rem; }
+.voca-studio select,
+.voca-studio button {
+  min-height: 44px;
+  padding: .5rem .8rem;
+  border: 1px solid var(--border, GrayText);
+  border-radius: .5rem;
+  background: var(--bg, Canvas);
+  color: inherit;
+  font: inherit;
+}
+.voca-studio button:last-child { background: var(--text, CanvasText); color: var(--bg, Canvas); }
+.voca-studio button:focus-visible,
+.voca-studio select:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
