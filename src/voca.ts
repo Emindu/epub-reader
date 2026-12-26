@@ -5,13 +5,8 @@ import { getVocaStyle, paceVoca, vocaStyles } from './voca-pacing';
 import { isSinhalaText } from './sinhala';
 import { vocaAssetBase, type DownloadProgress } from './voca-assets';
 
-export type StoryVoice = 'sf1' | 'sm3' | '';
-const storyKey = 'read.voca.storyVoice';
-export function getStoryVoice(): StoryVoice {
-  const voice = localStorage.getItem(storyKey);
-  return voice === 'sf1' || voice === 'sm3' ? voice : '';
-}
-export function setStoryVoice(voice: StoryVoice): void { localStorage.setItem(storyKey, voice); }
+import { getStoryVoice, type StoryVoice } from './voca-voice-choice';
+export { getStoryVoice, setStoryVoice, type StoryVoice } from './voca-voice-choice';
 
 export async function loadStoryVoices(onProgress?: DownloadProgress): Promise<string> {
   await startVoca('en');
@@ -126,7 +121,7 @@ export interface VocaTiming {
 export interface VocaSamples extends Partial<VocaTiming> { audio: Float32Array; sampleRate: number }
 
 /** Synthesizes `text` to raw mono samples. `speed` 1 = the voice's natural pace. */
-export async function vocaSynthesizeSamples(text: string, voice: VocaVoice, speed = 1, story: StoryVoice = getStoryVoice()): Promise<VocaSamples> {
+export async function vocaSynthesizeSamples(text: string, voice: VocaVoice, speed = 1, story: StoryVoice = getStoryVoice(), displayWords?: string[]): Promise<VocaSamples> {
   // The text decides the language, the voice argument decides male or female.
   const lang = vocaLangForText(text);
   const isFemale = isFemaleVoice(voice);
@@ -136,7 +131,7 @@ export async function vocaSynthesizeSamples(text: string, voice: VocaVoice, spee
   const style = getVocaStyle();
   const storyBase = lang === 'en' && story ? await loadStoryVoices() : undefined;
   const speaker = storyBase ? (story === 'sf1' ? 4 : 5) : index;
-  const result = await request<VocaSamples>({ type: 'synth', text, voice: speaker, speed: speed * vocaStyles[style].speed, lang, storyBase });
+  const result = await request<VocaSamples>({ type: 'synth', text, voice: speaker, speed: speed * vocaStyles[style].speed, lang, storyBase, displayWords });
   return paceVoca(result, text, style);
 }
 
@@ -146,8 +141,8 @@ export async function vocaSynthesize(text: string, voice: VocaVoice, speed = 1):
 }
 
 /** Like vocaSynthesize, plus the model's own timing so the highlight can follow the speech exactly. */
-export async function vocaSynthesizeTimed(text: string, voice: VocaVoice, speed = 1): Promise<{ wav: Uint8Array; timing: VocaTiming | null }> {
-  const m = await vocaSynthesizeSamples(text, voice, speed);
+export async function vocaSynthesizeTimed(text: string, voice: VocaVoice, speed = 1, displayWords?: string[]): Promise<{ wav: Uint8Array; timing: VocaTiming | null }> {
+  const m = await vocaSynthesizeSamples(text, voice, speed, getStoryVoice(), displayWords);
   const timing = m.spoken && m.tokenStarts && m.tokenStarts.length > 1 ? { spoken: m.spoken, tokenStarts: m.tokenStarts } : null;
   return { wav: wavFromFloat32(m.audio, m.sampleRate), timing };
 }

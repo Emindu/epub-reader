@@ -1,3 +1,5 @@
+import { getStoryVoice, setStoryVoice } from '../../src/voca-voice-choice';
+import type { VocaTiming } from '../../src/voca';
 import { installVocaStudio } from '../../src/voca-studio';
 import { articleLink, bookmarklet, shareUrl, type ArticleLink } from './article-prefix';
 import {openArticleStudy} from './article-study';
@@ -8534,7 +8536,9 @@ function renderVoiceList() {
   if(ttsSettings.engine==='voca'){
     el.ttsVoiceSelect.add(new Option('Tiny Voca · Female','F2'));
     el.ttsVoiceSelect.add(new Option('Tiny Voca · Male','M2'));
-    el.ttsVoiceSelect.value=ttsSettings.vocaVoice;
+    el.ttsVoiceSelect.add(new Option('Tiny Voca · Story Female', 'sf1'));
+    el.ttsVoiceSelect.add(new Option('Tiny Voca · Story Male', 'sm3'));
+    el.ttsVoiceSelect.value = getStoryVoice() || ttsSettings.vocaVoice;
     return;
   }
 
@@ -8887,8 +8891,28 @@ function setTtsRate(rate: number): void {
   }
 }
 
-function setTtsVoice(value: string): void {
-  if(ttsSettings.engine==='voca')ttsSettings.vocaVoice=value==='M2'?'M2':'F2';
+let voiceSelection = 0;
+async function setTtsVoice(value: string): Promise<void> {
+  const selection = ++voiceSelection;
+  if (ttsSettings.engine === 'voca') {
+    if (value === 'sf1' || value === 'sm3') {
+      toast('Preparing Tiny Voca Story voices…');
+      try { await (await import('../../src/voca')).loadStoryVoices(); }
+      catch {
+        if (selection === voiceSelection && ttsSettings.engine === 'voca') {
+          renderVoiceList();
+          toast('Story voices could not load. Try again when online.');
+        }
+        return;
+      }
+      if (selection !== voiceSelection || ttsSettings.engine !== 'voca') return;
+      setStoryVoice(value);
+    } else {
+      setStoryVoice('');
+      ttsSettings.vocaVoice = value === 'M2' ? 'M2' : 'F2';
+    }
+    renderVoiceList();
+  }
   else if (ttsSettings.engine === 'piper') {
     ttsSettings.piperVoicePath = value;
   } else {
@@ -9329,6 +9353,7 @@ function recordVoiceLanguage(bookId: string): 'en' | 'si' {
 }
 
 async function setTtsEngine(engine: TtsEngine): Promise<void> {
+  voiceSelection++;
   $('voca-loading').hidden = true;
   ttsSettings.engine = engine;
   persistTts();
@@ -9859,6 +9884,7 @@ interface PreparedPiperChunk {
   words: Chunk;
   audio: HTMLAudioElement;
   url: string;
+  timing: VocaTiming | null;
 }
 
 // Prefetched next chunk (may be null if there's nothing to prefetch, e.g.
@@ -9963,6 +9989,10 @@ function startPiperPaintLoop(): void {
     if (piperAudio.paused || piperAudio.ended) return;
 
     const t = piperAudio.currentTime;
+    if (t < piperWordStarts[0]) {
+      piperPaintRafId = requestAnimationFrame(tick);
+      return;
+    }
     let idx = piperLastPaintedWordIdx < 0 ? 0 : piperLastPaintedWordIdx;
     while (idx + 1 < piperWordStarts.length && piperWordStarts[idx + 1] <= t) idx++;
     if (idx !== piperLastPaintedWordIdx) {
@@ -10001,6 +10031,7 @@ async function synthesizePiperChunk(
   if (!voice && ttsSettings.engine!=='voca') return null;
   const text = ttsSpokenText(chunkWords);
   let wavBytes: Uint8Array;
+  let timing: VocaTiming | null = null;
   try {
     if (ttsSettings.engine === 'voca') {
       const book = currentBookRecord;
@@ -10046,7 +10077,9 @@ async function synthesizePiperChunk(
         }
         if (!ttsOn || token !== piperGenToken) return null;
       }
-      wavBytes = await voca.vocaSynthesize(text, ttsSettings.vocaVoice);
+      const voiced = await voca.vocaSynthesizeTimed(text, ttsSettings.vocaVoice, 1, chunkWords.map(word => word.text));
+      wavBytes = voiced.wav;
+      timing = voiced.timing;
     } else {
       wavBytes = await piperSynthesize(text, voice);
     }
@@ -10062,7 +10095,7 @@ async function synthesizePiperChunk(
   audio.playbackRate = currentPiperPlaybackRate();
   audio.preservesPitch = true;   // speed changes keep the voice's natural pitch
   audio.preload = 'auto';   // start loading metadata immediately
-  return { token, words: chunkWords, audio, url };
+  return { token, words: chunkWords, audio, url, timing };
 }
 
 // Wire event handlers on a prepared chunk and start playback. This is the
@@ -10102,6 +10135,13 @@ function playPreparedPiperChunk(prepared: PreparedPiperChunk): void {
   const computeWordStarts = () => {
     const dur = piperAudio?.duration || 0;
     if (!isFinite(dur) || dur <= 0) return;
+    const spoken = prepared.timing?.spoken;
+    if (spoken?.length === prepared.words.length && spoken.every(([start], i) =>
+      Number.isFinite(start) && start >= 0 && start < dur && (i === 0 || start >= spoken[i - 1][0]))) {
+      piperWordStarts = spoken.map(([start]) => start);
+      return;
+    }
+    // Expansions such as dates and numbers can change the spoken word count.
     const weights = prepared.words.map(w => syllableWeight(w.text));
     const total = weights.reduce((a, b) => a + b, 0) || 1;
     let acc = 0;
@@ -10506,7 +10546,10 @@ async function cacheCurrentChapter(): Promise<void> {
 }
 
 function wire() {
-  installVocaStudio(() => ttsSettings.vocaVoice, () => { if (ttsOn) stopTts(); });
+  installVocaStudio(() => ttsSettings.vocaVoice, () => { if (ttsOn) stopTts(); }, () => {
+    voiceSelection++;
+    if (ttsSettings.engine === 'voca') renderVoiceList();
+  });
   const todayView = $('journal-activity');
   journalActivity = createJournalActivity(todayView, id => {
     const record = library.find(book => book.id === id);

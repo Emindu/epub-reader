@@ -199,10 +199,11 @@ export interface SynthResult {
   tokenStarts: number[];             // start second of every token, then the end; whole text
 }
 
-async function synth(engine: Engine, text: string, voice: number, speed: number): Promise<SynthResult> {
+async function synth(engine: Engine, text: string, voice: number, speed: number, displayWords?: string[]): Promise<SynthResult> {
   const pieces: Float32Array[] = [];
   const spoken: Array<[number, number]> = [];
   const tokenStarts: number[] = [];
+  const phones: Array<{id: number; start: number; end: number}> = [];
   let clock = 0;   // seconds of audio placed so far
   const push = (p: Piece | null) => {
     if (!p) return;
@@ -212,6 +213,7 @@ async function synth(engine: Engine, text: string, voice: number, speed: number)
       let runStart = -1;
       for (let i = 0; i < p.ids.length; i++) {
         const sp = isSpeechToken(p.ids[i]);
+        if (displayWords && sp) phones.push({id: p.ids[i], start: clock + ts[i], end: clock + ts[i + 1]});
         if (sp && runStart < 0) runStart = i;
         if (runStart >= 0 && (!sp || i === p.ids.length - 1)) {
           const endTok = sp ? i + 1 : i;
@@ -244,7 +246,9 @@ async function synth(engine: Engine, text: string, voice: number, speed: number)
   let at = 0;
   for (const p of pieces) { audio.set(p, at); at += p.length; }
   tokenStarts.push(audio.length / SAMPLE_RATE);
-  return { audio, spoken, tokenStarts };
+  const aligned = displayWords && spoken.length !== displayWords.length
+    ? alignDisplayWords(engine, displayWords, phones) : null;
+  return { audio, spoken: aligned ?? spoken, tokenStarts };
 }
 
 ctx.onmessage = async (event: MessageEvent) => {
@@ -261,10 +265,58 @@ ctx.onmessage = async (event: MessageEvent) => {
       const lang: Lang = msg.lang === 'si' ? 'si' : 'en';
       await init(lang);
       const engine = msg.storyBase && lang === 'en' ? await storyEngine(msg.storyBase) : engines[lang]!;
-      const r = await synth(engine, msg.text, msg.voice, msg.speed);
+      const r = await synth(engine, msg.text, msg.voice, msg.speed, msg.displayWords);
       ctx.postMessage({ type: 'audio', id: msg.id, audio: r.audio, spoken: r.spoken, tokenStarts: r.tokenStarts, sampleRate: SAMPLE_RATE }, [r.audio.buffer]);
     }
   } catch (err) {
     ctx.postMessage({ type: 'error', id: msg.id, message: String((err as any)?.message ?? err) });
   }
 };
+
+// When dizione joins a phrase or expands a number, model word boundaries can
+// differ from the page. Align the isolated pronunciations to the actual phones
+// so the page still uses measured model durations.
+function alignDisplayWords(
+  engine: Engine,
+  words: string[],
+  actual: Array<{id: number; start: number; end: number}>,
+): Array<[number, number]> | null {
+  const expected = words.flatMap((word, index) =>
+    (engine.phonemize(word)?.ids ?? []).filter(isSpeechToken).map(id => ({id, index})));
+  const rows = expected.length;
+  const cols = actual.length;
+  if (!rows || !cols || rows * cols > 150_000) return null;
+  const width = cols + 1;
+  const cost = new Uint16Array((rows + 1) * width);
+  for (let j = 0; j <= cols; j++) cost[j] = j;
+  for (let i = 1; i <= rows; i++) {
+    cost[i * width] = i;
+    for (let j = 1; j <= cols; j++) {
+      const key = i * width + j;
+      cost[key] = Math.min(cost[key - 1] + 1, cost[key - width] + 1,
+        cost[key - width - 1] + Number(expected[i - 1].id !== actual[j - 1].id));
+    }
+  }
+  if (cost[rows * width + cols] > Math.max(rows, cols) * .25) return null;
+  const spans: Array<[number, number] | undefined> = new Array(words.length);
+  let i = rows;
+  let j = cols;
+  while (i > 0 && j > 0) {
+    const key = i * width + j;
+    const phone = actual[j - 1];
+    const token = expected[i - 1];
+    if (cost[key] === cost[key - width - 1] + Number(token.id !== phone.id)) {
+      spans[token.index] = [phone.start, spans[token.index]?.[1] ?? phone.end];
+      i--;
+      j--;
+    } else if (cost[key] === cost[key - width] + 1) i--;
+    else j--;
+  }
+  const result: Array<[number, number]> = [];
+  for (let index = 0; index < words.length; index++) {
+    const span = spans[index];
+    if (!span) return null;
+    result.push(span);
+  }
+  return result;
+}

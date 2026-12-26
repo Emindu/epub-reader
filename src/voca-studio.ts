@@ -2,7 +2,7 @@ import './voca-studio.css';
 import type { StoryVoice, VocaVoice } from './voca';
 import { getVocaStyle, setVocaStyle, vocaStyles, type VocaStyle } from './voca-pacing';
 
-export function installVocaStudio(voice: () => VocaVoice, stopReading: () => void): void {
+export function installVocaStudio(voice: () => VocaVoice, stopReading: () => void, onVoiceChange?: () => void): void {
   const voiceSelect = document.querySelector('#tts-voice');
   if (!voiceSelect) return;
 
@@ -67,6 +67,7 @@ export function installVocaStudio(voice: () => VocaVoice, stopReading: () => voi
       }
       if (choice !== getStoryVoice()) stopReading();
       setStoryVoice(choice);
+      onVoiceChange?.();
       if (run === version) status.textContent = 'English voice saved.';
     } catch {
       const { getStoryVoice } = await import('./voca');
