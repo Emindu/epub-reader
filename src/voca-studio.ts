@@ -1,3 +1,4 @@
+import './voca-studio.css';
 import type { VocaVoice } from './voca';
 import { getVocaStyle, setVocaStyle, vocaStyles, type VocaStyle } from './voca-pacing';
 
@@ -13,11 +14,11 @@ export function installVocaStudio(voice: () => VocaVoice, stopReading: () => voi
 
   const dialog = document.createElement('dialog');
   dialog.setAttribute('aria-labelledby', 'voca-studio-title');
-  dialog.style.cssText = 'max-width:min(28rem, 90vw);padding:1.25rem;border-radius:1rem;color:CanvasText;background:Canvas';
+  dialog.className = 'voca-studio';
   dialog.innerHTML = '<h2 id="voca-studio-title">Tiny Voca Voice Studio</h2>' +
     '<p>Choose how Tiny Voca reads. Styles adjust speaking speed and pauses on newly generated audio.</p>' +
     '<p><label>Reading style <select></select></label></p>' +
-    '<p><button type="button">Preview voice</button> <button type="button">Close</button></p>' +
+    '<div class="voca-studio-actions"><button type="button">Preview voice</button><button type="button" autofocus>Close</button></div>' +
     '<p role="status" aria-live="polite"></p>';
   document.body.append(dialog);
   const select = dialog.querySelector('select')!;
@@ -43,7 +44,22 @@ export function installVocaStudio(voice: () => VocaVoice, stopReading: () => voi
     dialog.showModal();
   };
   close.onclick = () => dialog.close();
-  dialog.addEventListener('close', stopPreview);
+  dialog.addEventListener('close', () => {
+    stopPreview();
+    if (button.getClientRects().length) button.focus({preventScroll: true});
+  });
+  dialog.addEventListener('keydown', event => {
+    event.stopPropagation();
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      dialog.close();
+    }
+  });
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog) return;
+    const {left, right, top, bottom} = dialog.getBoundingClientRect();
+    if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) dialog.close();
+  });
   select.onchange = () => {
     stopPreview();
     setVocaStyle(select.value as VocaStyle);
