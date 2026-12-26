@@ -1,5 +1,5 @@
 import './voca-studio.css';
-import type { VocaVoice } from './voca';
+import type { StoryVoice, VocaVoice } from './voca';
 import { getVocaStyle, setVocaStyle, vocaStyles, type VocaStyle } from './voca-pacing';
 
 export function installVocaStudio(voice: () => VocaVoice, stopReading: () => void): void {
@@ -17,11 +17,13 @@ export function installVocaStudio(voice: () => VocaVoice, stopReading: () => voi
   dialog.className = 'voca-studio';
   dialog.innerHTML = '<h2 id="voca-studio-title">Tiny Voca Voice Studio</h2>' +
     '<p>Choose how Tiny Voca reads. Styles adjust speaking speed and pauses on newly generated audio.</p>' +
+    '<p><label>English voice <select id="voca-story-voice"><option value="">Original · use toolbar voice</option><option value="sf1">Story Female</option><option value="sm3">Story Male</option></select></label></p>' +
+    '<p>Story voices share a one-time 21 MB model download on this device.</p>' +
     '<p><label>Reading style <select></select></label></p>' +
     '<div class="voca-studio-actions"><button type="button">Preview voice</button><button type="button" autofocus>Close</button></div>' +
     '<p role="status" aria-live="polite"></p>';
   document.body.append(dialog);
-  const select = dialog.querySelector('select')!;
+  const [storySelect, select] = dialog.querySelectorAll('select');
   for (const name of Object.keys(vocaStyles)) select.add(new Option(name, name));
   const [preview, close] = dialog.querySelectorAll('button');
   const status = dialog.querySelector<HTMLElement>('[role=status]')!;
@@ -35,13 +37,46 @@ export function installVocaStudio(voice: () => VocaVoice, stopReading: () => voi
     audio.removeAttribute('src');
     if (url) URL.revokeObjectURL(url);
     url = '';
-    preview.disabled = false;
+    preview.disabled = choosingVoice;
     status.textContent = '';
   }
 
-  button.onclick = () => {
+  button.onclick = async () => {
     select.value = getVocaStyle();
+    storySelect.disabled = true;
     dialog.showModal();
+    const { getStoryVoice } = await import('./voca');
+    storySelect.value = getStoryVoice();
+    storySelect.disabled = choosingVoice;
+  };
+  let choosingVoice = false;
+  storySelect.onchange = async () => {
+    const choice = storySelect.value as StoryVoice;
+    stopPreview();
+    const run = version;
+    choosingVoice = true;
+    storySelect.disabled = true;
+    preview.disabled = true;
+    try {
+      const { getStoryVoice, setStoryVoice, loadStoryVoices } = await import('./voca');
+      if (choice) {
+        status.textContent = 'Preparing Story voices…';
+        await loadStoryVoices((done, total) => {
+          if (run === version) status.textContent = 'Downloading Story voices · ' + Math.round(100 * done / total) + '%';
+        });
+      }
+      if (choice !== getStoryVoice()) stopReading();
+      setStoryVoice(choice);
+      if (run === version) status.textContent = 'English voice saved.';
+    } catch {
+      const { getStoryVoice } = await import('./voca');
+      storySelect.value = getStoryVoice();
+      if (run === version) status.textContent = 'Story voices could not load. Try again when online.';
+    } finally {
+      choosingVoice = false;
+      storySelect.disabled = false;
+      preview.disabled = false;
+    }
   };
   close.onclick = () => dialog.close();
   dialog.addEventListener('close', () => {
@@ -67,6 +102,7 @@ export function installVocaStudio(voice: () => VocaVoice, stopReading: () => voi
   };
   audio.onended = stopPreview;
   preview.onclick = async () => {
+    if (choosingVoice) return;
     stopReading();
     const run = ++version;
     preview.disabled = true;

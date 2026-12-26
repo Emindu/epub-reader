@@ -33,7 +33,7 @@ import { Sync, SyncItem, SyncChange, GLOBAL } from './sync';
 import { enhanceCodeBlocks, prepareCodeForImport, addCodeFenceRule, restoreHeadings } from './codeblocks';
 import { CATEGORY_ORDER, DEFAULT_FEEDS, NewsFeed, NewsItem, parseFeed, timeAgo } from './news';
 import { piperWasmStored, piperWasmDownload, piperWasmSynthesize, parseWav, wrapWav } from './piper-wasm';
-import { VOCA_VOICES, VocaVoice, normalizeVocaVoice, isVocaReady, startVoca, vocaSynthesize, vocaSynthesizeTimed, vocaSynthesizeSamples, wavFromFloat32, VocaTiming, setVocaProgressListener, setVocaReadyListener } from './voca';
+import { getStoryVoice, VOCA_VOICES, VocaVoice, normalizeVocaVoice, isVocaReady, startVoca, vocaSynthesize, vocaSynthesizeTimed, vocaSynthesizeSamples, wavFromFloat32, VocaTiming, setVocaProgressListener, setVocaReadyListener } from './voca';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
@@ -12543,7 +12543,11 @@ function sectionKeyFromHref(href: string): string {
 
 // The voice id used in cache paths — matches the .onnx file's stem.
 function currentVoiceId(): string | null {
-  if (ttsSettings.engine === 'voca') return `voca-${ttsSettings.vocaVoice}`;
+  if (ttsSettings.engine === 'voca') {
+    const story = getStoryVoice();
+    if (story) return 'voca-story-' + story + '-' + ttsSettings.vocaVoice;
+    return `voca-${ttsSettings.vocaVoice}`;
+  }
   if (!ttsSettings.piperVoicePath) return null;
   const parts = ttsSettings.piperVoicePath.split(/[\\/]/);
   const file = parts[parts.length - 1] || '';
@@ -12848,12 +12852,13 @@ async function cacheCurrentChapter(): Promise<void> {
       // Tiny Voca synthesizes in the worker; assemble the chapter WAV + sidecar
       // here and store them where piper_cache_lookup (and playback) expect them.
       const speed = ttsSettings.piperNaturalRate ? ttsSettings.rate : 1;
+      const story = getStoryVoice();
       const pieces: Float32Array[] = [];
       const starts: number[] = [];
       let rate = 24000;
       let samples = 0;
       for (let i = 0; i < texts.length; i++) {
-        const r = await vocaSynthesizeSamples(texts[i], ttsSettings.vocaVoice, speed);
+        const r = await vocaSynthesizeSamples(texts[i], ttsSettings.vocaVoice, speed, story);
         rate = r.sampleRate;
         starts.push(samples / rate);
         pieces.push(r.audio);

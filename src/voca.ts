@@ -3,7 +3,23 @@ import { getVocaStyle, paceVoca, vocaStyles } from './voca-pacing';
    WAV encoding so the audio drops into the same <audio> pipeline Piper uses. */
 
 import { isSinhalaText } from './sinhala';
-import { vocaAssetBase } from './voca-assets';
+import { vocaAssetBase, type DownloadProgress } from './voca-assets';
+
+export type StoryVoice = 'sf1' | 'sm3' | '';
+const storyKey = 'read.voca.storyVoice';
+export function getStoryVoice(): StoryVoice {
+  const voice = localStorage.getItem(storyKey);
+  return voice === 'sf1' || voice === 'sm3' ? voice : '';
+}
+export function setStoryVoice(voice: StoryVoice): void { localStorage.setItem(storyKey, voice); }
+
+export async function loadStoryVoices(onProgress?: DownloadProgress): Promise<string> {
+  await startVoca('en');
+  const base = await vocaAssetBase('story', onProgress);
+  // The worker shares the English phonemizer and deduplicates the extra ONNX session.
+  await request<void>({type: 'story', base});
+  return base;
+}
 
 export type VocaLang = 'en' | 'si';
 /** The user picks female or male. The text's language then decides the voice:
@@ -110,7 +126,7 @@ export interface VocaTiming {
 export interface VocaSamples extends Partial<VocaTiming> { audio: Float32Array; sampleRate: number }
 
 /** Synthesizes `text` to raw mono samples. `speed` 1 = the voice's natural pace. */
-export async function vocaSynthesizeSamples(text: string, voice: VocaVoice, speed = 1): Promise<VocaSamples> {
+export async function vocaSynthesizeSamples(text: string, voice: VocaVoice, speed = 1, story: StoryVoice = getStoryVoice()): Promise<VocaSamples> {
   // The text decides the language, the voice argument decides male or female.
   const lang = vocaLangForText(text);
   const isFemale = isFemaleVoice(voice);
@@ -118,7 +134,9 @@ export async function vocaSynthesizeSamples(text: string, voice: VocaVoice, spee
   // Sinhala model voices: M1 = 0, F1 = 1. English: F2 = 0, M2 = 1.
   const index = lang === 'si' ? (isFemale ? 1 : 0) : (isFemale ? 0 : 1);
   const style = getVocaStyle();
-  const result = await request<VocaSamples>({ type: 'synth', text, voice: index, speed: speed * vocaStyles[style].speed, lang });
+  const storyBase = lang === 'en' && story ? await loadStoryVoices() : undefined;
+  const speaker = storyBase ? (story === 'sf1' ? 4 : 5) : index;
+  const result = await request<VocaSamples>({ type: 'synth', text, voice: speaker, speed: speed * vocaStyles[style].speed, lang, storyBase });
   return paceVoca(result, text, style);
 }
 

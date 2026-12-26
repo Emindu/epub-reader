@@ -11,11 +11,12 @@
 
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import manifest from './voca-manifest.json';
+import storyModel from './voca-story-model.json';
 
-export type VocaPack = 'en' | 'si' | 'piper';
+export type VocaPack = 'en' | 'si' | 'piper' | 'story';
 
 interface AssetFile { path: string; size: number; sha256: string; packs: string[]; url?: string; text?: string }
-const FILES = (manifest as { files: AssetFile[] }).files;
+const FILES = [...(manifest as { files: AssetFile[] }).files, storyModel];
 
 /** Progress while a pack downloads: bytes so far of the pack's missing files. */
 export type DownloadProgress = (done: number, total: number) => void;

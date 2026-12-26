@@ -6,6 +6,7 @@
    public/voca (see scripts/setup-voca.mjs). */
 import * as ort from 'onnxruntime-web/wasm';
 import { createSinhalaFrontend } from './sinhala';
+import storyModel from './voca-story-model.json';
 
 const ctx: any = self;
 const SAMPLE_RATE = 24000;
@@ -130,6 +131,26 @@ function init(lang: Lang): Promise<void> {
   return (initPromises[lang] ??= (lang === 'si' ? initSinhala() : initEnglish()).catch((e) => { delete initPromises[lang]; throw e; }));
 }
 
+let storyJob: Promise<Engine> | undefined;
+
+function storyEngine(assetBase: string): Promise<Engine> {
+  return (storyJob ??= (async () => {
+    await init('en');
+    const url = assetBase + storyModel.path;
+    const cache = url.startsWith(location.origin + '/') && typeof caches !== 'undefined'
+      ? await caches.open('read-voca-optional-models').catch(() => undefined) : undefined;
+    const cached = await cache?.match(url);
+    const response = cached ?? await fetch(url);
+    if (!response.ok) throw new Error('Story model download failed');
+    const persist = cache && !cached ? response.clone() : undefined;
+    const bytes = await response.arrayBuffer();
+    if (bytes.byteLength !== storyModel.size) throw new Error('Incomplete Story model');
+    const session = await ort.InferenceSession.create(bytes, {executionProviders: ['wasm']});
+    if (persist) await cache?.put(url, persist).catch(() => {});
+    return {session, phonemize: engines.en!.phonemize};
+  })().catch(error => { storyJob = undefined; throw error; }));
+}
+
 function splitSentences(text: string): string[] {
   const parts = text.match(/[^.!?…]+[.!?…]+["')\]]*\s*|[^.!?…]+$/g) ?? [text];
   return parts.map(s => s.trim()).filter(Boolean);
@@ -233,10 +254,14 @@ ctx.onmessage = async (event: MessageEvent) => {
       base = msg.base;
       await init(msg.lang === 'si' ? 'si' : 'en');
       ctx.postMessage({ type: 'ready', id: msg.id });
+    } else if (msg.type === 'story') {
+      await storyEngine(msg.base);
+      ctx.postMessage({type: 'ready', id: msg.id});
     } else if (msg.type === 'synth') {
       const lang: Lang = msg.lang === 'si' ? 'si' : 'en';
       await init(lang);
-      const r = await synth(engines[lang]!, msg.text, msg.voice, msg.speed);
+      const engine = msg.storyBase && lang === 'en' ? await storyEngine(msg.storyBase) : engines[lang]!;
+      const r = await synth(engine, msg.text, msg.voice, msg.speed);
       ctx.postMessage({ type: 'audio', id: msg.id, audio: r.audio, spoken: r.spoken, tokenStarts: r.tokenStarts, sampleRate: SAMPLE_RATE }, [r.audio.buffer]);
     }
   } catch (err) {
