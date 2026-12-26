@@ -7,6 +7,7 @@
 //   remove(uid, key)              -> deletes the file (no error if missing)
 //   usage(uid)                    -> total bytes stored for the user
 //   names(uid)                    -> Set of object names stored for the user (to see which books have a file)
+//   write(uid, key, bytes, type) -> stores a file this service made itself
 //   read(uid, key)                -> { stream, size } to pass a file through the service, or null
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -57,6 +58,10 @@ export class GcsFiles {
     return { stream: file.createReadStream(), size: Number(meta.size) };
   }
 
+  async write(uid, key, bytes, contentType) {
+    await this.bucket.file(objectName(uid, key)).save(bytes, { contentType, resumable: false });
+  }
+
   async names(uid) {
     const [files] = await this.bucket.getFiles({ prefix: `users/${uid}/books/`, autoPaginate: true });
     return new Set(files.map(f => f.name));
@@ -84,6 +89,7 @@ export class MemoryFiles {
     const f = this.files.get(objectName(uid, key));
     return f ? { stream: Readable.from([f.body]), size: f.body.length } : null;
   }
+  async write(uid, key, bytes, type) { this.files.set(objectName(uid, key), { body: Buffer.from(bytes), type }); }
   async names(uid) { return new Set([...this.files.keys()].filter(n => n.startsWith(`users/${uid}/`))); }
   async usage(uid) {
     let n = 0;

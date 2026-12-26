@@ -330,6 +330,11 @@ export class Sync {
     return this.api('/v1/kindle', {action, book, fullAccess: action === 'pair' ? fullAccess : undefined});
   }
 
+  /** The news sources for the paper the sync server makes for the Kindle. */
+  shareNewsChoices(off: string[], custom: { id: string; name: string; url: string; category?: string }[]): Promise<unknown> {
+    return this.api('/v1/kindle', { action: 'news', off, custom });
+  }
+
   /** What the paired Kindle last reported; `day` is today's local date, YYYY-MM-DD. */
   kindleStatus(day: string): Promise<KindleOverview> {
     return this.api('/v1/kindle', { action: 'status', day });

@@ -65,8 +65,9 @@ export function fetchableUrl(raw) {
   return u;
 }
 
-/** GET an image from the public web. Resolves to { bytes, type } or null; never throws. */
-export async function fetchPublicImage(raw, { maxBytes = IMAGE_LIMITS.bytes, timeoutMs = IMAGE_LIMITS.timeoutMs } = {}) {
+/** GET a file from the public web. Resolves to { bytes, contentType, url } or null; never throws. */
+export async function fetchPublic(raw, { maxBytes, timeoutMs, accept = '*/*', retryPlain = false }) {
+  let named = true;
   let url = fetchableUrl(raw);
   const deadline = Date.now() + timeoutMs;
   for (let hop = 0; url && hop <= IMAGE_LIMITS.redirects; hop++) {
@@ -75,7 +76,7 @@ export async function fetchPublicImage(raw, { maxBytes = IMAGE_LIMITS.bytes, tim
       const req = lib.get(url, {
         lookup: publicLookup,
         timeout: Math.max(1, deadline - Date.now()),
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ReadSync/1.0; e-reader export)', Accept: 'image/*' },
+        headers: { ...(named && { 'User-Agent': 'Mozilla/5.0 (compatible; ReadSync/1.0; e-reader export)' }), Accept: accept },
       }, resp => resolve(resp));
       req.on('timeout', () => { req.destroy(); resolve(null); });
       req.on('error', () => resolve(null));
@@ -83,9 +84,11 @@ export async function fetchPublicImage(raw, { maxBytes = IMAGE_LIMITS.bytes, tim
     if (!res) return null;
     if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
       res.resume();
-      url = fetchableUrl(new URL(res.headers.location, url).href);
+      try { url = fetchableUrl(new URL(res.headers.location, url).href); } catch { return null; }
       continue;
     }
+    // Some sites crash (HTTP 5xx) on a program name they do not know; a refusal (4xx) is final.
+    if (res.statusCode >= 500 && retryPlain && named) { res.resume(); named = false; continue; }
     if (res.statusCode !== 200) { res.resume(); return null; }
     if (Number(res.headers['content-length']) > maxBytes) { res.destroy(); return null; }
     const chunks = [];
@@ -97,11 +100,16 @@ export async function fetchPublicImage(raw, { maxBytes = IMAGE_LIMITS.bytes, tim
       res.on('error', () => { clearTimeout(timer); resolve(false); });
     });
     if (!ok) return null;
-    const bytes = Buffer.concat(chunks);
-    const type = imageType(bytes);
-    return type ? { bytes, type } : null;
+    return { bytes: Buffer.concat(chunks), contentType: String(res.headers['content-type'] || ''), url: url.href };
   }
   return null;
+}
+
+/** GET an image from the public web. Resolves to { bytes, type } or null; never throws. */
+export async function fetchPublicImage(raw, { maxBytes = IMAGE_LIMITS.bytes, timeoutMs = IMAGE_LIMITS.timeoutMs } = {}) {
+  const got = await fetchPublic(raw, { maxBytes, timeoutMs, accept: 'image/*' });
+  const type = got && imageType(got.bytes);
+  return type ? { bytes: got.bytes, type } : null;
 }
 
 /** The image's real type from its first bytes (headers lie); only types e-readers show. */
@@ -135,10 +143,10 @@ const ATTRS = { a: ['href', 'title'], img: ['src', 'alt', 'title'], td: ['colspa
   col: ['span'], colgroup: ['span'], ol: ['start'], abbr: ['title'], q: ['cite'] };
 const COMMON = ['lang', 'dir'];
 
-const escText = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const escAttr = t => escText(t).replace(/"/g, '&quot;');
+export const escText = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+export const escAttr = t => escText(t).replace(/"/g, '&quot;');
 /** Characters XML 1.0 forbids (control codes, lone surrogates) would make the file unreadable. */
-const xmlSafe = t => t.replace(/[^\u0009\u000a\u000d -퟿-�\u{10000}-\u{10ffff}]/gu, '');
+export const xmlSafe = t => t.replace(/[^\u0009\u000a\u000d -퟿-�\u{10000}-\u{10ffff}]/gu, '');
 
 function safeHref(href, base) {
   if (href.startsWith('#')) return null;      // in-page anchors: ids are not kept
@@ -152,7 +160,7 @@ function safeHref(href, base) {
  * Renders a cleaned DOM to XHTML. `onImage(src)` returns the packed image's path
  * (or null to fall back to its alt text); `headings` collects h1-h3 for the table of contents.
  */
-function toXhtml(nodes, ctx) {
+export function toXhtml(nodes, ctx) {
   let out = '';
   for (const node of nodes) {
     if (node.type === 'text') { out += escText(xmlSafe(node.data)); continue; }
@@ -191,7 +199,7 @@ function toXhtml(nodes, ctx) {
   return out;
 }
 
-const textOf = node => node.type === 'text' ? node.data : (node.children || []).map(textOf).join('');
+export const textOf = node => node.type === 'text' ? node.data : (node.children || []).map(textOf).join('');
 
 function* imgNodes(nodes) {
   for (const n of nodes) {
@@ -254,7 +262,7 @@ figcaption{font-size:.85em;opacity:.8}blockquote{margin:1em 1.5em;font-style:ita
 pre{white-space:pre-wrap;font-size:.85em}table{border-collapse:collapse}td,th{border:1px solid #888;padding:.2em .4em}
 .img-alt{font-style:italic;opacity:.7}`;
 
-const guessLang = text => (text.match(/[඀-෿]/g) || []).length > text.length / 20 ? 'si' : 'en';
+export const guessLang = text => (text.match(/[඀-෿]/g) || []).length > text.length / 20 ? 'si' : 'en';
 
 /**
  * @param {{ id: string, markdown: string, title?: string, author?: string, sourceUrl?: string|null,

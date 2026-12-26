@@ -150,7 +150,8 @@ local function verifiedBytes(path, expected)
     return size
 end
 
-local function downloadFile(credential, id, temporary, images)
+-- Returns true and the size, or nil, the HTTP status, a message and the server's own words.
+local function fetchFile(credential, body, temporary, options)
     local file, err = io.open(temporary, "wb")
     if not file then return nil, nil, err end
     local size = 0
@@ -162,9 +163,8 @@ local function downloadFile(credential, id, temporary, images)
         if not ok then return nil, writeErr end
         return 1
     end
-    local ok, result = pcall(request, credential, "/v1/kindle/download", {id=id, images=images or nil},
-        -- The server collects the pictures before it sends the first byte.
-        {sink=sink, blockTimeout=images and 60 or nil, timeout=images and 240 or 120})
+    options.sink = sink
+    local ok, result = pcall(request, credential, "/v1/kindle/download", body, options)
     if ok and result.status == 200 then pcall(require("ffi/util").fsyncOpenedFile, file) end
     file:close()
     if not ok then
@@ -172,8 +172,12 @@ local function downloadFile(credential, id, temporary, images)
         return nil, nil, "Secure download failed"
     end
     if result.status ~= 200 then
+        local reply = io.open(temporary, "rb")
+        local okJson, decoded = pcall(json.decode, reply and reply:read(4096) or "")
+        if reply then reply:close() end
         os.remove(temporary)
-        return nil, result.status, "Download failed; the queued request was kept."
+        local said = okJson and type(decoded) == "table" and type(decoded.error) == "string" and decoded.error or nil
+        return nil, result.status, "Download failed; the queued request was kept.", said
     end
     local headers = result.headers or {}
     local expected = tonumber(headers["content-length"] or headers["Content-Length"])
@@ -183,6 +187,12 @@ local function downloadFile(credential, id, temporary, images)
         return nil, nil, "Downloaded file failed verification: "..tostring(verifyErr)
     end
     return true, bytes, expected
+end
+
+local function downloadFile(credential, id, temporary, images)
+    -- The server collects the pictures before it sends the first byte.
+    return fetchFile(credential, {id=id, images=images or nil}, temporary,
+        {blockTimeout=images and 60 or nil, timeout=images and 240 or 120})
 end
 
 local function info(text)
@@ -1234,6 +1244,63 @@ function Read:manualDownload(book, expectedAccount, openAfter)
     })
 end
 
+-- The two daily editions. Read's server makes each once a day, when first asked. The files
+-- are plain books beside the library downloads, and the day changes at 4 AM as in Read.
+local EDITIONS = {
+    paper={name="The Daily Read", what="today's paper"},
+    threads={name="Top Threads", what="today's top threads"},
+}
+local EDITIONS_KEPT = 14
+
+local function removeOldEditions(folder, name)
+    local found = {}
+    for file in lfs.dir(folder) do
+        if file:sub(1, #name) == name and file:sub(#name+1):match("^ %d%d%d%d%-%d%d%-%d%d%.epub$") then found[#found+1] = file end
+    end
+    table.sort(found)
+    for index = 1, #found-EDITIONS_KEPT do os.remove(folder.."/"..found[index]) end
+end
+
+function Read:openEdition(kind)
+    local edition = EDITIONS[kind]
+    local credential = self:credentials()
+    if not credential then return info("Pair this Kindle in Read Sync settings.") end
+    if not self:fullAccess() then return info("Daily editions require full pairing. Re-pair in Read with full access enabled.") end
+    local directory = self.settings.downloadDir
+    if not directory or lfs.attributes(directory, "mode") ~= "directory" then
+        return self:chooseFolder(function() self:openEdition(kind) end)
+    end
+    local folder = directory:gsub("/$", "").."/Read daily"
+    local day = os.date("%Y-%m-%d", os.time()-4*3600)
+    local path = folder.."/"..edition.name.." "..day..".epub"
+    -- A file only gets this name once it is complete.
+    if lfs.attributes(path, "mode") ~= "file" then
+        if not Network:isOnline() then return info("Connect to Wi-Fi to get "..edition.what..".") end
+        if not lfs.attributes(folder) then lfs.mkdir(folder) end
+        if lfs.attributes(folder, "mode") ~= "directory" then return info("Could not create the folder "..folder..".") end
+        local wait = Info:new{text="Getting "..edition.what..". The first time each day this can take a minute."}
+        Manager:show(wait)
+        Manager:forceRePaint()
+        local temporary = folder.."/.readsync-"..kind..".tmp"
+        local fetched, status, message, said = fetchFile(credential, {edition=kind, day=day}, temporary, {blockTimeout=120, timeout=180})
+        Manager:close(wait)
+        if not fetched then
+            return info(said or (status == 401 and "Pair again in Read.") or (status and "Could not get "..edition.what..". HTTP "..tostring(status))
+                or tostring(message or "Check Wi-Fi and try again."))
+        end
+        local renamed, err = os.rename(temporary, path)
+        if not renamed then
+            os.remove(temporary)
+            return info("Could not save "..edition.what..": "..tostring(err or ""))
+        end
+        pcall(removeOldEditions, folder, edition.name)
+    end
+    Manager:nextTick(function()
+        if self.dashboardMenu then Manager:close(self.dashboardMenu); self.dashboardMenu = nil end
+        ReaderUI:showReader(path)
+    end)
+end
+
 function Read:exchange(push)
     local credential, account = self:credentials()
     if not credential then return "Pair in Read and copy readsync.json into koreader/settings/." end
@@ -1367,6 +1434,8 @@ function Read:showDashboard()
     local items = {
         {text="Sync: "..self:statusText(value), callback=function() self:flush(true) end},
         {text=string.format("Today: %s · %d highlights", duration(seconds), highlights)},
+        {text="Today's paper", callback=function() self:openEdition("paper") end},
+        {text="Today's top threads", callback=function() self:openEdition("threads") end},
         {text="Continue reading ("..tostring(count(dashboard.continue))..")", callback=function() self:showBookList("continue", account) end},
         {text="Article inbox ("..tostring(dashboard.inbox or 0)..")", callback=function() self:showBookList("inbox", account) end},
         {text="Library ("..tostring(count(dashboard.books))..")", callback=function() self:showBookList("library", account) end},
@@ -1490,6 +1559,8 @@ end
 function Read:addToMainMenu(menuItems)
     menuItems.readsync = {text="Read sync", sub_item_table={
         {text="Read dashboard", callback=function() self:showDashboard() end},
+        {text="Today's paper", callback=function() self:openEdition("paper") end},
+        {text="Today's top threads", callback=function() self:openEdition("threads") end},
         {text="Sync now", callback=function() self:flush(true) end},
         {text_func=function() return self:currentFinished() and "Mark as unread" or "Mark as finished" end,
             enabled_func=function() return self.current ~= nil and self:automaticAllowed() == true end,

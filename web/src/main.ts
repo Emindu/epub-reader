@@ -10607,6 +10607,8 @@ function wire() {
       return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : {};
     },
     dropBodies: day => blobDelete(`news/${day}.json`),
+    account: () => sync?.readerAccount,
+    shareChoices: (off, custom) => sync!.shareNewsChoices(off, custom),
   });
   articlesView = initArticlesView({
     list: () => library.filter(b => b.sourceUrl).map(articleRow),

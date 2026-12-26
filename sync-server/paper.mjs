@@ -1,0 +1,131 @@
+// The picking rules for the daily paper: web/src/paper.ts without its types, because this
+// service is deployed on its own. daily.test.mjs fails if the two ever pick differently.
+export const STORY_COUNT = 8;
+const PER_SOURCE = 3;
+const PER_SECTION = 3;
+const HOUR = 3600_000;
+/** The paper changes at 4 AM, so reading past midnight still shows the same one. */
+const DAY_STARTS = 4 * HOUR;
+const pad = (n) => String(n).padStart(2, '0');
+export function paperDay(now = Date.now()) {
+    const d = new Date(now - DAY_STARTS);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+/** Noon on the paper's day, for writing its date. */
+export const dayDate = (day) => new Date(`${day}T12:00:00`);
+const SECTIONS = {
+    'Sri Lanka News': 'Sri Lanka',
+    Business: 'Economy',
+    'Economy & Finance': 'Economy',
+    'Tech & AI': 'Tech and AI',
+    'Civic & Perspectives': 'Perspectives',
+};
+const SECTION_ORDER = ['Sri Lanka', 'Economy', 'Tech and AI', 'Perspectives'];
+const LONG_READS = 'My Reading';
+const NOT_NEWS = new Set([LONG_READS, 'Trending']);
+const categoryOf = (feed) => feed.category || 'My feeds';
+const sectionOf = (feed) => SECTIONS[categoryOf(feed)] || categoryOf(feed);
+/* ---------------------------------------------------------------- same event */
+const COMMON = new Set(('a an the and or of in on at to for from by with as is are be was were it its this that these those over ' +
+    'after before amid into out up down off not no new says say said will has have had his her their he she they who what how why when ' +
+    'sri lanka lankan lankas rs usd us pct percent mn bn million billion today').split(' '));
+/** The words of a headline that say what it is about, roughly stemmed. */
+export function headlineWords(title) {
+    const text = title.toLowerCase().replace(/[’']s\b/g, '').replace(/\bpm\b/g, 'prime minister');
+    const words = text.match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+    return new Set(words.filter(w => !COMMON.has(w) && (w.length > 1 || /\d/.test(w)))
+        .map(w => /^[a-z]{5,}$/.test(w) ? w.replace(/(?:ing|ed|es|s)$/, '') : w));
+}
+export function sameEvent(a, b) {
+    let shared = 0;
+    for (const w of a)
+        if (b.has(w))
+            shared++;
+    const part = shared / Math.max(1, Math.min(a.size, b.size));
+    return (shared >= 4 && part >= 0.4) || (shared >= 3 && part >= 0.6);
+}
+function joinEvents(list) {
+    const groups = [];
+    for (const c of list) {
+        const hits = groups.filter(g => g.some(o => sameEvent(o.words, c.words)));
+        if (!hits.length) {
+            groups.push([c]);
+            continue;
+        }
+        hits[0].push(c);
+        for (const extra of hits.slice(1)) {
+            hits[0].push(...extra);
+            groups.splice(groups.indexOf(extra), 1);
+        }
+    }
+    return groups;
+}
+export function makePaper({ items, feeds, used = new Set(), read = new Set(), saved, now = Date.now() }) {
+    const feedOf = new Map(feeds.map(f => [f.id, f]));
+    // Some feeds give no date, or one slightly in the future.
+    const timeOf = (i) => Math.min(i.published || i.fetchedAt, now);
+    const pool = [];
+    for (const item of items) {
+        const feed = feedOf.get(item.feedId);
+        if (feed && !NOT_NEWS.has(categoryOf(feed)) && !used.has(item.id)) {
+            pool.push({ item, feed, words: headlineWords(item.title), at: timeOf(item) });
+        }
+    }
+    pool.sort((a, b) => b.at - a.at);
+    const within = (hours) => joinEvents(pool.filter(c => c.at >= now - hours * HOUR));
+    const picked = [];
+    const perSource = new Map(), perSection = new Map();
+    const count = (m, k) => m.get(k) || 0;
+    let left = new Set(within(24));
+    const pick = (sectionCap) => {
+        while (picked.length < STORY_COUNT) {
+            let best = null;
+            for (const group of left) {
+                const sources = new Set(group.map(c => c.feed.id)).size;
+                for (const c of group) {
+                    const fromSource = count(perSource, c.feed.id), inSection = count(perSection, sectionOf(c.feed));
+                    if (fromSource >= PER_SOURCE || inSection >= sectionCap)
+                        continue;
+                    // More sources first; then fresh stories with a summary, spread over sources and sections.
+                    const score = (sources - 1) * 3 + (c.item.summary.length > 60 ? 0.5 : 0) - Math.max(0, now - c.at) / (48 * HOUR) -
+                        fromSource * 0.7 - inSection * 0.5;
+                    if (!best || score > best.score)
+                        best = { group, c, score };
+                }
+            }
+            if (!best)
+                return;
+            const { group, c } = best;
+            left.delete(group);
+            perSource.set(c.feed.id, count(perSource, c.feed.id) + 1);
+            perSection.set(sectionOf(c.feed), count(perSection, sectionOf(c.feed)) + 1);
+            picked.push({ ...c.item, source: sourceName(c.feed), section: sectionOf(c.feed),
+                also: [...new Set(group.filter(o => o.feed.id !== c.feed.id).map(o => sourceName(o.feed)))] });
+        }
+    };
+    pick(PER_SECTION);
+    if (picked.length < STORY_COUNT) { // yesterday's stories from other sections, before more of the same
+        const ids = new Set(picked.map(s => s.id));
+        left = new Set(within(48).filter(g => !g.some(c => ids.has(c.item.id))));
+        pick(PER_SECTION);
+    }
+    pick(STORY_COUNT); // too few sections switched on to fill the page
+    if (!picked.length)
+        return null;
+    const [lead, ...rest] = picked;
+    const place = (s) => { const i = SECTION_ORDER.indexOf(s.section); return i < 0 ? SECTION_ORDER.length : i; };
+    rest.sort((a, b) => place(a) - place(b) || a.section.localeCompare(b.section));
+    const fresh = items.filter(i => {
+        const feed = feedOf.get(i.feedId);
+        return feed && categoryOf(feed) === LONG_READS && !used.has(i.id) && !read.has(i.id) && timeOf(i) >= now - 30 * 24 * HOUR;
+    }).sort((a, b) => timeOf(b) - timeOf(a))[0];
+    const long = fresh
+        ? { title: fresh.title, by: fresh.author || LONG_READS, text: fresh.summary, minutes: minutesOf(countWords(fresh.html?.replace(/<[^>]*>/g, ' ') || '')), item: fresh }
+        : saved || undefined;
+    return { day: paperDay(now), madeAt: now, lead, stories: rest, long };
+}
+export const sourceName = (feed) => feed.name.replace(/ \(Sinhala\)$/, '');
+export const countWords = (text) => (text.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}’'-]*/gu) || []).length;
+/** Reading time at the pace the article page uses; undefined when the length is unknown. */
+export const minutesOf = (words) => words ? Math.max(1, Math.ceil(words / 225)) : undefined;
+export const paperStories = (paper) => [paper.lead, ...paper.stories];

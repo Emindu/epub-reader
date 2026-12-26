@@ -88,9 +88,8 @@ export class MemoryStore {
     return { items: rows.slice(0, limit), more: rows.length > limit };
   }
 
-  async positionsForBooks(uid, keys) {
-    const allowed = new Set(keys.slice(0, 100));
-    return [...this.user(uid).items.values()].filter(i => i.kind === 'progress' && !i.deleted && allowed.has(i.book));
+  async listProgressDevice(uid, limit) {
+    return [...this.user(uid).items.values()].filter(i => i.kind === 'progress' && !i.deleted).slice(0, limit);
   }
 
   async recentKindPage(uid, kind, since, limit) {
@@ -191,22 +190,19 @@ export class FirestoreStore {
       .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit);
   }
 
-  async listBooksDevice(uid, limit) {
-    const snap = await this.userRef(uid).collection('items').where('kind', '==', 'book').limit(limit + 1).get();
-    const docs = snap.docs.map(d => d.data());
-    const items = docs.filter(i => !i.deleted).slice(0, limit).sort((a, b) => b.updatedAt - a.updatedAt);
-    return { items, more: docs.length > limit };
+  /** Live records of one kind. Two equality filters need no composite index, and removed records do not use up the limit. */
+  async liveKind(uid, kind, limit) {
+    const snap = await this.userRef(uid).collection('items')
+      .where('kind', '==', kind).where('deleted', '==', false).limit(limit).get();
+    return snap.docs.map(d => d.data());
   }
 
-  async positionsForBooks(uid, keys) {
-    const allowed = [...new Set(keys)].slice(0, 100), rows = [];
-    for (let index = 0; index < allowed.length; index += 30) {
-      const chunk = allowed.slice(index, index + 30);
-      const snap = await this.userRef(uid).collection('items').where('book', 'in', chunk).get();
-      rows.push(...snap.docs.map(d => d.data()));
-    }
-    return rows.filter(i => i.kind === 'progress' && !i.deleted);
+  async listBooksDevice(uid, limit) {
+    const rows = await this.liveKind(uid, 'book', limit + 1);
+    return { items: rows.slice(0, limit).sort((a, b) => b.updatedAt - a.updatedAt), more: rows.length > limit };
   }
+
+  async listProgressDevice(uid, limit) { return this.liveKind(uid, 'progress', limit); }
 
   async recentKindPage(uid, kind, since, limit) {
     const snap = await this.userRef(uid).collection('items').where('updatedAt', '>=', since).limit(limit + 1).get();

@@ -9,6 +9,8 @@ const CUSTOM_KEY = 'read.news.custom';
 const OFF_KEY = 'read.news.off';
 const FETCHED_KEY = 'read.news.fetched';
 const PAPERS_KEY = 'read.news.papers';
+const SHARED_KEY = 'read.news.shared';
+const OFF_AT_FIRST = ['elakiri'];
 const PAPERS_KEPT = 14;
 const STALE_MS = 20 * 60 * 1000;
 const PER_FEED = 40;
@@ -34,11 +36,14 @@ export function initNewsView(options: {
   saveBodies: (day: string, bodies: Record<string, string>) => Promise<void>;
   loadBodies: (day: string) => Promise<Record<string, string>>;
   dropBodies: (day: string) => Promise<void>;
+  /** The signed-in account, and telling its Kindle's paper which sources are chosen. */
+  account: () => string | undefined;
+  shareChoices: (off: string[], custom: NewsFeed[]) => Promise<unknown>;
 }): void {
   let items = load<NewsItem[]>(ITEMS_KEY, []);
   const read = new Set(load<string[]>(READ_KEY, []));
   let custom = load<NewsFeed[]>(CUSTOM_KEY, []);
-  const off = new Set(load<string[]>(OFF_KEY, ['elakiri']));
+  const off = new Set(load<string[]>(OFF_KEY, OFF_AT_FIRST));
   let fetchedAt = load<number>(FETCHED_KEY, 0);
   let category = 'all';
   let source = 'all';
@@ -74,7 +79,21 @@ export function initNewsView(options: {
       localStorage.setItem(FETCHED_KEY, JSON.stringify(fetchedAt));
       localStorage.setItem(PAPERS_KEY, JSON.stringify(papers.map(storedPaper)));
     } catch (error) { console.warn('News state could not be saved', error); }
+    void shareChoices();
   };
+  let sharing = false;
+  async function shareChoices(): Promise<void> {
+    const account = options.account();
+    if (!account || sharing) return;
+    const choices = JSON.stringify([account, [...off], custom]), shared = localStorage.getItem(SHARED_KEY);
+    // A browser where nothing was ever chosen must not undo what another one chose.
+    if (choices === shared || (!shared && !custom.length && [...off].join() === OFF_AT_FIRST.join())) return;
+    sharing = true;
+    try { await options.shareChoices([...off], custom); localStorage.setItem(SHARED_KEY, choices); }
+    catch (error) { console.warn('News sources were not shared with the Kindle', error); return; }
+    finally { sharing = false; }
+    void shareChoices();       // a change made while this one was being sent
+  }
   const unreadCount = (feedId?: string, cat?: string) => {
     const feeds = activeFeeds().filter(f => !cat || categoryOf(f) === cat);
     const ids = new Set(feeds.map(f => f.id));
@@ -102,7 +121,7 @@ export function initNewsView(options: {
     else if (main.dataset.view === 'news') delete main.dataset.view;
     view.hidden = !open;
     document.querySelectorAll<HTMLButtonElement>('.sidebar-nav-item[data-library-nav]').forEach(b => b.classList.toggle('active', b.dataset.libraryNav === (open ? 'news' : 'library')));
-    if (open) { shownDay = ''; showAll = false; render(); void refresh(!today()); main.scrollTo({ top: 0 }); }
+    if (open) { shownDay = ''; showAll = false; render(); void shareChoices(); void refresh(!today()); main.scrollTo({ top: 0 }); }
   };
   const renderStatus = () => {
     const failed = Object.keys(errors).length;

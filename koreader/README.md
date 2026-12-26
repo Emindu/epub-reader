@@ -21,6 +21,12 @@ OPDS remains read-only: its password can browse and download library files, but 
 3. Open **Read sync → Read dashboard** from either the file manager menu or the reader menu with a full pair. The dashboard shows continue reading, the queued-article inbox, up to 100 library rows from a bounded server query, downloaded files, sync/queue status, and today's time/highlight totals when account journal data or KOReader statistics are available. `libraryLimited`/`todayLimited` indicate truncated totals; the read-only OPDS catalog remains the complete-library manual fallback.
 4. Use **Settings** in that menu for manual sync, queued downloads, progress/highlight toggles and pairing help. Revoke the plugin and catalog separately if the device is lost.
 
+## Today's paper and top threads
+
+**Read sync → Today's paper** opens a short e-book with 8 stories and one long read from the news sources chosen in Read. **Today's top threads** opens the 5 most voted Hacker News threads of the last 24 hours with their best comments. Both have a last page that says it is the end. They need a full pair and a download folder.
+
+The Read server makes an edition the first time it is asked for each day, which can take a minute; after that it opens from the Kindle, also offline. The day changes at 4 AM. Files go to `Read daily` in the download folder and the newest 14 of each are kept. They are not library books, so their position, highlights and reading time do not sync to Read. The paper follows the same picking rules as the News page in the web app, but it is made separately, so the two can hold different stories. Reddit is not included: it ended its feeds in November 2026.
+
 ## Opening an article
 
 Tap an article to download it. Choose **Read now** to open the saved EPUB or **Later** to stay in the list. Tapping the same title again opens the local copy, including offline. To skip the prompt, enable **Read sync → Settings → Auto-open articles after manual download**. It defaults to off. Background, batch and offline queue downloads stay silent.

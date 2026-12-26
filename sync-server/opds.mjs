@@ -236,7 +236,7 @@ export function createOpds({ maxFailures = 10, windowMs = 10 * 60_000, globalFai
         const positions=new Map((await store.positions(uid)).map(i=>[i.book,i]));
         books=books.filter(b=>{
           const p=positions.get(b.key)?.data;
-          return !p?.finishedAt && (action==='unread'?!p?.progress:p?.progress>0&&p.progress<1);
+          return !p?.finishedAt && (action==='unread'?!p?.progress:!!p&&!(p.progress>=1));
         });
         if(action==='continue')books.sort((a,b)=>positions.get(b.key).updatedAt-positions.get(a.key).updatedAt);
       }

@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import {hashToken,fileStem,disposition} from './opds.mjs';
 import {articleEpub} from './article-epub.mjs';
-import {markdownToEpub} from './epub.mjs';
+import {markdownToEpub,fetchPublicImage,imageType} from './epub.mjs';
+import {dailyEdition,cleanNewsChoices} from './daily.mjs';
 
 const ID_RE=/^[a-f0-9]{64}$/;
 const MARK_RE=/^[a-f0-9]{64}$/;
@@ -21,7 +22,8 @@ export async function manageKindle(store,files,uid,body){
     return {credential:Buffer.from(uid).toString('base64url')+'.'+token,expiresAt,scope};
   }
   if(body?.action==='revoke'){
-    await store.kindle(uid,s=>({queue:s.queue||[]}));
+    // The news choices and past editions belong to the account, not to the pairing.
+    await store.kindle(uid,s=>({queue:s.queue||[],...(s.news&&{news:s.news}),...(s.daily&&{daily:s.daily})}));
     return {revoked:true};
   }
   if(body?.action==='send'&&typeof body.book==='string'&&body.book.length<=600){
@@ -30,6 +32,12 @@ export async function manageKindle(store,files,uid,body){
     if(!active(row,'book')||!await files.exists(uid,body.book))return {error:'Wait for the book file to finish syncing, then retry.'};
     await store.kindle(uid,s=>({...s,queue:[id,...(s.queue||[]).filter(x=>x!==id)].slice(0,100)}));
     return {queued:true};
+  }
+  if(body?.action==='news'){
+    const news=cleanNewsChoices(body);
+    if(!news)return {error:'Invalid news sources'};
+    await store.kindle(uid,s=>({...s,news}));
+    return {saved:true};
   }
   if(body?.action==='status')return kindleOverview(store,uid,body);
   return {error:'Unknown Kindle action'};
@@ -137,17 +145,26 @@ async function dashboard(store,files,uid,body){
   }
   // Every recurring device-dashboard read is bounded. OPDS retains its original
   // complete-library behavior as the manual fallback.
-  const [page,state,highlights,journals]=await Promise.all([
-    store.listBooksDevice(uid,100),store.kindle(uid),
+  const [page,positions,state,highlights,journals]=await Promise.all([
+    store.listBooksDevice(uid,500),store.listProgressDevice(uid,500),store.kindle(uid),
     store.recentKindPage(uid,'highlight',since,1000),store.recentKindPage(uid,'journal',since,1000),
   ]);
-  const candidates=page.items.filter(b=>b.kind==='book'&&!b.deleted);
-  const available=await Promise.all(candidates.map(book=>files.exists(uid,book.key)));
-  const books=candidates.filter((_,index)=>available[index]);
-  const positions=await store.positionsForBooks(uid,books.map(book=>book.key));
+  const byBook=new Map(positions.map(p=>[p.book,p]));
   const queue=Array.isArray(state.queue)?state.queue:[];
   const queued=new Set(queue);
-  const byBook=new Map(positions.filter(p=>!p.deleted).map(p=>[p.book,p]));
+  // Opened, not at the end and not marked finished, as on the web home page. A page
+  // position is saved on opening, so a book still at 0% counts too.
+  const reading=book=>{
+    const p=byBook.get(book.key)?.data;
+    return !!p&&!p.finishedAt&&!(p.progress>=1);
+  };
+  const usedAt=book=>Math.max(byBook.get(book.key)?.updatedAt||0,Number(book.data?.addedAt)||book.updatedAt);
+  // The Kindle gets 100 books: the queue and unfinished books first, then the latest.
+  const rank=book=>queued.has(book.id)?0:reading(book)?1:2;
+  const candidates=page.items.sort((a,b)=>rank(a)-rank(b)||usedAt(b)-usedAt(a)).slice(0,100)
+    .sort((a,b)=>usedAt(b)-usedAt(a));
+  const available=await Promise.all(candidates.map(book=>files.exists(uid,book.key)));
+  const books=candidates.filter((_,index)=>available[index]);
   const rows=books.map(book=>{
     const d=book.data||{},convert=article(d)||d.format==='md';
     const extension=convert?'epub':(TYPES[d.format]||TYPES.epub)[0];
@@ -159,8 +176,8 @@ async function dashboard(store,files,uid,body){
       progress:progress?progressView(progress):null,
     };
   });
-  const continueIds=rows.filter(b=>b.progress?.progress>0&&b.progress.progress<1&&!b.progress.finishedAt)
-    .sort((a,b)=>(b.progress.updatedAt||0)-(a.progress.updatedAt||0)).map(b=>b.id);
+  const continueIds=books.filter(reading)
+    .sort((a,b)=>byBook.get(b.key).updatedAt-byBook.get(a.key).updatedAt).map(b=>b.id);
   let seconds=0,highlightCount=0;
   for(const row of journals.items){
     if(row.deleted||!row.key.startsWith(day+'|')||!row.data?.books)continue;
@@ -174,7 +191,7 @@ async function dashboard(store,files,uid,body){
     if(!row.deleted&&Number.isFinite(created)&&created>=since&&created<until)highlightCount++;
   }
   return {books:rows,continue:continueIds,inbox:queue.length,
-    libraryLimited:page.more,todayLimited:highlights.more||journals.more,
+    libraryLimited:page.more||page.items.length>100,todayLimited:highlights.more||journals.more,
     today:{seconds:Math.round(seconds),highlights:highlightCount}};
 }
 
@@ -373,8 +390,30 @@ async function readAll(stream,limit){
   return Buffer.concat(chunks);
 }
 
+// Some publishers refuse this service, so the Chrome button stores the pictures it can
+// see beside the article. Those come first; the rest are fetched from the web.
+const pictureKey=src=>'picture:'+src;
+function articleImages(files,uid,failed){
+  return async(src,options)=>{
+    const saved=src.length<=590?await files.read(uid,pictureKey(src)).catch(()=>null):null;
+    if(saved&&saved.size<=options.maxBytes){
+      const bytes=await readAll(saved.stream,options.maxBytes).catch(()=>null),type=bytes&&imageType(bytes);
+      if(type)return {bytes,type};
+    }
+    const got=await fetchPublicImage(src,options);
+    if(!got)failed.push(src);
+    return got;
+  };
+}
+
 export async function deviceDownload(store,files,uid,body,scope='core'){
   if(scope!=='full')return fullRequired('file downloads');
+  if(body?.edition!==undefined){
+    const made=await dailyEdition(store,files,uid,body);
+    if(made.status!==200)return made;
+    const filename=`${body.edition}-${body.day}.epub`;
+    return {...made,contentType:TYPES.epub[1],filename,disposition:disposition(filename)};
+  }
   const book=await ownedBook(store,uid,body?.id);
   if(!book)return {status:404,error:'Book not found'};
   const found=await files.read(uid,book.key);
@@ -384,7 +423,11 @@ export async function deviceDownload(store,files,uid,body,scope='core'){
   const filename=fileStem(d.title).slice(0,42).replace(/[\uD800-\uDBFF]$/,'')+'-read-'+book.id+'.'+ext;
   const base={status:200,contentType:mime,filename,disposition:disposition(filename)};
   if(convert){
-    try{return {...base,body:await articleEpub(book,found.stream,{images:body.images===true})};}
+    try{
+      const failed=[],epub=await articleEpub(book,found.stream,{images:body.images===true,fetchImage:articleImages(files,uid,failed)});
+      if(failed.length)console.warn('article pictures not fetched',failed.length,new URL(failed[0]).hostname);
+      return {...base,body:epub};
+    }
     catch{return {status:422,error:'Could not convert this article. Download the original format.'};}
   }
   if(d.format==='md'){

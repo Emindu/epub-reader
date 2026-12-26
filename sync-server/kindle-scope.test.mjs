@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {createHash} from 'node:crypto';
+import {unzipSync,strFromU8} from 'fflate';
 import {createApp} from './server.mjs';
 import {MemoryStore} from './store.mjs';
 import {MemoryFiles} from './files.mjs';
@@ -97,7 +98,7 @@ test('recurring dashboard reads are bounded and never fall back to whole-library
     await addBook(base,'bounded','sha256:bounded-'+index,{title:'Book '+index,format:'epub'},Buffer.from('EPUB'));
   }
   const key=await pair(base,'bounded',true);
-  let forbidden=0,existsCalls=0,maxPositionKeys=0;
+  let forbidden=0,existsCalls=0,maxRows=0;
   for(const name of ['listBooks','positions','recentKind']){
     const original=store[name].bind(store);
     store[name]=async(...args)=>{forbidden++;return original(...args);};
@@ -106,8 +107,10 @@ test('recurring dashboard reads are bounded and never fall back to whole-library
   files.names=async(...args)=>{forbidden++;return names(...args);};
   const exists=files.exists.bind(files);
   files.exists=async(...args)=>{existsCalls++;return exists(...args);};
-  const positions=store.positionsForBooks.bind(store);
-  store.positionsForBooks=async(uid,keys)=>{maxPositionKeys=Math.max(maxPositionKeys,keys.length);return positions(uid,keys);};
+  for(const name of ['listBooksDevice','listProgressDevice']){
+    const original=store[name].bind(store);
+    store[name]=async(uid,limit)=>{maxRows=Math.max(maxRows,limit);return original(uid,limit);};
+  }
 
   for(let attempt=0;attempt<2;attempt++){
     const result=await device(base,key,{action:'dashboard',...dayBody});
@@ -117,5 +120,41 @@ test('recurring dashboard reads are bounded and never fall back to whole-library
   }
   assert.equal(forbidden,0,'dashboard does not call listBooks, positions, recentKind or files.names');
   assert.equal(existsCalls,200,'at most 100 existence checks per dashboard request');
-  assert.ok(maxPositionKeys<=100);
+  assert.ok(maxRows>0&&maxRows<=500);
+});
+
+test('Continue reading lists every opened, unfinished book, also beyond the newest 100',async t=>{
+  const {base}=await fixture(t);
+  const add=async(name,addedAt,progress,at,finishedAt=null)=>{
+    const key='sha256:'+name,book=await addBook(base,'reader',key,{title:name,format:'epub',addedAt},Buffer.from('EPUB'));
+    if(progress!==undefined)await api(base,'POST','/v1/sync','reader',{items:[{id:idFor('progress',key),kind:'progress',book:key,key:'',updatedAt:at,data:{lastCfi:'x',progress,finishedAt}}]});
+    return book.id;
+  };
+  const now=Date.now(),old=await add('old',now-9e9,0.4,now-5000);
+  const opened=await add('opened',now-9e9,0,now-1000);
+  await add('done',now-9e9,1,now-900);
+  await add('marked',now-9e9,0.5,now-800,now-800);
+  for(let i=0;i<104;i++)await add('new-'+i,now-i);
+  const key=await pair(base,'reader',true);
+  const {body}=await device(base,key,{action:'dashboard',...dayBody});
+  assert.deepEqual(body.continue,[opened,old]);
+  assert.equal(body.books.length,100);
+  assert.ok([opened,old].every(id=>body.books.some(b=>b.id===id)));
+  assert.equal(body.libraryLimited,true);
+});
+
+test('pictures stored by the Chrome button go into the e-book without contacting the publisher',async t=>{
+  const {files,base}=await fixture(t);
+  const src='https://pictures.invalid/v2/resize:fit:1100/0*4AmNCZOF_mMExi_PnP';
+  const book=await addBook(base,'reader','url:https://medium.com/x',{title:'Story',format:'md',sourceUrl:'https://medium.com/x'},
+    Buffer.from('# Story\n\n![Picture]('+src+')\n\n![Gone](https://pictures.invalid/none.png)\n'));
+  const jpeg=Buffer.concat([Buffer.from([0xff,0xd8,0xff,0xe0]),Buffer.from('picture bytes')]);
+  await files.write('reader','picture:'+src,jpeg,'image/jpeg');
+  const key=await pair(base,'reader',true);
+  const res=await device(base,key,{id:book.id,images:true},'/v1/kindle/download');
+  assert.equal(res.status,200);
+  const zip=unzipSync(new Uint8Array(res.body));
+  assert.deepEqual(Buffer.from(zip['images/img-1.jpg']),jpeg);
+  assert.match(strFromU8(zip['article.xhtml']),/<img src="images\/img-1\.jpg"/);
+  assert.match(strFromU8(zip['article.xhtml']),/Gone/);
 });

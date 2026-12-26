@@ -100,6 +100,7 @@ local shown, scheduled, events, opened = {}, {}, {}, {}
 local Manager = {}
 function Manager:show(widget) shown[#shown+1] = widget end
 function Manager:close(widget) widget.closed = true end
+function Manager:forceRePaint() end
 function Manager:nextTick(callback) callback() end
 function Manager:scheduleIn(seconds, callback) scheduled[callback] = seconds end
 function Manager:unschedule(callback) scheduled[callback] = nil end
@@ -416,9 +417,10 @@ Network.online = false
 plugin:showDashboard()
 local dashboard = shown[#shown]
 assert(dashboard.title == "Read" and #dashboard.item_table >= 8)
-assert(dashboard.item_table[3].text:match("Continue reading"))
-assert(dashboard.item_table[4].text:match("Article inbox"))
-assert(dashboard.item_table[6].text:match("Downloaded %(1%)"))
+assert(dashboard.item_table[3].text == "Today's paper" and dashboard.item_table[4].text == "Today's top threads")
+assert(dashboard.item_table[5].text:match("Continue reading"))
+assert(dashboard.item_table[6].text:match("Article inbox"))
+assert(dashboard.item_table[8].text:match("Downloaded %(1%)"))
 
 -- Release scope regression: missing scope is core, not full.
 reset()
@@ -956,4 +958,44 @@ do
     assert(#calls == before)
     plugin.current = nil
 end
-print("KOReader finish marks, article pictures, reading time, Kindle status, FAT recovery, Read now, Later, offline reopen, auto-open and quiet background downloads passed")
+-- Daily editions: made once, opened offline afterwards, explained when they fail.
+do
+    reset()
+    local folder, today = downloadsDir.."/Read daily", os.date("%Y-%m-%d", os.time()-4*3600)
+    local paper = folder.."/The Daily Read "..today..".epub"
+    local before = #opened
+    Network.online = false
+    plugin:openEdition("paper")
+    assert(#calls == 0 and shown[#shown].text:match("Connect to Wi%-Fi") and #opened == before)
+    Network.online = true
+    respond(503, {error="Too few news sources answered."})
+    plugin:openEdition("paper")
+    assert(shown[#shown].text == "Too few news sources answered." and not lfs.attributes(paper) and #opened == before)
+    respond(200, nil, "epub", {["content-length"]="9"})
+    plugin:openEdition("paper")
+    assert(not lfs.attributes(paper) and not lfs.attributes(folder.."/.readsync-paper.tmp"), "a cut-off file is not kept")
+    for index = 1, 15 do
+        local old = assert(io.open(string.format("%s/The Daily Read 2020-01-%02d.epub", folder, index), "wb"))
+        old:close()
+    end
+    respond(200, nil, "epub", {["content-length"]="4"})
+    plugin:openEdition("paper")
+    local body = calls[#calls].body
+    assert(calls[#calls].url:match("/v1/kindle/download$") and body.edition == "paper" and body.day == today and body.id == nil)
+    assert(opened[#opened] == paper and shown[#shown].closed)
+    assert(not lfs.attributes(folder.."/The Daily Read 2020-01-02.epub") and lfs.attributes(folder.."/The Daily Read 2020-01-03.epub"))
+    Network.online = false
+    local asked = #calls
+    plugin:openEdition("paper")
+    assert(#calls == asked and #opened == before + 2)
+    Network.online = true
+    respond(200, nil, "epub", {["content-length"]="4"})
+    plugin:openEdition("threads")
+    assert(calls[#calls].body.edition == "threads" and opened[#opened] == folder.."/Top Threads "..today..".epub")
+    asked = #calls
+    writePair("core")
+    plugin:openEdition("paper")
+    writePair("full")
+    assert(#calls == asked and shown[#shown].text:match("full pairing"))
+end
+print("KOReader daily editions, finish marks, article pictures, reading time, Kindle status, FAT recovery, Read now, Later, offline reopen, auto-open and quiet background downloads passed")

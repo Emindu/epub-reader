@@ -99,6 +99,18 @@ pictures, using the guarded public-address fetch in `epub.mjs`. It never redirec
 credential to Cloud Storage. `action: "downloaded"` removes an item from the
 Send to Kindle queue only after the plugin has safely published its local file.
 
+With `{edition: "paper" | "threads", day: "YYYY-MM-DD"}` instead of an ID, the same route
+returns one of the two daily editions as an EPUB (`daily.mjs`). It is made on the first
+request for that day, stored beside the book files as `daily:<edition>:<day>` and listed on the
+pairing record, which keeps the newest 14 of each and stops stories from repeating. It is
+never a library item. `paper` picks stories with the web app's rules (`paper.mjs` is
+`web/src/paper.ts` without types; a test compares them) and takes the full text from the feed
+or the page through the guarded fetch. `threads` uses the public Hacker News search and item
+APIs. When too few sources answer, the route returns 503 with a sentence for the reader and
+keeps nothing. `POST /v1/kindle {action: "news", off, custom}` stores the sources chosen in
+the web app; without it the paper uses the built-in list. To try both with the real sites, run
+`node scripts/try-daily-editions.mjs <folder>` from the repository root.
+
 ## E-reader (OPDS) feed
 
 KOReader and other e-readers can browse the synced library over Wi-Fi. They cannot sign in to
