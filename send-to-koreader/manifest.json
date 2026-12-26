@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "Send to KOReader",
+  "version": "1.1.0",
+  "minimum_chrome_version": "116",
+  "description": "Saves the article you are reading to Read and queues it for your Kindle.",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_title": "Send to KOReader",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://read-sync-82386277894.asia-south1.run.app/*",
+    "https://read-web-82386277894.asia-south1.run.app/*",
+    "https://securetoken.googleapis.com/*",
+    "https://storage.googleapis.com/*",
+    "https://miro.medium.com/*"
+  ]
+}
