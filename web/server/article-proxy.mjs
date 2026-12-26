@@ -16,6 +16,12 @@
 
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { promisify } from 'node:util';
+import { brotliCompress, constants, gzip as gzipBytes } from 'node:zlib';
+import { accepts } from './static.mjs';
+
+const brotli = promisify(brotliCompress);
+const gzip = promisify(gzipBytes);
 
 export const ARTICLE_PATH = '/api/article';
 export const FEED_PATH = '/api/feed';
@@ -380,9 +386,21 @@ export function articleMiddleware(req, res, next) {
       res.statusCode = 200;
       res.setHeader('Content-Type', feed ? 'application/xml; charset=utf-8' : 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      res.end(body);
+      return sendPacked(req, res, body);
     })
     .catch(err => send(422, err instanceof Error ? err.message : String(err)));
+}
+
+/** Feeds and pages are plain text, several times smaller when compressed. */
+async function sendPacked(req, res, body) {
+  const coding = body.length < 1024 ? '' : ['br', 'gzip'].find(name => accepts(req, name));
+  res.setHeader('Vary', 'Accept-Encoding');
+  if (!coding) return res.end(body);
+  const packed = coding === 'br'
+    ? await brotli(body, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }) : await gzip(body);
+  res.setHeader('Content-Encoding', coding);
+  res.setHeader('Content-Length', packed.length);
+  res.end(packed);
 }
 
 function dictionaryMiddleware(req, res) {

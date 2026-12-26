@@ -26,5 +26,15 @@ try{
     assert.equal((await fetch(url+path,{method:'HEAD',headers:{'If-None-Match':'"stale"'}})).status,200);
   }
   assert.equal((await fetch(url+'/api/article?url=https://example.org',{headers:{'X-Read-Client':'1'}})).status,401);
+  // Compressed on the wire, and the same bytes for a client without Brotli.
+  for(const path of ['/','/voca/model/phonemizer/lexicon.tsv']){
+    const plain=await fetch(url+path,{headers:{'Accept-Encoding':'identity'}}),small=await fetch(url+path,{headers:{'Accept-Encoding':'br'}});
+    assert.equal(plain.headers.get('content-encoding'),null);
+    assert.equal(small.headers.get('content-encoding'),'br');
+    assert.match(small.headers.get('vary'),/accept-encoding/i);
+    const body=await plain.text();
+    assert.equal(await small.text(),body);
+    assert.ok(Number(small.headers.get('content-length'))<body.length/3);
+  }
   console.log('Static cache, shell revalidation, conditional 304s and authenticated importer passed');
 }finally{server?.kill();}

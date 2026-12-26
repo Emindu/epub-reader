@@ -60,6 +60,13 @@ npm start            # serves dist/ on http://localhost:8080 (PORT to change)
 `npm start` needs only Node 18+ (no extra dependencies). The server also hosts
 the **Save article** importer, which can't run from a plain static host.
 
+The build stores compressible files only as Brotli (`dist/**/*.br`, made by
+`compress.mjs`), and `server/static.mjs` sends them, so `dist/` cannot be served
+by a plain file server. The service worker keeps the voice and OCR files on the
+device across app updates and downloads one again only when its contents change.
+The first build after a clean install takes a few minutes to compress; later
+builds reuse `node_modules/.cache/read-br`.
+
 ## PDF reading
 
 Build from this repository with the sibling `src/` and `public/voca/` folders available. The web build shares the PDF viewer and Tiny Voca model files with desktop. Deploy the complete `web/dist/` folder.

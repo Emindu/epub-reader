@@ -20,7 +20,8 @@ The web app now has a News screen with the desktop default feeds, unread trackin
 
 - `npm --prefix web run build` — build the web app.
 - `node scripts/test-article.mjs` — local web article layout, saved highlight, progress restoration, and focus-mode overlay alignment regression check.
-- `node scripts/test-article.mjs https://read-web-82386277894.asia-south1.run.app` — run the same browser checks against production.
+- `node scripts/test-article.mjs https://read-web-82386277894.asia-south1.run.app` — run the same browser checks against production. Website downloads are the largest hosting cost, and in December 2026 more than half came from test browsers. Run browser checks against the local build, and use the hosted site only for a short check after a release.
+- `node scripts/test-web-kept.mjs` — voice files are downloaded once and survive app updates.
 - `npm run build` — build the desktop app.
 - The web build completes with the existing Vite warning about large reader/OCR/ML chunks.
 
