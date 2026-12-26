@@ -74,8 +74,24 @@ export default defineConfig({
   server:{fs:{allow:['.','../src','../public/voca']}},
   build: {
     target: 'es2022',
-    rollupOptions:{output:{assetFileNames:asset=>asset.names.includes('eng.traineddata.gz')
-      ?'assets/ocr/eng.traineddata.gz':'assets/[name]-[hash][extname]'}},
+    rollupOptions:{output:{
+      assetFileNames:asset=>asset.names.includes('eng.traineddata.gz')
+        ?'assets/ocr/eng.traineddata.gz':'assets/[name]-[hash][extname]',
+      // Stable third-party libraries get their own hashed chunks, so an app
+      // update only re-downloads the app's own code. These packages never
+      // import app code or lazy chunks, so the dependency direction stays
+      // entry -> vendor chunk and lazy chunk -> vendor chunk.
+      manualChunks(id){
+        if (id.includes('?') || !id.includes('node_modules/')) return undefined;
+        // pdfjs-dist/web/ is used only by the lazy PDF reader; keep it out of the entry's chunks.
+        if (id.includes('node_modules/pdfjs-dist/') && !id.includes('node_modules/pdfjs-dist/web/')) return 'pdfjs';
+        if (id.includes('node_modules/epubjs/') || id.includes('node_modules/jszip/') || id.includes('node_modules/@xmldom/')
+          || id.includes('node_modules/localforage/') || id.includes('node_modules/lodash/') || id.includes('node_modules/path-webpack/')) return 'epub';
+        if (id.includes('node_modules/@mozilla/readability/') || id.includes('node_modules/marked/')
+          || id.includes('node_modules/dompurify/') || id.includes('node_modules/turndown/')) return 'text';
+        return undefined;
+      },
+    }},
   },
   worker: {
     format: 'es',
