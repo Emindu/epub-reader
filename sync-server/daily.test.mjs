@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {unzipSync,strFromU8} from 'fflate';
 import {parseDocument} from 'htmlparser2';
-import {dailyEdition,techForWeb,cleanNewsChoices,readablePart} from './daily.mjs';
+import {dailyEdition,techForWeb,cleanNewsChoices,readablePart,pageDate,isTechnical} from './daily.mjs';
 import {deviceDownload,manageKindle} from './kindle.mjs';
 import {DEFAULT_FEEDS,parseFeed} from './news-feeds.mjs';
 import {TECH_FEEDS} from './tech-feeds.mjs';
@@ -301,7 +301,7 @@ test('tech paper: votes lift an older piece, and the web app gets the same paper
   let made=0;
   const get=async url=>{
     if(url.startsWith('https://hn.algolia.com/'))
-      return /lucumr\.pocoo\.org/.test(url)?{url,text:JSON.stringify({hits:[{url:'http://www.ronacher.test/2/?ref=x',points:400},{points:9}]})}:null;
+      return {url,text:JSON.stringify({hits:[{title:'x',url:'http://www.ronacher.test/2/?ref=x',points:400,created_at_i:Math.floor(now/1000)-3*86400},{points:9}]})};
     const feed=TECH_FEEDS.find(f=>f.url===url);
     if(feed){made++;return {url,text:feedXml(feed,3)};}
     return {url,text};
@@ -319,6 +319,112 @@ test('tech paper: votes lift an older piece, and the web app gets the same paper
   assert.match((await open(book))['OEBPS/part-0.xhtml'],/400 votes on Hacker News/);
   assert.ok((await techForWeb(store,files,'u',{day:'2020-01-01'},deps)).error);
   function manageTech(){return techForWeb(store,files,'u',{day},deps);}
+});
+
+// The tech paper with made-up sources: `feeds` maps a source to [title, published, page date, page text].
+const DAY=86400000,at=Date.parse('2026-12-27T02:50:00Z'),today='2026-12-27';
+const CODE='The compiler parses source code into bytes and a cache keeps the kernel memory fast while threads query the database over a protocol with low latency on the cpu. ';
+const techPage=(date,text=CODE)=>`<html><head>${date?`<meta property="article:published_time" content="${new Date(date).toISOString()}"/>`:''}</head><body><article>${Array.from({length:12},(_,i)=>`<p>${text.repeat(4)} para${i}.</p>`).join('')}</article></body></html>`;
+function techWeb(feeds,hits=[],pages={}){
+  const asked=[];
+  const get=async url=>{
+    asked.push(url);
+    if(url.startsWith('https://hn.algolia.com/'))return hits?{url,text:JSON.stringify({hits})}:null;
+    const feed=TECH_FEEDS.find(f=>f.url===url);
+    if(feed)return {url,text:`<rss><channel><title>x</title><item><title>Old one</title><link>https://old.test/${feed.id}</link><pubDate>${new Date(at-9*DAY).toUTCString()}</pubDate></item>${(feeds[feed.id]||[]).map(([title,published],n)=>`<item><title>${title}</title><link>https://${feed.id}.test/${n}</link><pubDate>${new Date(published).toUTCString()}</pubDate></item>`).join('')}</channel></rss>`};
+    if(pages[url])return {url,text:pages[url]};
+    const [,id,n]=/\/\/(\w+)\.test\/(\d)/.exec(url)||[],[,published,date=published]=feeds[id]?.[n]||[];
+    return {url,text:techPage(date)};
+  };
+  return {asked,deps:{now:at,get,getImage:async()=>null}};
+}
+const hit=(title,url,points,hoursAgo=5,num_comments=3)=>({title,url,points,num_comments,created_at_i:Math.floor((at-hoursAgo*HOUR)/1000)});
+const tech=async(deps,{store,files}=setup())=>({store,files,...await techForWeb(store,files,'u',{day:today},deps)});
+const titles=r=>(r.pieces||[]).map(p=>p.title).sort();
+
+test('tech paper: only the last 24 hours, where a date without a time lasts to the end of that day',async()=>{
+  const {deps}=techWeb({
+    willison:[['Too old',at-24*HOUR-60000]],lilianweng:[['Just in time',at-24*HOUR+60000]],
+    bair:[['Yesterday, no time',Date.parse('2026-12-26T00:00:00Z')]],quanta:[['Day before, no time',Date.parse('2026-12-25T00:00:00Z')]],
+    github:[['Today, no time',Date.parse('2026-12-27T00:00:00Z')]],evans:[['From tomorrow',at+HOUR]],
+    fly:[['Presentation: a talk',at-HOUR]],cloudflare:[['Sent again',at-HOUR,at-4*DAY]],
+  });
+  const got=await tech(deps);
+  assert.deepEqual(titles(got),['Just in time','Today, no time','Yesterday, no time']);
+  assert.equal(got.quiet,true);
+  assert.equal(got.pieces.find(p=>p.title.startsWith('Yesterday')).published,Date.parse('2026-12-26T00:00:00Z'));
+});
+
+test('tech paper: a quiet day says so, and a day with nothing keeps nothing',async()=>{
+  const one=techWeb({fly:[['Only one',at-HOUR*4]]}),kept=setup();
+  assert.equal((await tech(one.deps,kept)).quiet,true);
+  const book=await open(await dailyEdition(kept.store,kept.files,'u',{edition:'tech',day:today},one.deps)),front=book['OEBPS/part-0.xhtml'];
+  assert.match(front,/A quiet day: only 1 good long piece came out in the last 24 hours\./);
+  assert.match(front,/1 long piece, about/);assert.match(front,/Fly\.io, 26 December, \d+ minutes/);
+  assert.match(book['OEBPS/part-1.xhtml'],/Fly\.io · 26 December · \d+ minutes/);
+  const four=techWeb(Object.fromEntries(['fly','bair','github','willison'].map(id=>[id,[['Piece '+id,at-HOUR]]])));
+  const full=await tech(four.deps);
+  assert.equal(full.pieces.length,4);assert.ok(!('quiet' in full));
+  assert.ok(!/quiet day/.test((await open(await dailyEdition(full.store,full.files,'u',{edition:'tech',day:today},four.deps)))['OEBPS/part-0.xhtml']));
+  const none=await tech(techWeb({}).deps);
+  assert.equal(none.error,'No good long tech pieces came out in the last 24 hours. Try again later today.');
+  assert.equal((await none.store.kindle('u')).daily?.tech,undefined);
+  assert.equal(await none.files.exists('u','daily:tech:'+today),false);
+  assert.equal((await tech(techWeb({fly:[['Only one',at-HOUR]]}).deps,none)).pieces.length,1,'and can be made later');
+});
+
+test('tech paper: a popular article needs its own fresh date and a technical subject',async()=>{
+  const politics='The minister said the government would ask voters about the new law and its cost to families in the spring. ';
+  const top=[1,2,3,4,5].map(n=>hit('Top '+n,'https://top'+n+'.test/a',900-n,5,50));
+  const hits=[...top,hit('Written long ago','https://aged.test/a',300),hit('No date','https://undated.test/a',290),hit('A new law','https://law.test/a',280),
+    hit('Compiler news','https://good.test/a',120),hit('Second compiler','https://second.test/a',110),hit('Kernel (2019)','https://year.test/a',100),
+    hit('Few votes','https://few.test/a',30),hit('Posted before','https://before.test/a',200,30),hit('A video','https://www.youtube.com/watch?v=1',250),
+    hit('From a source','https://fly.test/0',150)];
+  const pages={'https://aged.test/a':techPage(at-5*DAY),'https://undated.test/a':techPage(0),'https://law.test/a':techPage(at-HOUR,politics.repeat(2)),
+    'https://good.test/a':techPage(at-3*HOUR),'https://second.test/a':techPage(at-2*HOUR),'https://year.test/a':techPage(at-HOUR),'https://few.test/a':techPage(at-HOUR),'https://before.test/a':techPage(at-HOUR)};
+  for(const h of top)pages[h.url]=techPage(at-HOUR);
+  const feeds={fly:[['Source piece',at-HOUR]],bair:[['Second source piece',at-HOUR]]};
+  const {deps,asked}=techWeb(feeds,hits,pages),got=await tech(deps);
+  assert.deepEqual(titles(got),['Compiler news','Second source piece','Source piece'],'one from Hacker News');
+  const popular=got.pieces.find(p=>p.title==='Compiler news');
+  assert.deepEqual([popular.section,popular.source,popular.votes,popular.published],['Popular on Hacker News','good.test',120,at-3*HOUR]);
+  assert.equal(got.pieces.find(p=>p.title==='Source piece').votes,150);
+  assert.equal(got.pieces.at(-1),popular,'it comes last');
+  assert.ok(!asked.some(u=>/top\d|few|before|year|youtube/.test(u)));
+  assert.equal(asked.filter(u=>u.includes('algolia')).length,1);
+  // With one source piece, more come from Hacker News, but only up to three.
+  assert.deepEqual(titles(await tech(techWeb({fly:feeds.fly},hits,pages).deps)),['Compiler news','Second compiler','Source piece']);
+  assert.deepEqual(titles(await tech(techWeb(feeds,null).deps)),['Second source piece','Source piece'],'made without Hacker News');
+});
+
+test('tech paper: extra sources wait behind the others',async()=>{
+  const got=await tech(techWeb({apnic:[['Extra',at-HOUR]],fly:[['Main',at-20*HOUR]],bair:[['R',at-HOUR]],github:[['S',at-HOUR]],willison:[['A',at-HOUR]]}).deps);
+  assert.deepEqual(titles(got),['A','Main','R','S']);
+});
+
+test('tech paper: today’s copy from an older version is made again for both, earlier ones stay',async()=>{
+  const {store,files}=setup(),{deps}=techWeb({fly:[['New piece',at-HOUR]]}),old=[{title:'Old piece'}];
+  for(const d of [today,'2026-12-20']){
+    await files.write('u','daily:tech:'+d,Buffer.from('old'),'t');
+    await files.write('u','daily:tech:'+d+':web',Buffer.from(JSON.stringify(old)),'application/json');
+  }
+  await store.kindle('u',s=>({...s,daily:{tech:[{day:today,ids:['https://fly.test/0']},{day:'2026-12-20',ids:['https://y.test/1']}]}}));
+  const got=await techForWeb(store,files,'u',{day:today},deps);
+  assert.deepEqual(titles(got),['New piece']);
+  assert.deepEqual(got.days,[today,'2026-12-20']);
+  assert.equal((await store.kindle('u')).daily.tech[0].v,2);
+  const before=await techForWeb(store,files,'u',{day:'2026-12-20'},deps);
+  assert.deepEqual(before.pieces,old);assert.ok(!before.quiet);
+  assert.equal((await bytes(await dailyEdition(store,files,'u',{edition:'tech',day:'2026-12-20'},deps))).toString(),'old');
+});
+
+test('a page’s own date and subject are read',()=>{
+  const time=Date.parse('2026-12-26T10:00:00Z');
+  for(const html of ['<meta content="2026-12-26T10:00:00Z" property="article:published_time">','<script type="application/ld+json">{"datePublished": "2026-12-26T10:00:00Z"}</script>','<p>By A <time class="x" datetime="2026-12-26T10:00:00Z">today</time>'])
+    assert.equal(pageDate(html),time,html);
+  assert.equal(pageDate('<time datetime="soon">x</time><p>2026-12-26</p>'),0);
+  assert.equal(isTechnical({text:CODE.repeat(10),raw:''}),true);
+  assert.equal(isTechnical({text:'The model and the server were in the news. '.repeat(50),raw:'<pre>x</pre><pre>y</pre>'}),false);
 });
 
 test('separators, empty paragraphs and "View post on X" with an arrow go; code and tables stay',()=>{

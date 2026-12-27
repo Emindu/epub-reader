@@ -1,5 +1,6 @@
 // Sources for the daily tech paper: people and teams who publish long technical pieces that
 // are free to read in full. Unlike the news sources, these are not shown in the web app.
+// An `extra` source publishes often but is less even, so its pieces wait behind the others.
 export const TECH_FEEDS = [
   { id: 'aheadai', name: 'Ahead of AI', url: 'https://magazine.sebastianraschka.com/feed', category: 'AI' },
   { id: 'latentspace', name: 'Latent Space', url: 'https://latent.space/feed', category: 'AI' },
@@ -28,4 +29,10 @@ export const TECH_FEEDS = [
   { id: 'fly', name: 'Fly.io', url: 'https://fly.io/blog/feed.xml', category: 'Systems' },
   { id: 'tigerbeetle', name: 'TigerBeetle', url: 'https://tigerbeetle.com/blog/atom.xml', category: 'Systems' },
   { id: 'chipsandcheese', name: 'Chips and Cheese', url: 'https://chipsandcheese.com/feed', category: 'Systems' },
+  { id: 'nvidiadev', name: 'NVIDIA Developer', url: 'https://developer.nvidia.com/blog/feed', category: 'AI', extra: true },
+  { id: 'tds', name: 'Towards Data Science', url: 'https://towardsdatascience.com/feed', category: 'AI', extra: true },
+  { id: 'spectrum', name: 'IEEE Spectrum', url: 'https://spectrum.ieee.org/feeds/feed.rss', category: 'Research', extra: true },
+  { id: 'planetpg', name: 'Planet PostgreSQL', url: 'https://planet.postgresql.org/rss20.xml', category: 'Software engineering', extra: true },
+  { id: 'awsarch', name: 'AWS Architecture', url: 'https://aws.amazon.com/blogs/architecture/feed/', category: 'Systems', extra: true },
+  { id: 'apnic', name: 'APNIC', url: 'https://blog.apnic.net/feed/', category: 'Systems', extra: true },
 ];

@@ -107,9 +107,14 @@ never a library item. A paper's `part` is `morning`, `afternoon` or `evening`, c
 Kindle's clock; without it the paper is one for the whole day. `paper` picks stories with the web app's rules (`paper.mjs` is
 `web/src/paper.ts` without types; a test compares them) and takes the full text from the feed
 or the page through the guarded fetch. `threads` uses the public Hacker News search and item
-APIs. `tech` picks up to 4 pieces of 800 to 8,000 words from `tech-feeds.mjs`, at most one per
-source, one from each area where possible, newer pieces and those with more Hacker News votes
-first, never shortened, with their pictures. An article is in only one edition. When too few sources answer, the route returns 503 with a sentence for the reader and
+APIs. `tech` picks up to 4 pieces of 800 to 8,000 words published in the last 24 hours, from
+`tech-feeds.mjs` and from popular articles on Hacker News, never shortened and with their
+pictures. A date without a time counts as the end of that day. It takes at most one per source,
+one from each area where possible, with more Hacker News votes and newer pieces first; sources
+marked `extra` wait behind the others. An article from Hacker News must show its own publish date
+and be technical, and there is only one unless the paper would have fewer than 3 pieces. A thin
+day makes a shorter paper that says so; with nothing to read the route returns 503 and keeps
+nothing. An article is in only one edition. When too few sources answer, the route returns 503 with a sentence for the reader and
 keeps nothing. `POST /v1/kindle {action: "news", off, custom}` stores the sources chosen in
 the web app; without it the paper uses the built-in list. To try them with the real sites, run
 `node scripts/try-daily-editions.mjs <folder>` from the repository root.

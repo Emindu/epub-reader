@@ -37,6 +37,7 @@
 .tech-top > .tech-side { flex: 1 1 100%; display: flex; padding-inline: 0; border-inline-start: 0; }
 .tech-side > .paper-story { flex: 1 1 0; box-sizing: border-box; margin-inline-start: -1px; padding-inline: var(--gutter); border-inline-start: 1px solid var(--border-strong); }
 .tech-side > .paper-story:first-child { margin-inline-start: 0; }
+.tech-quiet { margin: 0 var(--gutter, 0) 16px; text-align: center; }
 .tech-end { align-items: center; text-align: center; padding-block: 24px 40px; border-top: 3px double var(--text); }
 .paper-head { display: flex; flex-direction: column; }
 .paper-head .library-actions { justify-content: flex-end; }

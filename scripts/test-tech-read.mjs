@@ -1,5 +1,6 @@
 // The Tech Read in the News section: signed out, fetched, read, kept, offline and failing.
 //   node scripts/test-tech-read.mjs [paper.json]       (after npm run build in web/)
+// TECH_PIECES=1 or 2 tries a quiet day with that many pieces.
 // READ_BROWSER picks the browser channel (msedge by default); TECH_SCREEN=<prefix> saves screenshots.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -7,9 +8,10 @@ import { chromium } from 'playwright-core';
 import { preview } from 'vite';
 
 const words = 'Birds return to the garden every spring. They build nests in the trees and search for food among the flowers. ';
-const made = process.argv[2] ? JSON.parse(await readFile(process.argv[2], 'utf8')).pieces
+const all = process.argv[2] ? JSON.parse(await readFile(process.argv[2], 'utf8')).pieces
   : ['AI', 'Research', 'Software engineering', 'Systems'].map((section, i) => ({ title: `A long piece about ${section}`, link: `https://site${i}.example/a`, source: `Source ${i}`,
     author: 'A. Writer', section, published: Date.now(), votes: i * 120, minutes: 7, summary: words.trim(), html: `<p>${words.repeat(5)}</p>`.repeat(12) + '<img src="https://site.example/d.png" alt="Diagram"/>' }));
+const made = all.slice(0, Number(process.env.TECH_PIECES) || 4), quiet = made.length < 4, last = made.length > 1 ? 1 : 0;
 const server = await preview({ root: 'web', preview: { host: '127.0.0.1', port: 0 } });
 const url = 'http://127.0.0.1:' + server.httpServer.address().port;
 const browser = await chromium.launch(process.env.READ_BROWSER_PATH ? { executablePath: process.env.READ_BROWSER_PATH } : { channel: process.env.READ_BROWSER || 'msedge' });
@@ -33,7 +35,7 @@ try {
         if (body.action !== 'tech') return route.fulfill({ headers, json: {} });
         asked.push(body.day);
         if (answer === 'fail') return route.fulfill({ headers, status: 400, json: { error: 'Too few tech sources answered. Try again in a few minutes.' } });
-        return route.fulfill({ headers, json: { day: body.day, days: [asked[0], '2026-12-20'], pieces: made } });
+        return route.fulfill({ headers, json: { day: body.day, days: [asked[0], '2026-12-20'], pieces: made, ...(quiet && { quiet }) } });
       }
       if (target.pathname === '/v1/sync') return route.fulfill({ headers, json: req.method() === 'GET' ? { items: [], cursor: 0, more: false } : { results: [] } });
       if (req.resourceType() === 'image') return process.argv[2] ? route.continue() : route.fulfill({ contentType: 'image/png', body: dot });
@@ -54,7 +56,11 @@ try {
     await sheet.getByRole('button', { name: 'Try again' }).click();
     await sheet.locator('.paper-open').first().waitFor();
     assert.deepEqual(await sheet.locator('.paper-open').allInnerTexts(), made.map(p => p.title));
-    assert.match(await page.innerText('#tech-subtitle'), new RegExp(`${made.length} long pieces, about \\d+ minutes`));
+    assert.match(await page.innerText('#tech-subtitle'), new RegExp(`${made.length} long ${made.length === 1 ? 'piece' : 'pieces'}, about \\d+ minutes`));
+    const line = `A quiet day: only ${made.length} good long ${made.length === 1 ? 'piece' : 'pieces'} came out in the last 24 hours.`;
+    assert.equal(await sheet.getByText(line, { exact: true }).count(), quiet ? 1 : 0);
+    const when = await page.evaluate(t => new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'long', ...(t % 86400000 ? {} : { timeZone: 'UTC' }) }), made[0].published);
+    assert.ok((await sheet.locator('.paper-story .paper-meta').first().innerText()).includes(when), 'the publish date is shown');
     await sheet.getByText('That is all of today’s tech paper').waitFor();
     const wide = () => page.evaluate(() => { const m = document.querySelector('.library-main'); return m.scrollWidth - m.clientWidth; });
     assert.ok(await wide() <= 1, 'it fits the width');
@@ -65,14 +71,14 @@ try {
     await sheet.locator('.tech-end').scrollIntoViewIfNeeded(); await shot('end');
 
     // A piece opens in the reader with its whole text and pictures, then shows as read.
-    await sheet.locator('.paper-open').nth(1).click();
+    await sheet.locator('.paper-open').nth(last).click();
     await page.waitForSelector('#text-container h1');
-    assert.equal(await page.locator('#text-container h1').first().innerText(), made[1].title);
+    assert.equal(await page.locator('#text-container h1').first().innerText(), made[last].title);
     const count = html => html.replace(/<[^>]*>/g, ' ').split(/\s+/).filter(Boolean).length;
     const shownWords = count(await page.locator('#text-container').innerText());
-    assert.ok(shownWords > count(made[1].html) * 0.9, `${shownWords} of ${count(made[1].html)} words`);
+    assert.ok(shownWords > count(made[last].html) * 0.9, `${shownWords} of ${count(made[last].html)} words`);
     assert.doesNotMatch(await page.locator('#text-container').innerText(), /\]\s*\(\s*http/, 'no link is shown as an address');
-    const pictures = (made[1].html.match(/<img /g) || []).length;
+    const pictures = (made[last].html.match(/<img /g) || []).length;
     assert.equal(await page.locator('#text-container img').count(), pictures);
     await page.waitForTimeout(1500); await shot('article');
     await page.locator('#back-to-library-btn').evaluate(b => b.click());

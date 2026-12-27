@@ -4,7 +4,7 @@
 //            evening paper, or one with 8 stories and a long read for plugins from before those
 //   threads  the 5 most voted Hacker News threads of the last day: the whole article or post,
 //            then the top comments
-//   tech     4 long technical pieces, whole and with their pictures
+//   tech     up to 4 long technical pieces of the last 24 hours, whole and with their pictures
 //
 // An edition is made the first time it is asked for and kept for two weeks, so
 // asking again gives the same one. It is not a library item: a new book in every app each
@@ -129,6 +129,7 @@ function tidy(html, base, { title = '', maxWords = Infinity, pictures = false } 
 /* ----------------------------------------------------------------- the paper */
 
 const writtenDate = day => new Date(`${day}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+const shortDate = time => new Date(time).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' });
 const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const byline = parts => `<p class="by">${parts.filter(Boolean).map(esc).join(' · ')}</p>`;
 const masthead = (name, day, line, part = '') => `<h1 class="masthead">${esc(name)}</h1><p class="date">${esc([writtenDate(day), part].filter(Boolean).join(' · '))}</p><p class="by">${esc(line)}</p>`;
@@ -260,24 +261,31 @@ const cut = (text, max) => text.length <= max ? text : `${text.slice(0, max).rep
 
 /* --------------------------------------------------------------- tech paper */
 
-/** Votes on Hacker News in the last 30 days for what one source published, by article. */
-async function votesFor(feed, now, get) {
+const POPULAR = 'Popular on Hacker News';
+// Hosts that are videos, code, short posts, paid or general news.
+const NOT_POPULAR = /(^|\.)(github\.com|youtube\.com|youtu\.be|x\.com|twitter\.com|arxiv\.org|nytimes\.com|wsj\.com|bloomberg\.com|ft\.com|reuters\.com|theguardian\.com|bbc\.(com|co\.uk)|washingtonpost\.com|wikipedia\.org|reddit\.com|apple\.com)$/;
+/** Hacker News stories of the last two days: votes by article, and the articles worth a look themselves. */
+async function hackerNews(now, get) {
   const votes = new Map();
   try {
-    const host = new URL(feed.site || feed.url).hostname.replace(/^www\./, '');
-    const got = await get(`https://hn.algolia.com/api/v1/search?tags=story&hitsPerPage=100&restrictSearchableAttributes=url&query=${encodeURIComponent(host)}` +
-      `&numericFilters=${encodeURIComponent(`created_at_i>${Math.floor((now - 30 * DAY) / 1000)},points>=5`)}`, { ...PAGE_LIMITS, timeoutMs: 5000 });
-    for (const hit of JSON.parse(got.text).hits) {
-      if (hit.url && hit.points > (votes.get(linkKey(hit.url)) || 0)) votes.set(linkKey(hit.url), hit.points);
-    }
-  } catch { /* the paper is made without them */ }
-  return votes;
+    const got = await get('https://hn.algolia.com/api/v1/search?tags=story&hitsPerPage=1000&attributesToRetrieve=title,url,points,num_comments,created_at_i&attributesToHighlight=' +
+      `&numericFilters=${encodeURIComponent(`created_at_i>${Math.floor((now - 2 * DAY) / 1000)},points>=10`)}`, PAGE_LIMITS);
+    const hits = JSON.parse(got.text).hits.filter(h => h.title && h.points).sort((a, b) => b.points - a.points);
+    for (const hit of hits) if (hit.url && !votes.has(linkKey(hit.url))) votes.set(linkKey(hit.url), hit.points);
+    const today = hits.filter(h => h.created_at_i * 1000 > now - DAY);
+    const threads = new Set(today.filter(h => h.num_comments >= 10).slice(0, THREADS));     // Top Threads takes these
+    const popular = today.filter(h => h.points >= 40 && !threads.has(h) && fetchableUrl(h.url || '') && !NOT_POPULAR.test(hostOf(h.url)) &&
+      !/[([](?:19|20)\d\d[)\]]/.test(h.title) && !NOT_A_PIECE.test(h.title))
+      .map(h => ({ id: h.url, link: h.url, title: h.title, summary: '', published: h.created_at_i * 1000, votes: h.points, source: hostOf(h.url), section: POPULAR }));
+    return { votes, popular };
+  } catch { return { votes, popular: [] }; }          // the paper is made without them
 }
+const hostOf = url => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 
-const PIECES = 4, PER_AREA = 2, TRIES = 18, SEARCH_MS = 15_000;
+const PIECES = 4, TRIES = 40, SEARCH_MS = 15_000;
 const PIECE_WORDS = [800, 8000];    // nothing is ever cut short: a piece that is too long is not chosen
-const AREAS = ['AI', 'Research', 'Software engineering', 'Systems'];
-const NOT_A_PIECE = /\b(podcast|episode|webinar|transcript|weekly|this week|round-?up|links for|link ?blog|hiring|changelog|release notes|sponsors?|ainews|office hours|year in review|in 20\d\d|fragments|join (?:us|our)|job openings?)\b/i;
+const AREAS = ['AI', 'Research', 'Software engineering', 'Systems', POPULAR];
+const NOT_A_PIECE = /^(?:presentation:|news\/)|\b(podcast|episode|webinar|transcript|weekly|this week|round-?up|links for|link ?blog|hiring|changelog|release notes|sponsors?|ainews|office hours|year in review|in 20\d\d|fragments|join (?:us|our)|job openings?)\b/i;
 const PAID = /\b(?:this (?:post|article) is for (?:paid|paying)|continue reading this post|keep reading with a|upgrade to paid|subscribe to (?:read|continue|keep reading))\b/i;
 const isPiece = text => {
   const words = countWords(text);
@@ -285,67 +293,98 @@ const isPiece = text => {
     (text.match(/\b\d{1,2}:\d{2}\b/g) || []).length < 15;       // a talk with time stamps
 };
 const pictureCount = body => (body.raw.match(/<img\b[^>]*\ssrc="(?!data:)/g) || []).length;
-/** The whole piece, or null. Feeds often leave the pictures out, so the page is used unless it lost something. */
-async function wholePiece(item, get) {
+/** When a page says it was published, or 0. */
+export function pageDate(html) {
+  const tag = (html.match(/<(?:meta|time)\b[^>]*>/gi) || []);
+  const value = (list, name) => list.map(t => new RegExp(`\\b${name}\\s*=\\s*["']([^"']+)`, 'i').exec(t)?.[1]).find(Boolean);
+  const dates = [value(tag.filter(t => /article:published_time/i.test(t)), 'content'), /"datePublished"\s*:\s*"([^"]+)"/.exec(html)?.[1],
+    value(tag.filter(t => /^<time/i.test(t)), 'datetime')];
+  return dates.map(d => Date.parse(d || '')).find(t => t > 0) || 0;
+}
+/** 00:00 UTC is a date without a time, so it counts as the end of that day, but never later than now. */
+const latest = (published, now) => published % DAY ? published : Math.max(published, Math.min(published + DAY, now));
+const isToday = (published, now) => published <= now && latest(published, now) > now - DAY;
+
+const TECHNICAL = /\b(?:algorithms?|apis?|arrays?|assembly|asynchronous|bandwidth|benchmarks?|binary|bits?|boolean|bugs?|bytes?|caches?|caching|cli|clusters?|cod(?:e|ebase|ing)|compil(?:e|ed|er|ers|ing)|concurren(?:t|cy)|containers?|cpus?|databases?|datasets?|debug(?:ger|ging)?|deploy(?:ed|ment)?|docker|embeddings?|encod(?:e|ed|ing)|exploits?|filesystem|firmware|floating|functions?|gpus?|hash(?:es|ing)?|html|http|implementation|inference|integers?|interpreter|javascript|json|kernels?|latency|librar(?:y|ies)|linux|llvm|loops?|matri(?:x|ces)|memory|metadata|mutex|neural|opcodes?|optimi[sz](?:er|ation|ations)|packets?|pars(?:e|er|ing)|pointers?|postgres(?:ql)?|processors?|programming|protocols?|python|quer(?:y|ies)|refactor(?:ing)?|registers?|repositor(?:y|ies)|rust|runtime|schemas?|scripts?|servers?|shaders?|source code|sql|stack|strings?|syntax|tensors?|theorems?|threads?|throughput|tokens?|transformers?|types?|typescript|unix|variables?|vectors?|virtual machine|wasm|webassembly)\b/gi;
+/** Hacker News also likes politics, business and games: a piece needs real code or many technical words. */
+export function isTechnical({ text, raw }) {
+  const found = text.match(TECHNICAL) || [], kinds = new Set(found.map(w => w.toLowerCase())).size;
+  const code = (raw.match(/<pre\b/g) || []).length;
+  return kinds >= 12 && found.length / countWords(text) >= (code >= 2 ? 0.01 : 0.02);
+}
+
+/** The whole piece with the date on its page, or null. Feeds often leave the pictures out, so the page is used unless it lost something. */
+async function wholePiece(item, get, dateSuits = () => true) {
   const options = { title: item.title, pictures: true };
   const feed = item.html && tidy(item.html.toString(), item.link, options), own = feed && isPiece(feed.text) ? feed : null;
   const page = await get(item.link, PAGE_LIMITS).catch(() => null);
+  const date = page ? pageDate(page.text) : 0;
+  if (!dateSuits(date)) return null;       // before the page is parsed, which takes the most memory
   const body = page && readablePart(page.text, page.url, options);
-  if (!body || !isPiece(body.text)) return own;
-  return own && (countWords(body.text) < countWords(own.text) * 0.9 || pictureCount(body) < pictureCount(own)) ? own : body;
+  const best = !body || !isPiece(body.text) ||
+    (own && (countWords(body.text) < countWords(own.text) * 0.9 || pictureCount(body) < pictureCount(own))) ? own : body;
+  return best && { ...best, date };
 }
 
+const quietLine = n => `A quiet day: only ${n} good long ${n === 1 ? 'piece' : 'pieces'} came out in the last 24 hours.`;
 /** What a piece is about; some feeds give only a label. */
 const aboutOf = ({ item, body }) => cut(item.summary.length < 60 ? body.text : item.summary, 180);
 
 async function makeTechEdition({ day, used, seen, now, get, getImage }) {
   let reached = 0;
-  const hostOf = url => { try { return new URL(url).hostname; } catch { return ''; } };
   const before = new Map();
   for (const id of used) before.set(hostOf(id), (before.get(hostOf(id)) || 0) + 1);
+  const had = new Set([...used].map(linkKey));
+  const fresh = i => isToday(i.published, now) && !NOT_A_PIECE.test(i.title) && !had.has(linkKey(i.link)) && !seen.has(linkKey(i.link));
   // A few at a time, and each text kept as bytes: a whole feed can be 4 MB.
+  const asked = hackerNews(now, get);
   const found = (await pool(TECH_FEEDS, 4, async feed => {
     try {
-      const votes = votesFor(feed, now, get);
       const got = await get(feed.url, FEED_LIMITS);
       const list = parseFeed(got.text.replace(/^\uFEFF/, '').trimStart(), feed, now);
       reached++;
-      const votesOf = await votes;
-      return list.filter(i => i.published > now - 30 * DAY && i.published < now + DAY && !NOT_A_PIECE.test(i.title) &&
-        !used.has(i.id) && !seen.has(linkKey(i.link))).slice(0, 8)
-        .map(i => ({ ...i, html: i.html && Buffer.from(i.html), votes: votesOf.get(linkKey(i.link)) || 0, source: feed.name, section: feed.category }));
+      return list.filter(fresh).slice(0, 8).map(i => ({ ...i, html: i.html && Buffer.from(i.html), source: feed.name, section: feed.category, extra: feed.extra }));
     } catch { return []; }
   })).flat();
   if (reached * 2 < TECH_FEEDS.length) throw new EditionError('Too few tech sources answered. Try again in a few minutes.');
-  // New pieces first. Votes make up for age (100 votes for about 8 days, 500 for about 14), and
-  // a source that was in the last papers waits its turn (about 4 days for each time).
-  const score = i => -(now - i.published) / (6 * DAY) + 0.4 * Math.log2(1 + i.votes / 10) - (before.get(hostOf(i.link)) || 0) * 0.7;
+  const { votes, popular } = await asked, ours = new Set(found.map(i => linkKey(i.link)));
+  for (const i of found) i.votes = votes.get(linkKey(i.link)) || 0;
+  found.push(...popular.filter(i => fresh(i) && !ours.has(linkKey(i.link))).slice(0, 20));
+  // Votes first, then newer; a host that was in the last papers and an extra source wait their turn.
+  const score = i => 0.4 * Math.log2(1 + i.votes / 10) - 0.3 * (now - latest(i.published, now)) / DAY - 0.7 * (before.get(hostOf(i.link)) || 0) - (i.extra ? 0.6 : 0);
   const waiting = found.sort((a, b) => score(b) - score(a));
+  const suits = ({ item, body }) => {
+    if (item.section !== POPULAR) return !(body.date && body.date < item.published - 3 * DAY);     // else an old piece, sent again
+    if (!isTechnical(body)) return false;
+    item.published = body.date;         // Hacker News only knows when it was posted there
+    return true;
+  };
   const picked = [], spare = [];
   const has = (list, key, value) => list.filter(p => p.item[key] === value).length;
   const started = Date.now();
   let tries = 0;
-  // One piece from each area; a second from the same area only when that gives too few.
-  for (const most of [1, PER_AREA]) {
-    const add = p => (picked.length < PIECES && has(picked, 'section', p.item.section) < most ? picked : spare).push(p);
+  // One piece from each area, then a second, then any; more than one from Hacker News only to reach three.
+  for (const [most, mostPopular, pieces] of [[1, 1, PIECES], [2, 1, PIECES], [PIECES, 1, PIECES], [PIECES, 3, 3]]) {
+    const full = section => has(picked, 'section', section) >= (section === POPULAR ? mostPopular : most);
+    const add = p => (picked.length < pieces && !full(p.item.section) ? picked : spare).push(p);
     spare.splice(0).forEach(add);
-    while (picked.length < PIECES && tries < TRIES && waiting.length && Date.now() - started < SEARCH_MS) {
+    while (picked.length < pieces && tries < TRIES && waiting.length && Date.now() - started < SEARCH_MS) {
       const batch = [];
-      for (let n = 0; n < waiting.length && batch.length < 3;) {
+      // Most from Hacker News turn out to be old, so they do not hold up the sources.
+      for (const popularAtOnce of [1, 3]) for (let n = 0; n < waiting.length && batch.length < 3;) {
         const i = waiting[n];
         if (has(picked, 'source', i.source) || has(spare, 'source', i.source)) waiting.splice(n, 1);
-        else if (has(picked, 'section', i.section) >= most || batch.some(b => b.source === i.source)) n++;
+        else if (full(i.section) || batch.some(b => b.source === i.source) || (i.section === POPULAR && batch.filter(b => b.section === POPULAR).length >= popularAtOnce)) n++;
         else batch.push(...waiting.splice(n, 1));
       }
       if (!batch.length) break;
       tries += batch.length;
-      const bodies = await pool(batch, 2, item => wholePiece(item, get));
-      batch.forEach((item, n) => { if (bodies[n]) add({ item, body: bodies[n] }); });
+      const bodies = await pool(batch, 2, item => wholePiece(item, get, item.section === POPULAR ? date => isToday(date, now) : undefined));
+      batch.forEach((item, n) => { if (bodies[n] && suits({ item, body: bodies[n] })) add({ item, body: bodies[n] }); });
     }
   }
-  picked.push(...spare.slice(0, PIECES - picked.length));
   waiting.length = spare.length = 0;     // frees the other texts before the pictures come
-  if (picked.length < 2) throw new EditionError('The tech sources have too little new to read yet. Try again later.');
+  if (!picked.length) throw new EditionError('No good long tech pieces came out in the last 24 hours. Try again later today.');
   picked.sort((a, b) => AREAS.indexOf(a.item.section) - AREAS.indexOf(b.item.section));
 
   const pictures = [], minutes = picked.map(p => minutesOf(countWords(p.body.text)));
@@ -355,14 +394,15 @@ async function makeTechEdition({ day, used, seen, now, get, getImage }) {
     pictures.push(...whole.files);
     pieces.push({ title: item.title, link: item.link, source: item.source, author: item.author || '', section: item.section,
       published: item.published, votes: item.votes, minutes: minutes[n], summary: aboutOf(picked[n]), html: whole.online });
-    chapters.push({ title: item.title, body: `<h1>${esc(item.title)}</h1>${byline([item.source, item.author !== item.source && item.author, plural(minutes[n], 'minute')])}${whole.html}` +
+    chapters.push({ title: item.title, body: `<h1>${esc(item.title)}</h1>${byline([item.source, item.author !== item.source && item.author, shortDate(item.published), plural(minutes[n], 'minute')])}${whole.html}` +
       `<p class="by">From <a href="${escAttr(item.link)}">${esc(hostOf(item.link))}</a></p>` });
   }
   const total = minutes.reduce((a, b) => a + b, 0);
   let front = masthead('The Tech Read', day, `${plural(picked.length, 'long piece')}, about ${plural(total, 'minute')}. Then it ends.`), section = '';
+  if (picked.length < PIECES) front += `<p class="by">${esc(quietLine(picked.length))}</p>`;
   picked.forEach(({ item }, n) => {
     if (item.section !== section) front += `<p class="section">${esc(section = item.section)}</p>`;
-    front += listed(n + 1, item.title, `${pieces[n].summary} ${item.source}, ${plural(minutes[n], 'minute')}${item.votes >= 10 ? `, ${item.votes} votes on Hacker News` : ''}`);
+    front += listed(n + 1, item.title, `${pieces[n].summary} ${item.source}, ${shortDate(item.published)}, ${plural(minutes[n], 'minute')}${item.votes >= 10 ? `, ${item.votes} votes on Hacker News` : ''}`);
   });
   return { title: `The Tech Read, ${writtenDate(day)}`, author: 'Read', ids: picked.map(p => p.item.id), pictures, pieces,
     chapters: [{ title: 'Front page', body: front }, ...chapters, theEnd('That is all of today’s tech paper.', 'The next one comes tomorrow.')] };
@@ -374,7 +414,7 @@ async function makeTechEdition({ day, used, seen, now, get, getImage }) {
 const linkKey = url => String(url).replace(/^https?:\/\/(?:www\.)?/i, '').replace(/[?#].*$/, '').replace(/\/$/, '').toLowerCase();
 
 // Raised when an edition's contents change, so that the day's kept copy is made again.
-const VERSIONS = { paper: 1, threads: 2, tech: 1 };
+const VERSIONS = { paper: 1, threads: 2, tech: 2 };
 const MAKERS = { paper: makePaperEdition, threads: makeThreadsEdition, tech: makeTechEdition };
 const fileKey = (kind, day, part) => `daily:${kind}:${day}${part ? `:${part}` : ''}`;
 const webKey = day => `daily:tech:${day}:web`;
@@ -391,8 +431,9 @@ export function dailyEdition(...args) {
 }
 /** The tech paper for the web app, which shows it with its own type and opens the pieces as articles. */
 export async function techForWeb(store, files, uid, { day }, deps) {
-  const days = async () => ((await store.kindle(uid)).daily?.tech || []).map(e => e.day);
-  if (!(await days()).includes(day)) {
+  const papers = async () => (await store.kindle(uid)).daily?.tech || [];
+  const version = list => list.find(e => e.day === day)?.v || 1;
+  if (version(await papers()) !== VERSIONS.tech) {
     const made = await dailyEdition(store, files, uid, { edition: 'tech', day }, deps);
     made.stream?.destroy();
     if (made.status !== 200) return { error: made.error };
@@ -401,7 +442,8 @@ export async function techForWeb(store, files, uid, { day }, deps) {
   if (!kept) return { error: 'This tech paper is no longer kept.' };
   const chunks = [];
   for await (const chunk of kept.stream) chunks.push(chunk);
-  return { day, days: await days(), pieces: JSON.parse(Buffer.concat(chunks).toString('utf8')) };
+  const pieces = JSON.parse(Buffer.concat(chunks).toString('utf8')), list = await papers();
+  return { day, days: list.map(e => e.day), pieces, ...(version(list) > 1 && pieces.length < PIECES && { quiet: true }) };
 }
 
 async function oneEdition(store, files, uid, { edition: kind, day, part }, { now = Date.now(), get = fetchText, getImage = fetchPublicImage } = {}) {
@@ -412,12 +454,13 @@ async function oneEdition(store, files, uid, { edition: kind, day, part }, { now
   const state = await store.kindle(uid);
   const made = Array.isArray(state.daily?.[kind]) ? state.daily[kind] : [];
   const same = e => e.day === day && e.part === part;
-  if (made.some(e => same(e) && (e.v || 1) === VERSIONS[kind])) {
+  // Two days covers every time zone; older days can be read again but not made.
+  const canMake = Math.abs(at - now) <= 2 * DAY;
+  if (made.some(e => same(e) && (!canMake || (e.v || 1) === VERSIONS[kind]))) {
     const kept = await files.read(uid, fileKey(kind, day, part));
     if (kept) return { status: 200, stream: kept.stream, size: kept.size };
   }
-  // Two days covers every time zone; older days can be read again but not made.
-  if (Math.abs(at - now) > 2 * DAY) return { status: 404, error: 'There is no edition for that day. Check the date on the Kindle.' };
+  if (!canMake) return { status: 404, error: 'There is no edition for that day. Check the date on the Kindle.' };
   let edition;
   try {
     const used = new Set(made.filter(e => !same(e)).flatMap(e => e.ids));

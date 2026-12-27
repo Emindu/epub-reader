@@ -7,7 +7,7 @@ export interface TechPiece {
   title: string; link: string; source: string; author: string; section: string;
   published: number; votes: number; minutes: number; summary: string; html: string;
 }
-export interface TechPaper { day: string; days: string[]; pieces: TechPiece[] }
+export interface TechPaper { day: string; days: string[]; pieces: TechPiece[]; quiet?: boolean }
 
 const DAYS_KEY = 'read.news.tech.days';
 const KEPT = 14;
@@ -43,8 +43,10 @@ export function initTechRead(options: {
     b.type = 'button'; b.addEventListener('click', action);
     return b;
   };
+  /** The day a piece came out. 00:00 UTC is a date without a time, the same everywhere. */
+  const cameOut = (time: number) => new Date(time).toLocaleDateString(undefined, { day: 'numeric', month: 'long', ...(time % 86400_000 ? {} : { timeZone: 'UTC' }) });
   const day = () => chosen || paperDay();
-  const nameOf = (account: string, of: string) => `tech-${account}-${of}`;
+  const nameOf = (account: string, of: string) => `tech2-${account}-${of}`;       // tech- were made before the 24-hour limit
   const itemOf = (p: TechPiece): NewsItem => ({ id: p.link, feedId: 'tech', title: p.title, link: p.link, summary: p.summary,
     published: p.published, fetchedAt: Date.now(), html: p.html, author: p.author || p.source });
 
@@ -55,7 +57,7 @@ export function initTechRead(options: {
     title.append(press('paper-open', p.title, () => { options.open(itemOf(p)); render(); }));
     node.append(make('p', 'paper-section', p.section), title);
     if (p.summary) node.append(make('p', 'paper-text', p.summary));
-    node.append(make('p', 'paper-meta', `${done ? 'Read. ' : ''}${p.source}, ${p.minutes} min${p.votes >= 10 ? `, ${p.votes} votes on Hacker News` : ''}`),
+    node.append(make('p', 'paper-meta', `${done ? 'Read. ' : ''}${p.source}, ${cameOut(p.published)}, ${p.minutes} min${p.votes >= 10 ? `, ${p.votes} votes on Hacker News` : ''}`),
       options.keepButton(itemOf(p)));
     return node;
   };
@@ -70,7 +72,7 @@ export function initTechRead(options: {
     const shown = paper?.day === day() && owner === account ? paper : null;
     const minutes = shown?.pieces.reduce((sum, p) => sum + p.minutes, 0);
     dateline.replaceChildren(...[dayDate(day()).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
-      shown ? `${shown.pieces.length} long pieces, about ${minutes} minutes` : ''].filter(Boolean).map(t => make('span', '', t)));
+      shown ? `${shown.pieces.length} long ${shown.pieces.length === 1 ? 'piece' : 'pieces'}, about ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}` : ''].filter(Boolean).map(t => make('span', '', t)));
     const days = [...new Set([paperDay(), ...(owner === account ? paper?.days || [] : [])])].sort().reverse();
     earlier.hidden = days.length < 2;
     earlier.replaceChildren(...days.map(d => {
@@ -92,7 +94,8 @@ export function initTechRead(options: {
     const today = shown.day === paperDay();
     end.append(make('p', 'paper-title', !today ? 'That was the whole paper' : shown.pieces.every(p => options.isRead(p.link)) ? 'You have read the whole paper' : 'That is all of today’s tech paper'));
     if (today) end.append(make('p', 'paper-meta', 'The next one comes tomorrow.'));
-    sheet.replaceChildren(top, end);
+    const quiet = shown.quiet ? [make('p', 'paper-meta tech-quiet', `A quiet day: only ${shown.pieces.length} good long ${shown.pieces.length === 1 ? 'piece' : 'pieces'} came out in the last 24 hours.`)] : [];
+    sheet.replaceChildren(...quiet, top, end);
   }
 
   async function get(): Promise<void> {
