@@ -52,6 +52,17 @@ export async function blobGet(key: string): Promise<Uint8Array | null> {
   return value ?? null;
 }
 
+/** Every value whose key starts with `prefix`, by key. */
+export async function blobGetPrefix(prefix: string): Promise<Map<string, Uint8Array>> {
+  const range = IDBKeyRange.bound(prefix, prefix + '\uffff');
+  let keys!: IDBRequest<IDBValidKey[]>;
+  const values = await run<Uint8Array[]>('readonly', store => {
+    keys = store.getAllKeys(range);
+    return store.getAll(range);
+  });
+  return new Map(keys.result.map((key, i) => [String(key), values[i]]));
+}
+
 export async function blobHas(key: string): Promise<boolean> {
   const count = await run<number>('readonly', store => store.count(key));
   return count > 0;

@@ -294,8 +294,10 @@ function saveLibraryRecords(): void {
   for (const b of library) {
     const c = b.coverDataUrl ?? null;
     if (coversWritten.get(b.id) === c) continue;
-    if (c) localStorage.setItem(KEY_COVER(b.id), c); else localStorage.removeItem(KEY_COVER(b.id));
     coversWritten.set(b.id, c);
+    // A cover is only decoration: failing to keep one must not stop the book from being saved or opened.
+    try { if (c) localStorage.setItem(KEY_COVER(b.id), c); else localStorage.removeItem(KEY_COVER(b.id)); }
+    catch (err) { console.warn(`Could not keep the cover of "${b.title}":`, err); }
   }
   save(KEY_LIBRARY, library.map(b => b.coverDataUrl ? { ...b, coverDataUrl: null } : b));
 }

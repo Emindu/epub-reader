@@ -5,7 +5,7 @@ import { articleLink, bookmarklet, shareUrl, type ArticleLink } from './article-
 import {openArticleStudy} from './article-study';
 import {styleArticle} from './article';
 import ePub, { Book, Rendition, Location, NavItem } from 'epubjs';
-import { blobDelete, blobGet, blobPut, requestPersistentStorage } from './platform/storage';
+import { blobDelete, blobGet, blobGetPrefix, blobPut, requestPersistentStorage } from './platform/storage';
 import { pickFile, readClipboardText, openExternal } from './platform/files';
 import {
   PROVIDER_PRESETS, DEFAULT_MAX_CONTEXT_TOKENS, ByokConfig, KeyStore, SourceSection, Source as ChatSource,
@@ -210,9 +210,26 @@ const load = <T>(k: string, fallback: T): T => {
 let syncWriting = false;
 // Created in the Sync section; declared here because save() runs during start-up.
 let sync: Sync | null = null;
+let storageFullAt = 0;
+/** localStorage holds only ~5 MB. When it is full, drop the saved EPUB page maps
+    (rebuilt the next time each book opens) and try again before giving up. */
+function writeLocal(k: string, text: string): void {
+  try { localStorage.setItem(k, text); return; }
+  catch { /* full: make room below */ }
+  for (const key of Object.keys(localStorage)) if (key.startsWith('read.locations.')) localStorage.removeItem(key);
+  try { localStorage.setItem(k, text); }
+  catch (err) {
+    if (Date.now() - storageFullAt > 60_000) {
+      storageFullAt = Date.now();
+      // After the caller's own message, and never while the module is still starting.
+      window.setTimeout(() => toast("This browser's storage for Read is full. Recent changes may not be kept.", 6500));
+    }
+    throw err;
+  }
+}
 const save = (k: string, v: unknown) => {
   const encoded = JSON.stringify(v);
-  localStorage.setItem(k, encoded);
+  writeLocal(k, encoded);
   if (k === KEY_LIBRARY) librarySnapshot = encoded;
   if (syncWriting || !sync) return;
   // Notes and words go out within seconds; progress and journal time change
@@ -234,16 +251,59 @@ if (['light', 'sepia', 'dark'].includes(settings.theme as any)) {
 let library: BookRecord[] = load<BookRecord[]>(KEY_LIBRARY, []);
 let librarySnapshot = localStorage.getItem(KEY_LIBRARY);
 
-/* Covers live one per key, written only when they change. Inside read.library they
-   made every progress save rewrite ~0.5 MB, and WebKit's storage log grew by that
-   much each time (it reached ~1 GB on an iPhone). */
-const KEY_COVER = (id: string) => `read.cover.${id}`;
+/* Covers live in IndexedDB beside the books, one per key, written only when they
+   change. They used to be in localStorage (read.cover.<id>), where a few large ones
+   filled its ~5 MB and then nothing else could be saved. */
+const OLD_COVER = 'read.cover.';
+const coverKey = (id: string) => `covers/${id}`;
 const coversWritten = new Map<string, string | null>();
 for (const b of library) {
-  if (b.coverDataUrl) continue;            // older format: still inline, moved out on the next save
-  const c = localStorage.getItem(KEY_COVER(b.id));
-  if (c) b.coverDataUrl = c;
-  coversWritten.set(b.id, c);
+  if (b.coverDataUrl) continue;            // oldest format: still inline, moved out on the next save
+  const c = localStorage.getItem(OLD_COVER + b.id);
+  if (!c) continue;
+  b.coverDataUrl = c;
+  coversWritten.set(b.id, c);              // moveOldCovers() takes it from here
+}
+
+/** Fill in the covers kept in IndexedDB. */
+async function loadCovers(): Promise<void> {
+  const stored = await blobGetPrefix('covers/');
+  const decoder = new TextDecoder();
+  for (const b of library) {
+    const bytes = b.coverDataUrl ? undefined : stored.get(coverKey(b.id));
+    if (!bytes) continue;
+    b.coverDataUrl = decoder.decode(bytes);
+    coversWritten.set(b.id, b.coverDataUrl);
+  }
+}
+
+/** Move covers out of localStorage. Each one is removed there only once its copy has been read back. */
+async function moveOldCovers(): Promise<void> {
+  for (const key of Object.keys(localStorage).filter(k => k.startsWith(OLD_COVER))) {
+    const cover = localStorage.getItem(key);
+    if (!cover) continue;
+    const id = key.slice(OLD_COVER.length), target = coverKey(id);
+    await blobPut(target, new TextEncoder().encode(cover));
+    const copy = await blobGet(target);
+    if (!copy || new TextDecoder().decode(copy) !== cover) throw Error('A cover was not copied');
+    localStorage.removeItem(key);
+    // Its book may have been removed meanwhile. Another tab moving the same cover is fine.
+    if (!library.some(b => b.id === id) && !(localStorage.getItem(KEY_LIBRARY) || '').includes(id)) await blobDelete(target);
+  }
+}
+
+/** A book another tab just added: its cover may still be on its way into IndexedDB. */
+async function loadSharedCover(b: BookRecord): Promise<void> {
+  for (const wait of [0, 1500]) {
+    await new Promise(resolve => setTimeout(resolve, wait));
+    const bytes = await blobGet(coverKey(b.id));
+    if (!bytes) continue;
+    if (b.coverDataUrl || !library.includes(b)) return;
+    b.coverDataUrl = new TextDecoder().decode(bytes);
+    coversWritten.set(b.id, b.coverDataUrl);
+    if (el.html.dataset.screen === 'library') renderLibrary();
+    return;
+  }
 }
 // Bookmarklets and share targets open separate tabs. Merge changes against
 // the last snapshot before writing, even if the storage event hasn't arrived.
@@ -265,9 +325,8 @@ function refreshSharedLibrary(): boolean {
     const old = before.get(incoming.id);
     const local = records.get(incoming.id);
     if (!local && !old) {
-      incoming.coverDataUrl ||= localStorage.getItem(KEY_COVER(incoming.id));
-      coversWritten.set(incoming.id,incoming.coverDataUrl || null);
       library.push(incoming);
+      if (!incoming.coverDataUrl) void loadSharedCover(incoming).catch(() => {});
     } else if (local && old) {
       for (const field of new Set([...Object.keys(old),...Object.keys(incoming)] as (keyof BookRecord)[])) {
         if (field === 'coverDataUrl' || local[field] !== old[field]) continue;
@@ -284,16 +343,23 @@ function refreshSharedLibrary(): boolean {
 function saveLibraryRecords(): void {
   refreshSharedLibrary();
   for (const b of library) {
-    const c = b.coverDataUrl ?? null;
-    if (coversWritten.get(b.id) === c) continue;
-    if (c) localStorage.setItem(KEY_COVER(b.id), c); else localStorage.removeItem(KEY_COVER(b.id));
+    const c = b.coverDataUrl;
+    if (!c || coversWritten.get(b.id) === c) continue;
     coversWritten.set(b.id, c);
+    // A cover is only decoration: failing to keep one must not stop anything else.
+    void blobPut(coverKey(b.id), new TextEncoder().encode(c))
+      .catch(err => console.warn(`Could not keep the cover of "${b.title}":`, err));
   }
   save(KEY_LIBRARY, library.map(b => b.coverDataUrl ? { ...b, coverDataUrl: null } : b));
 }
 
 const persistSettings = () => save(KEY_SETTINGS, settings);
-const persistLibrary = () => saveLibraryRecords();
+/** For progress and other small changes: full storage must not stop the book from opening or
+    turning pages. Code that adds books calls saveLibraryRecords() and handles the failure. */
+const persistLibrary = () => {
+  try { saveLibraryRecords(); }
+  catch (err) { console.warn('Could not save the library list:', err); }
+};
 
 const KEY_STATS = 'read.stats';
 let stats = load<ReadingStats>(KEY_STATS, {
@@ -833,11 +899,11 @@ function requestReflow(): void {
    Toast
    ============================================================ */
 let toastTimer: number | undefined;
-function toast(message: string) {
+function toast(message: string, ms = 1800) {
   el.toast.textContent = message;
   el.toast.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => { el.toast.hidden = true; }, 1800);
+  toastTimer = window.setTimeout(() => { el.toast.hidden = true; }, ms);
 }
 
 /* ============================================================
@@ -1619,7 +1685,8 @@ function removeBook(id: string, quiet = false) {
   localStorage.removeItem(KEY_MARKS(id));
   localStorage.removeItem(KEY_LOCATIONS(id));
   localStorage.removeItem(KEY_VOCAB(id));
-  localStorage.removeItem(KEY_COVER(id));
+  localStorage.removeItem(OLD_COVER + id);
+  void blobDelete(coverKey(id)).catch(() => {});
   coversWritten.delete(id);
   thumbnails.delete(id);
   void blobDelete(thumbnailKey(id)).catch(() => {});
@@ -1772,7 +1839,7 @@ async function importBook() {
       author = (meta.creator as unknown as string) || '';
       try {
         const coverUrl = await tempBook.coverUrl();
-        if (coverUrl) coverDataUrl = await urlToDataUrl(coverUrl);
+        if (coverUrl) coverDataUrl = await shrinkCover(await urlToDataUrl(coverUrl));
       } catch { /* no cover */ }
       tempBook.destroy();
     } else if (format === 'pdf') {
@@ -1832,8 +1899,18 @@ async function importBook() {
       format,
     };
     library.push(record);
-    persistLibrary();
-    sync?.noteChanged(4000);
+    try {
+      saveLibraryRecords();
+      sync?.noteChanged(4000);
+    } catch (err) {
+      // Still open it, but don't leave a book in the list that is gone after a reload:
+      // sync would then take that for a removal.
+      console.warn('Could not add the book to the library:', err);
+      library = library.filter(b => b !== record);
+      coversWritten.delete(id);
+      void blobDelete(key).catch(() => {});
+      void blobDelete(coverKey(id)).catch(() => {});
+    }
 
     await openReader(record, fileData.buffer);
   } catch (err) {
@@ -2199,7 +2276,7 @@ async function saveArticleFromUrl(rawUrl: string, preview?: NewsItem, link?: Art
     record.storedRelPath = key;
 
     library.push(record);
-    persistLibrary();
+    saveLibraryRecords();
     sync?.noteChanged(4000);
 
     setUrlImportBusy(false);
@@ -2236,7 +2313,7 @@ async function savePastedArticle(title: string, markdown: string): Promise<void>
     addedAt: now, updatedAt: now, format: 'md', sourceUrl: url, contentKey: articleKey(url),
   };
   library.push(record);
-  persistLibrary();
+  saveLibraryRecords();
   sync?.noteChanged(4000);
   void openFromLibrary(record);
   toast('Saved to Articles');
@@ -2275,6 +2352,26 @@ function repairColliding(): void {
   if (changed) persistLibrary();
 }
 repairColliding();
+
+/** Re-encode a large cover as a small JPEG; the library never shows one bigger than this. */
+async function shrinkCover(dataUrl: string): Promise<string> {
+  if (dataUrl.length < 40_000) return dataUrl;
+  try {
+    const img = new Image();
+    img.src = dataUrl;
+    await img.decode();
+    const scale = Math.min(1, 540 / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const out = canvas.toDataURL('image/jpeg', 0.84);
+    return out.length < dataUrl.length ? out : dataUrl;
+  } catch { return dataUrl; }
+}
 
 async function urlToDataUrl(url: string): Promise<string> {
   const blob = await fetch(url).then(r => r.blob());
@@ -10713,7 +10810,7 @@ function wire() {
       record.addedAt = record.updatedAt = Date.now();
       record.contentKey = articleKey(record.sourceUrl!);
       library.push(record);
-      persistLibrary();
+      saveLibraryRecords();
       if (currentBookRecord === record) journalActivity?.start(record.id);
       sync?.noteChanged(4000);
       newsPreview = undefined;
@@ -11477,7 +11574,8 @@ function applySyncChanges(changes: SyncChange[]): void {
   try {
     for (const [id, m] of marks) save(KEY_MARKS(id), m);
     for (const [id, v] of vocab) save(KEY_VOCAB(id), v);
-    if (libraryChanged) persistLibrary();
+    // Must throw when it can't be stored, so sync asks for these changes again.
+    if (libraryChanged) saveLibraryRecords();
     if (journalChanged) persistJournalNow();
     if (remoteChanged) { try { save(KEY_JOURNAL_REMOTE+'.'+journalOwner, journalRemote); otherActivity.save(); } catch { /* storage full */ } }
     if (textChanged) { try { save(KEY_JOURNAL_TEXT_REMOTE, readTextRemote); } catch { /* storage full: shown next time it fits */ } }
@@ -11842,7 +11940,17 @@ function boot() {
   window.setTimeout(() => { void backfillContentKeys(); }, 3000);
 }
 
-boot();
+// Covers come first: sync sends small ones along, so it must not start without them.
+// The wait is bounded in case the browser is slow to open its database.
+let booted = false;
+const coversLoaded = loadCovers()
+  .catch(err => console.warn('Could not load covers:', err))
+  .then(() => { if (booted && el.html.dataset.screen === 'library') renderLibrary(); });
+void Promise.race([coversLoaded, new Promise(resolve => setTimeout(resolve, 2000))]).then(() => {
+  booted = true;
+  boot();
+  void moveOldCovers().catch(err => console.warn('Could not move covers out of localStorage:', err));
+});
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
