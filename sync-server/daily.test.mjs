@@ -2,9 +2,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {unzipSync,strFromU8} from 'fflate';
 import {parseDocument} from 'htmlparser2';
-import {dailyEdition,cleanNewsChoices,readablePart} from './daily.mjs';
+import {dailyEdition,techForWeb,cleanNewsChoices,readablePart} from './daily.mjs';
 import {deviceDownload,manageKindle} from './kindle.mjs';
 import {DEFAULT_FEEDS,parseFeed} from './news-feeds.mjs';
+import {TECH_FEEDS} from './tech-feeds.mjs';
 import {makePaper} from './paper.mjs';
 import {MemoryStore} from './store.mjs';
 import {MemoryFiles} from './files.mjs';
@@ -58,6 +59,7 @@ test('sources and picking rules match the web app',()=>{
     const mine=makePaper({items,feeds:DEFAULT_FEEDS,used,now});
     assert.equal(mine.stories.length,7);
     assert.deepEqual(mine,appPaper({items,feeds:DEFAULT_FEEDS,used,now}));
+    assert.deepEqual(makePaper({items,feeds:DEFAULT_FEEDS,used,now,count:5}),appPaper({items,feeds:DEFAULT_FEEDS,used,now,count:5}));
   }
 });
 
@@ -104,6 +106,30 @@ test('the paper is one e-book with full stories, a long read and an end',async()
   assert.ok(state[0].ids.length&&state[0].ids.every(id=>!before.has(id)));
 });
 
+test('three papers a day: shorter, no story twice, the long read in the evening',async()=>{
+  const {store,files}=setup(),{get,asked}=web(),seen=new Set(),sizes={};
+  for(const part of ['morning','afternoon','evening']){
+    const made=await dailyEdition(store,files,'u',{edition:'paper',day,part},{now,get});
+    assert.equal(made.status,200);
+    const book=await open(made),parts=Object.keys(book).filter(n=>/part-\d+/.test(n));
+    sizes[part]=parts.length-2;
+    assert.match(book['OEBPS/part-0.xhtml'],new RegExp('· '+part,'i'));
+    assert.match(book['OEBPS/content.opf'],new RegExp('The Daily Read, '+part,'i'));
+    assert.match(book['OEBPS/part-'+(parts.length-1)+'.xhtml'],new RegExp('this '+part+'’s paper'));
+    assert.equal(/one long read/.test(book['OEBPS/part-0.xhtml']),part==='evening');
+    const [{ids}]=(await store.kindle('u')).daily.paper;
+    for(const id of ids){assert.ok(!seen.has(id),id);seen.add(id);}
+  }
+  assert.deepEqual(sizes,{morning:6,afternoon:5,evening:6});
+  const state=(await store.kindle('u')).daily.paper;
+  assert.deepEqual(state.map(e=>e.part),['evening','afternoon','morning']);
+  const count=asked.length;
+  assert.ok((await dailyEdition(store,files,'u',{edition:'paper',day,part:'morning'},{now,get})).stream);
+  assert.equal(asked.length,count,'an earlier paper of the day is kept');
+  for(const bad of [{edition:'paper',day,part:'night'},{edition:'paper',day,part:'toString'},{edition:'threads',day,part:'morning'}])
+    assert.equal((await dailyEdition(store,files,'u',bad,{now,get})).status,400);
+});
+
 test('a story that cannot be fetched keeps its summary and says so',async()=>{
   const {store,files}=setup(),{get}=web({down:u=>/\.test\/\d$/.test(u)});
   const book=await open(await dailyEdition(store,files,'u',{edition:'paper',day},{now,get}));
@@ -115,16 +141,18 @@ test('a story that cannot be fetched keeps its summary and says so',async()=>{
 test('threads: five most voted, ranked comments, first reply, and an end',async()=>{
   const {store,files}=setup(),{get,asked}=web();
   const book=await open(await dailyEdition(store,files,'u',{edition:'threads',day},{now,get}));
-  assert.equal(Object.keys(book).filter(n=>/part-\d+/.test(n)).length,7);
-  const first=book['OEBPS/part-1.xhtml'],second=book['OEBPS/part-2.xhtml'];
+  assert.equal(Object.keys(book).filter(n=>/part-\d+/.test(n)).length,12);
+  const first=book['OEBPS/part-1.xhtml'],article=book['OEBPS/part-3.xhtml'],second=book['OEBPS/part-4.xhtml'];
   assert.match(first,/Thread 13 &lt;b&gt;/);assert.match(first,/Ask text here/);
-  assert.match(second,/How the article opens/);
+  assert.ok(article.includes('para 0 of')&&article.includes('para 5 of')&&!article.includes('…'),'the whole article is there');
+  assert.match(article,/href="part-4\.xhtml">Go to the best comments/);
+  assert.match(book['OEBPS/part-0.xhtml'],/href="part-9\.xhtml"/);
   assert.equal((second.match(/class="comment"/g)||[]).length,6);
   assert.equal((second.match(/class="reply"/g)||[]).length,5,'a deleted reply is left out');
   assert.ok(!/Thanks!|user101200<|user101201</.test(second),'short and dead comments are skipped');
   assert.ok(second.indexOf('user101202<')<second.indexOf('user101204<'));
   assert.match(second,/<a href="https:\/\/x\.test\/">/);
-  assert.match(book['OEBPS/part-6.xhtml'],/no more to scroll/);
+  assert.match(book['OEBPS/part-11.xhtml'],/no more to scroll/);
   const query=decodeURIComponent(asked[0]);
   assert.ok(query.includes(`created_at_i>${Math.floor((now-86400000)/1000)},num_comments>=10`));
   await dailyEdition(store,files,'u',{edition:'threads',day:dayOf(now+86400000)},{now,get});
@@ -142,6 +170,18 @@ test('failures are explained, not kept, and can be retried',async()=>{
   for(const body of [{edition:'x',day},{edition:'constructor',day},{edition:'paper'},{edition:'paper',day:'../x'}])
     assert.equal((await dailyEdition(store,files,'u',body)).status,400);
   assert.equal((await dailyEdition(store,files,'u',{edition:'paper',day:'2020-01-01'})).status,404);
+});
+
+test('threads kept from before the full text are made again, with the same threads',async()=>{
+  const {store,files}=setup(),{get}=web({down:u=>u==='https://site12.test/a'});
+  await files.write('u','daily:threads:'+day,Buffer.from('old'),'t');
+  await store.kindle('u',s=>({...s,daily:{threads:[{day,ids:['1013','1012']}]}}));
+  const book=await open(await dailyEdition(store,files,'u',{edition:'threads',day},{now,get}));
+  assert.match(book['OEBPS/part-1.xhtml'],/Thread 13/);
+  assert.match(book['OEBPS/part-3.xhtml'],/The article could not be fetched\. It is at <a href="https:\/\/site12\.test\/a"/);
+  const kept=(await store.kindle('u')).daily.threads;
+  assert.equal(kept.length,1);
+  assert.equal((await files.read('u','daily:threads:'+day)).size>100,true);
 });
 
 test('two weeks are kept',async()=>{
@@ -202,12 +242,140 @@ test('leftovers go, long stories are shortened, paid previews are labelled',asyn
 test('a thread about a post on X shows the post',async()=>{
   const {store,files}=setup(),site=web();
   const get=async url=>{
-    if(url==='https://api.fxtwitter.com/status/77')return {url,text:JSON.stringify({tweet:{text:'The post itself <3'}})};
+    if(url==='https://api.fxtwitter.com/status/77')return {url,text:JSON.stringify({tweet:{text:'The post itself <3\n\nIts second line',article:{content:{blocks:[{text:'Long part'},null]}},quote:{text:'Quoted',author:{name:'Q'}}}})};
     const got=await site.get(url);
     return url.startsWith('https://hn.')?{...got,text:got.text.replace('https://site12.test/a','https://x.com/someone/status/77')}:got;
   };
   const book=await open(await dailyEdition(store,files,'u',{edition:'threads',day},{now,get}));
-  assert.match(book['OEBPS/part-2.xhtml'],/<h2>The post<\/h2><p>The post itself &lt;3<\/p>/);
+  assert.match(book['OEBPS/part-3.xhtml'],/<p>The post itself &lt;3<\/p><p>Its second line<\/p><p>Long part<\/p><blockquote>.*Quoted/);
+});
+
+test('tech paper: whole pieces with pictures, spread over areas, shared with no other edition',async()=>{
+  const {store,files}=setup(),asked=[];
+  const png=Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),Buffer.alloc(900)]);
+  const piece=(n,extra='')=>`<html><body><article><h1>Head</h1>${Array.from({length:n/100},(_,i)=>`<p>${words(100,'deep')} para${i}.</p>`).join('')}<figure><img src="/d.png" alt="Diagram"/></figure><img src="https://t.test/gone.png" alt="Lost"/><figure><pre>let x = 1 &lt; 2;</pre></figure>${extra}</article></body></html>`;
+  const get=async url=>{
+    asked.push(url);
+    const feed=TECH_FEEDS.find(f=>f.url===url);
+    if(feed)return {url,text:feedXml(feed,3).replace(/Harbour crane arrives (?=willison)/,'Weekly links ').replace(/<link>[^<]*\/2</,'<link>https://site12.test/a<')};
+    if(/ronacher/.test(url))return {url,text:piece(300)};
+    if(/evans/.test(url))return {url,text:piece(9000)};
+    if(/prageng/.test(url))return {url,text:piece(1000,'<p>This post is for paid subscribers</p>')};
+    return {url,text:piece(1200)};
+  };
+  const getImage=async url=>url.endsWith('/d.png')?{bytes:png,type:{ext:'png',mime:'image/png'}}:null;
+  await store.kindle('u',s=>({...s,daily:{threads:[{day,v:2,ids:['1'],links:['http://www.site12.test/a/?x=1']}],paper:[{day,ids:['https://aheadai.test/0']}]}}));
+  const made=await dailyEdition(store,files,'u',{edition:'tech',day},{now,get,getImage});
+  assert.equal(made.status,200,made.error);
+  const raw=unzipSync(new Uint8Array(made.body)),book=Object.fromEntries(Object.entries(raw).map(([k,v])=>[k,strFromU8(v)]));
+  assert.equal(Object.keys(book).filter(n=>/part-\d+/.test(n)).length,6);
+  assert.equal(Object.keys(raw).filter(n=>/images\/p\d-1\.png$/.test(n)).length,4);
+  assert.match(book['OEBPS/content.opf'],/href="images\/p1-1\.png" media-type="image\/png"/);
+  const one=book['OEBPS/part-1.xhtml'];
+  assert.ok(one.includes('para0.')&&one.includes('para11.')&&!one.includes('Shortened'),'nothing is cut');
+  assert.match(one,/<img src="images\/p1-1\.png" alt="Diagram"\/>/);
+  assert.match(one,/\[Picture: Lost\]/);assert.match(one,/<pre>let x = 1 &lt; 2;<\/pre>/);
+  assert.match(book['OEBPS/part-0.xhtml'],/4 long pieces, about \d+ minutes/);
+  assert.match(book['OEBPS/part-5.xhtml'],/today’s tech paper/);
+  for(const n of Object.keys(book).filter(n=>/xhtml|opf|ncx/.test(n)))assert.ok(!/undefined|NaN|"@|<script/.test(book[n]),n);
+  const [{ids}]=(await store.kindle('u')).daily.tech;
+  assert.equal(new Set(ids.map(i=>new URL(i).hostname)).size,4,'one piece from each source');
+  const area=id=>TECH_FEEDS.find(f=>id.includes('//'+f.id+'.')).category;
+  for(const a of new Set(ids.map(area)))assert.ok(ids.filter(i=>area(i)===a).length<=2);
+  assert.ok(!ids.some(i=>/site12|aheadai\.test\/0|willison\.test\/0|ronacher|evans|prageng/.test(i)),ids.join());
+  // The next day has other pieces, and the news paper leaves out what the tech paper had.
+  await dailyEdition(store,files,'u',{edition:'tech',day:dayOf(now+86400000)},{now,get,getImage});
+  const [next]=(await store.kindle('u')).daily.tech;
+  assert.ok(next.ids.every(i=>!ids.includes(i)));
+  const {get:news}=web(),all=DEFAULT_FEEDS.filter(f=>f.category==='Tech & AI').flatMap(f=>[0,1,2,3,4].map(i=>`https://${f.id}.test/${i}`));
+  await store.kindle('u',s=>({...s,daily:{tech:[{day,ids:all}]}}));
+  await dailyEdition(store,files,'u',{edition:'paper',day,part:'morning'},{now,get:news});
+  const [paper]=(await store.kindle('u')).daily.paper;
+  assert.ok(paper.ids.length===6&&!paper.ids.some(i=>all.includes(i)));
+  assert.equal((await dailyEdition(new MemoryStore(),files,'v',{edition:'tech',day},{now,get:async()=>null,getImage})).status,503);
+});
+
+test('tech paper: votes lift an older piece, and the web app gets the same paper',async()=>{
+  const {store,files}=setup();
+  const text=`<html><body><article>${Array.from({length:12},(_,i)=>`<p>${words(100,'deep')} para${i}.</p>`).join('')}<img src="/d.png" alt="Diagram"/></article></body></html>`;
+  let made=0;
+  const get=async url=>{
+    if(url.startsWith('https://hn.algolia.com/'))
+      return /lucumr\.pocoo\.org/.test(url)?{url,text:JSON.stringify({hits:[{url:'http://www.ronacher.test/2/?ref=x',points:400},{points:9}]})}:null;
+    const feed=TECH_FEEDS.find(f=>f.url===url);
+    if(feed){made++;return {url,text:feedXml(feed,3)};}
+    return {url,text};
+  };
+  const getImage=async()=>null,deps={now,get,getImage};
+  const paper=await manageTech();
+  assert.equal(paper.pieces.length,4);
+  const voted=paper.pieces.find(p=>p.section==='Software engineering');
+  assert.deepEqual([voted.link,voted.votes],['https://ronacher.test/2',400]);
+  assert.match(voted.html,/<img src="https:\/\/ronacher\.test\/d\.png" alt="Diagram"\/>/);
+  assert.ok(voted.html.includes('para11.')&&voted.minutes>0&&voted.summary);
+  assert.deepEqual(paper.days,[day]);
+  const count=made,[again,book]=await Promise.all([manageTech(),dailyEdition(store,files,'u',{edition:'tech',day},deps)]);
+  assert.deepEqual(again,paper);assert.equal(made,count,'made once for both');
+  assert.match((await open(book))['OEBPS/part-0.xhtml'],/400 votes on Hacker News/);
+  assert.ok((await techForWeb(store,files,'u',{day:'2020-01-01'},deps)).error);
+  function manageTech(){return techForWeb(store,files,'u',{day},deps);}
+});
+
+test('separators, empty paragraphs and "View post on X" with an arrow go; code and tables stay',()=>{
+  const p=`<p>${words(80,'a')}</p>`;
+  const {html}=readablePart(`<html><body><article>${p}<p>View post on X ↗</p><p>~ ~ ~</p><div>* * *</div><p>—–—</p><p> &nbsp;</p><p><br/></p><pre><span>--</span> x</pre><table><tr><td><p>--</p></td><td>1</td></tr></table><p>- one</p>${p}</article></body></html>`,'https://a.test/',{});
+  assert.ok(!/View post|~|\*|—|<p>(?:\s|<br\/>)*<\/p>/.test(html),html);
+  assert.match(html,/<pre><span>--<\/span> x<\/pre>/);assert.match(html,/<td><p>--<\/p><\/td>/);assert.match(html,/- one/);
+});
+
+test('pictures in a "media" wrapper or loaded late are kept, cards and menus are not',()=>{
+  const p=Array.from({length:4},()=>`<p>${words(80,'a')}</p>`).join('');
+  const card=n=>`<div class="media"><a href="/${n}"><img src="/card${n}.png"/><h3>Other ${n}</h3></a></div>`;
+  const html=`<html><body><nav><div class="media"><img src="/menu.png"/></div></nav><article>${p}<div class="media"><div class="media-item"><picture><img src="/a.png" alt="A"/></picture></div></div>${p}<div class="media"><img src="data:image/gif;base64,AAAA" data-src="/late.png" alt="B"/></div>${p}<div class="media"><img srcset="/s.png 400w, /l.png 800w" alt="C"/></div>${p}<div class="media author"><div><img src="/face.png"/></div><div>By Someone</div></div><div class="related media">${card(1)}${card(2)}${card(3)}</div></article></body></html>`;
+  const got=readablePart(html,'https://a.test/',{pictures:true}).raw;
+  for(const name of ['a','late','l'])assert.ok(got.includes(`src="https://a.test/${name}.png"`)||got.includes(`src="/${name}.png"`),name+got.replace(/<p>.*?<\/p>/g,''));
+  assert.ok(!/menu|face|card/.test(got));
+  assert.ok(!/<img/.test(readablePart(html,'https://a.test/',{}).html),'other papers still have no pictures');
+});
+
+test('tech paper: pictures left out of a feed come from the page, areas repeat only when needed, short summaries are replaced',async()=>{
+  const png={bytes:Buffer.alloc(900),type:{ext:'png',mime:'image/png'}},getImage=async()=>png;
+  const paras=(n,s)=>Array.from({length:n},(_,i)=>`<p>${words(100,s)} para${i}.</p>`).join('');
+  const run=async down=>{
+    const {store,files}=setup();
+    const get=async url=>{
+      const feed=TECH_FEEDS.find(f=>f.url===url);
+      if(!feed){
+        const id=new URL(url).hostname.split('.')[0];
+        if(down.includes(TECH_FEEDS.find(f=>f.id===id).category))return null;
+        return {url,text:`<html><body><article>${paras(id==='aheadai'?9:12,'page')}<p><img src="/d.png" alt="Diagram"/></p></article></body></html>`};
+      }
+      const only=['aheadai','cloudflare','bair','github'].includes(feed.id)||down.length;
+      const item=(title,n)=>`<item><title>${title}</title><link>https://${feed.id}.test/${n}</link><pubDate>${new Date(now-n*HOUR).toUTCString()}</pubDate><description>General Science</description><content:encoded><![CDATA[${down.length?'':paras(12,'feed')}]]></content:encoded></item>`;
+      return {url,text:`<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>x</title>${item('Fragments: December 21',1)}${item('Databases in 2026',2)}${item('Join our compiler team',3)}${only?item('Deep piece '+feed.id,4):''}</channel></rss>`};
+    };
+    const made=await dailyEdition(store,files,'u',{edition:'tech',day},{now,get,getImage});
+    assert.equal(made.status,200,made.error);
+    const [{ids}]=(await store.kindle('u')).daily.tech;
+    return {book:await open(made),ids,areas:ids.map(id=>TECH_FEEDS.find(f=>id.includes('//'+f.id+'.')).category)};
+  };
+  const {book,ids,areas}=await run([]);
+  assert.ok(ids.every(i=>i.endsWith('/4')),'adverts and round-ups are skipped: '+ids);
+  assert.equal(new Set(areas).size,4);
+  const part=id=>book[`OEBPS/part-${ids.findIndex(i=>i.includes(id))+1}.xhtml`];
+  assert.match(part('cloudflare'),/page1.*<img src="images/);
+  assert.ok(part('aheadai').includes('feed1')&&!part('aheadai').includes('page1'),'a page that lost text is not used');
+  assert.ok(!/General Science/.test(book['OEBPS/part-0.xhtml']));assert.match(book['OEBPS/part-0.xhtml'],/page0 page1/);
+  const few=(await run(['Research','Software engineering'])).areas;
+  assert.deepEqual(few.sort(),['AI','AI','Systems','Systems']);
+});
+
+test('a link around only a picture goes, its picture and other links stay; summaries keep words apart',()=>{
+  const p=`<p>${words(80,'a')} <a href="/b">more</a></p>`.repeat(4);
+  const {raw}=readablePart(`<html><body><article>${p}<figure><a href="/big.png"><div><img src="/a.png" alt="A"/></div></a></figure>${p}</article></body></html>`,'https://a.test/',{pictures:true});
+  assert.match(raw,/<img[^>]+a\.png/);assert.match(raw,/href="[^"]*\/b"/);assert.ok(!raw.includes('big.png'),raw);
+  const [item]=parseFeed('<rss><channel><item><title>T</title><link>https://a.test/1</link><description><![CDATA[<p>Hello folks,</p><p>We <b>pre</b>viously</p>]]></description></item></channel></rss>',DEFAULT_FEEDS[0],now);
+  assert.equal(item.summary,'Hello folks, We previously');
 });
 
 test('a page with nothing to read gives nothing',()=>{

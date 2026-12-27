@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import {hashToken,fileStem,disposition} from './opds.mjs';
 import {articleEpub} from './article-epub.mjs';
 import {markdownToEpub,fetchPublicImage,imageType} from './epub.mjs';
-import {dailyEdition,cleanNewsChoices} from './daily.mjs';
+import {dailyEdition,techForWeb,cleanNewsChoices} from './daily.mjs';
 
 const ID_RE=/^[a-f0-9]{64}$/;
 const MARK_RE=/^[a-f0-9]{64}$/;
@@ -39,6 +39,7 @@ export async function manageKindle(store,files,uid,body){
     await store.kindle(uid,s=>({...s,news}));
     return {saved:true};
   }
+  if(body?.action==='tech')return techForWeb(store,files,uid,body);
   if(body?.action==='status')return kindleOverview(store,uid,body);
   return {error:'Unknown Kindle action'};
 }
@@ -411,7 +412,7 @@ export async function deviceDownload(store,files,uid,body,scope='core'){
   if(body?.edition!==undefined){
     const made=await dailyEdition(store,files,uid,body);
     if(made.status!==200)return made;
-    const filename=`${body.edition}-${body.day}.epub`;
+    const filename=`${[body.edition,body.day,body.part].filter(Boolean).join('-')}.epub`;
     return {...made,contentType:TYPES.epub[1],filename,disposition:disposition(filename)};
   }
   const book=await ownedBook(store,uid,body?.id);

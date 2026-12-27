@@ -25,6 +25,19 @@
 .paper-link:disabled { cursor: default; }
 .is-read > .paper-title { color: var(--text-muted); }
 
+.paper-switch { display: flex; gap: 8px; margin-inline-end: auto; }
+.paper-switch [aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--bg); }
+.news-view:not([data-edition="tech"]) :is(#tech-view, #tech-earlier),
+.news-view[data-edition="tech"] :is(#news-title, #news-subtitle, #news-earlier, #news-sources-btn, #news-sources, #news-paper, #news-all) { display: none; }
+/* The title sits where the daily paper's does. */
+#tech-view { margin-top: -14px; overflow-x: clip; }
+/* The first piece across the page, the others in columns under it. */
+.tech-top > .paper-story.is-lead { flex: 1 1 calc(100% - 2 * var(--gutter)); margin-inline: var(--gutter); padding: 0 0 24px; border-inline-start: 0; border-bottom: 1px solid var(--border-strong); }
+.tech-top > .is-lead > .paper-text { max-width: 60ch; }
+.tech-top > .tech-side { flex: 1 1 100%; display: flex; padding-inline: 0; border-inline-start: 0; }
+.tech-side > .paper-story { flex: 1 1 0; box-sizing: border-box; margin-inline-start: -1px; padding-inline: var(--gutter); border-inline-start: 1px solid var(--border-strong); }
+.tech-side > .paper-story:first-child { margin-inline-start: 0; }
+.tech-end { align-items: center; text-align: center; padding-block: 24px 40px; border-top: 3px double var(--text); }
 .paper-head { display: flex; flex-direction: column; }
 .paper-head .library-actions { justify-content: flex-end; }
 .paper-name { margin: 4px 0 14px; font-family: var(--font-display); font-size: clamp(44px, 8.6vw, 104px); font-weight: 600; line-height: 1; letter-spacing: -0.035em; text-align: center; color: var(--text); }
@@ -121,6 +134,12 @@
   .news-paper { padding-top: 0; }
   .paper-head { gap: 0; }
   .paper-head .library-actions { display: flex; }
+  #tech-view { margin-top: -18px; }
+  #tech-paper { padding-top: 16px; }
+  .tech-top { --gutter: 0px; row-gap: 22px; }
+  .tech-top > .tech-side { flex-direction: column; gap: 18px; }
+  .tech-side > .paper-story { margin-inline-start: 0; border-inline-start: 0; }
+  .tech-side > .paper-story:not(:first-child) { padding-top: 18px; border-top: 1px solid var(--border-strong); }
   .paper-name { margin: 12px 0 10px; font-size: clamp(38px, 13.2vw, 60px); }
   .paper-dateline { font-size: 14px; padding: 6px 0; }
   .articles-times { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }

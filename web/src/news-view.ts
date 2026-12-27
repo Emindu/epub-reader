@@ -1,5 +1,6 @@
 import { CATEGORY_ORDER, DEFAULT_FEEDS, parseFeed, timeAgo, type NewsFeed, type NewsItem } from '../../src/news';
 import { dayDate, makePaper, paperDay, paperStories, sourceName, type LongRead, type Paper, type PaperStory, type Quote } from './paper';
+import { initTechRead, type TechPaper } from './tech-read';
 import { pickQuote, puzzleNode, quoteNode } from './back-page';
 import './paper.css';
 
@@ -39,6 +40,12 @@ export function initNewsView(options: {
   /** The signed-in account, and telling its Kindle's paper which sources are chosen. */
   account: () => string | undefined;
   shareChoices: (off: string[], custom: NewsFeed[]) => Promise<unknown>;
+  /** The Tech Read, made by the sync server and kept on this device. */
+  techPaper: (day: string) => Promise<TechPaper>;
+  saveTech: (name: string, paper: TechPaper) => Promise<void>;
+  savedTech: (name: string) => Promise<TechPaper | null>;
+  dropTech: (name: string) => Promise<void>;
+  signIn: () => void;
 }): void {
   let items = load<NewsItem[]>(ITEMS_KEY, []);
   const read = new Set(load<string[]>(READ_KEY, []));
@@ -172,12 +179,12 @@ export function initNewsView(options: {
     if (paper.long?.item) void openStory(paper, paper.long.item);
     else if (paper.long?.libraryId) options.openSaved(paper.long.libraryId);
   };
-  const keepButton = (paper: Paper, item: NewsItem, className = 'paper-link') => {
+  const keepButton = (paper: Paper | null, item: NewsItem, className = 'paper-link') => {
     const say = (text: string) => { b.textContent = text; b.setAttribute('aria-label', `${text}: ${item.title}`); };
     const settle = () => { const kept = options.isKept(item); b.disabled = kept; say(kept ? 'Kept in Articles' : 'Keep in Articles'); };
     const b = press(className, '', async () => {
       b.disabled = true; say('Saving…');
-      await options.keepArticle(await opened(paper, item));
+      await options.keepArticle(paper ? await opened(paper, item) : item);
       settle();
     });
     settle();
@@ -438,7 +445,23 @@ export function initNewsView(options: {
     refreshing = false; persist(); render();
   }
 
-  document.querySelector<HTMLButtonElement>('[data-library-nav="news"]')?.addEventListener('click', () => setView(true));
+  const dailyButton = document.getElementById('news-daily-btn')!, techButton = document.getElementById('news-tech-btn')!;
+  const tech = initTechRead({
+    sheet: document.getElementById('tech-paper')!, dateline: document.getElementById('tech-subtitle')!,
+    earlier: document.getElementById('tech-earlier') as HTMLSelectElement,
+    account: options.account, signIn: options.signIn, load: options.techPaper, save: options.saveTech, saved: options.savedTech, drop: options.dropTech,
+    open: item => { markRead(item.id); void options.openArticle(item); },
+    isRead: id => read.has(id), keepButton: item => keepButton(null, item),
+  });
+  const setEdition = (edition: 'daily' | 'tech') => {
+    view.dataset.edition = edition;
+    dailyButton.setAttribute('aria-pressed', String(edition === 'daily')); techButton.setAttribute('aria-pressed', String(edition === 'tech'));
+    if (edition === 'tech') tech.show();
+    main.scrollTo({ top: 0 });
+  };
+  dailyButton.addEventListener('click', () => setEdition('daily'));
+  techButton.addEventListener('click', () => setEdition('tech'));
+  document.querySelector<HTMLButtonElement>('[data-library-nav="news"]')?.addEventListener('click', () => { setView(true); setEdition('daily'); });
   earlier.addEventListener('change', () => { shownDay = earlier.value === paperDay() ? '' : earlier.value; page = 0; render(); });
   phone.addEventListener('change', () => { if (!view.hidden) renderPaper(); });
   document.getElementById('news-remake-btn')?.addEventListener('click', () => {

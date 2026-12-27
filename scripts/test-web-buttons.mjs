@@ -85,6 +85,7 @@ try {
     await page.locator('.article-row-actions button', { hasText: 'Drop' }).first().click(); await look('articles, dropped');
     await press('[data-library-nav=news]'); await page.locator('#news-paper .paper-title').first().waitFor(); await look('news');
     for (let i = 1; i < 4; i++) { await page.evaluate(n => { const m = document.querySelector('.library-main'); m.scrollTo(0, m.scrollHeight * n / 3); }, i); await look(`news, part ${i + 1}`); }
+    await press('#news-tech-btn'); await look('tech, signed out');
     await press('[data-library-nav=kindle]'); await look('kindle');
     await press('#library-settings-btn'); await look('settings');
     await page.goto(url + '/https://example.org/story', { waitUntil: 'domcontentloaded' });
@@ -93,6 +94,21 @@ try {
     await page.goto(url + '/https://example.org/broken', { waitUntil: 'domcontentloaded' });
     await page.locator('#article-retry').waitFor(); await look('link that fails');
     await page.evaluate(() => { document.querySelector('#article-restore').hidden = false; }); await look('link that fails, restore');
+    // The tech paper needs an account; nothing here reaches the real sync server.
+    await ctx.route(target => target.pathname.startsWith('/v1/'), r => {
+      const req = r.request(), headers = { 'Access-Control-Allow-Origin': url, 'Access-Control-Allow-Headers': 'Content-Type, Authorization' };
+      if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers });
+      const body = req.method() === 'POST' ? req.postDataJSON() : null;
+      if (body?.action === 'tech') return r.fulfill({ headers, json: { day: body.day, days: [body.day, '2026-12-20'], pieces: ['AI', 'Research', 'Software engineering', 'Systems'].map((section, n) => ({
+        title: HEADLINES[n], link: `https://t${n}.example/a`, source: 'A source with a long name', author: '', section, published: Date.now(), votes: 120, minutes: 9, summary: words, html: `<p>${words}</p>` })) } });
+      return r.fulfill({ headers, json: req.url().endsWith('/kindle') ? {} : { items: [], results: [], cursor: 0, more: false } });
+    });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.evaluate(() => { localStorage['read.sync.auth'] = JSON.stringify({ uid: 'fixture', email: 'fixture@example.test', idToken: 'fake', refreshToken: 'fake', expiresAt: Date.now() + 3600000 }); });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await press('[data-library-nav=news]'); await press('#news-tech-btn');
+    await page.locator('#tech-paper .paper-open').first().waitFor(); await look('tech');
+    await page.evaluate(() => { const m = document.querySelector('.library-main'); m.scrollTo(0, m.scrollHeight); }); await look('tech, end');
     await ctx.close();
   }));
 } finally { await browser.close(); await new Promise(done => server.httpServer.close(done)); }

@@ -1,0 +1,99 @@
+// The Tech Read in the News section: signed out, fetched, read, kept, offline and failing.
+//   node scripts/test-tech-read.mjs [paper.json]       (after npm run build in web/)
+// READ_BROWSER picks the browser channel (msedge by default); TECH_SCREEN=<prefix> saves screenshots.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { chromium } from 'playwright-core';
+import { preview } from 'vite';
+
+const words = 'Birds return to the garden every spring. They build nests in the trees and search for food among the flowers. ';
+const made = process.argv[2] ? JSON.parse(await readFile(process.argv[2], 'utf8')).pieces
+  : ['AI', 'Research', 'Software engineering', 'Systems'].map((section, i) => ({ title: `A long piece about ${section}`, link: `https://site${i}.example/a`, source: `Source ${i}`,
+    author: 'A. Writer', section, published: Date.now(), votes: i * 120, minutes: 7, summary: words.trim(), html: `<p>${words.repeat(5)}</p>`.repeat(12) + '<img src="https://site.example/d.png" alt="Diagram"/>' }));
+const server = await preview({ root: 'web', preview: { host: '127.0.0.1', port: 0 } });
+const url = 'http://127.0.0.1:' + server.httpServer.address().port;
+const browser = await chromium.launch(process.env.READ_BROWSER_PATH ? { executablePath: process.env.READ_BROWSER_PATH } : { channel: process.env.READ_BROWSER || 'msedge' });
+const dot = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+try {
+  for (const mobile of [false, true]) {
+    const ctx = await browser.newContext({ isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block', viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1100 } });
+    ctx.setDefaultTimeout(15_000);
+    const page = await ctx.newPage(), errors = [], asked = [];
+    page.on('pageerror', e => errors.push(String(e)));
+    const shot = async name => { if (process.env.TECH_SCREEN) await page.screenshot({ path: `${process.env.TECH_SCREEN}${mobile ? 'phone' : 'desktop'}-${name}.png` }); };
+    let answer = 'fail';
+    await page.route('**/*', async route => {
+      const req = route.request(), target = new URL(req.url());
+      if (target.pathname.startsWith('/api/')) return route.fulfill({ status: 502, body: 'none' });
+      if (target.origin === url) return route.continue();
+      const headers = { 'Access-Control-Allow-Origin': url, 'Access-Control-Allow-Headers': 'Content-Type, Authorization' };
+      if (req.method() === 'OPTIONS') return route.fulfill({ headers, status: 204 });
+      if (target.pathname === '/v1/kindle') {
+        const body = req.postDataJSON();
+        if (body.action !== 'tech') return route.fulfill({ headers, json: {} });
+        asked.push(body.day);
+        if (answer === 'fail') return route.fulfill({ headers, status: 400, json: { error: 'Too few tech sources answered. Try again in a few minutes.' } });
+        return route.fulfill({ headers, json: { day: body.day, days: [asked[0], '2026-12-20'], pieces: made } });
+      }
+      if (target.pathname === '/v1/sync') return route.fulfill({ headers, json: req.method() === 'GET' ? { items: [], cursor: 0, more: false } : { results: [] } });
+      if (req.resourceType() === 'image') return process.argv[2] ? route.continue() : route.fulfill({ contentType: 'image/png', body: dot });
+      return route.abort();
+    });
+    const open = async () => { await page.click('[data-library-nav=news]'); await page.click('#news-tech-btn'); };
+    const sheet = page.locator('#tech-paper');
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await open();
+    await sheet.getByText('Sign in to get The Tech Read').waitFor();
+    assert.equal(asked.length, 0);
+    await page.evaluate(() => localStorage['read.sync.auth'] = JSON.stringify({ uid: 'fixture', email: 'fixture@example.test', idToken: 'fake', refreshToken: 'fake', expiresAt: Date.now() + 3600000 }));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await open();
+    await sheet.getByText('Too few tech sources answered').waitFor();
+    assert.deepEqual(await page.locator('.library-main h1:visible').allInnerTexts(), ['The Tech Read']);
+    answer = 'paper';
+    await sheet.getByRole('button', { name: 'Try again' }).click();
+    await sheet.locator('.paper-open').first().waitFor();
+    assert.deepEqual(await sheet.locator('.paper-open').allInnerTexts(), made.map(p => p.title));
+    assert.match(await page.innerText('#tech-subtitle'), new RegExp(`${made.length} long pieces, about \\d+ minutes`));
+    await sheet.getByText('That is all of today’s tech paper').waitFor();
+    const wide = () => page.evaluate(() => { const m = document.querySelector('.library-main'); return m.scrollWidth - m.clientWidth; });
+    assert.ok(await wide() <= 1, 'it fits the width');
+    await shot('front');
+    await page.evaluate(() => { document.documentElement.dataset.appearance = 'dark'; }); await page.waitForTimeout(700);
+    await shot('front-dark');
+    await page.evaluate(() => { document.documentElement.dataset.appearance = 'light'; });
+    await sheet.locator('.tech-end').scrollIntoViewIfNeeded(); await shot('end');
+
+    // A piece opens in the reader with its whole text and pictures, then shows as read.
+    await sheet.locator('.paper-open').nth(1).click();
+    await page.waitForSelector('#text-container h1');
+    assert.equal(await page.locator('#text-container h1').first().innerText(), made[1].title);
+    const count = html => html.replace(/<[^>]*>/g, ' ').split(/\s+/).filter(Boolean).length;
+    const shownWords = count(await page.locator('#text-container').innerText());
+    assert.ok(shownWords > count(made[1].html) * 0.9, `${shownWords} of ${count(made[1].html)} words`);
+    assert.doesNotMatch(await page.locator('#text-container').innerText(), /\]\s*\(\s*http/, 'no link is shown as an address');
+    const pictures = (made[1].html.match(/<img /g) || []).length;
+    assert.equal(await page.locator('#text-container img').count(), pictures);
+    await page.waitForTimeout(1500); await shot('article');
+    await page.locator('#back-to-library-btn').evaluate(b => b.click());
+    await sheet.getByText('Read.').first().waitFor();
+    assert.ok(await page.locator('#tech-view').isVisible(), 'back on the same page');
+
+    // Kept on this device; an earlier one is fetched; the daily paper is one press away.
+    const calls = asked.length;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await open();
+    await sheet.locator('.paper-open').first().waitFor();
+    assert.equal(asked.length, calls, 'today’s paper is kept');
+    await page.selectOption('#tech-earlier', '2026-12-20');
+    await page.locator('#tech-subtitle').getByText('December 20').waitFor();
+    await sheet.getByText('That was the whole paper').waitFor();
+    await page.click('#news-daily-btn');
+    assert.deepEqual(await page.locator('.library-main h1:visible').allInnerTexts(), ['The Daily Read']);
+    assert.ok(await page.locator('#news-sources-btn').isVisible() && !await page.locator('#tech-earlier').isVisible());
+    await shot('daily');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+    console.log(mobile ? 'Phone' : 'Desktop', 'Tech Read passed');
+  }
+} finally { await browser.close(); await server.close(); }
