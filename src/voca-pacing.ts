@@ -27,9 +27,33 @@ type Samples = {
   tokenStarts?: number[];
 };
 
+function punctuationPause(word: string, nextWord: string, separator: string, pause: number): number {
+  if (/\n\s*\n/u.test(separator)) return pause * 2;
+
+  // Keep the punctuation in the model input. This only adds a small, style-
+  // scaled breath when the model's own gap is shorter than the target.
+  const mark = word.replace(/["'”’)}\]]+$/u, '').slice(-1);
+  if (mark === '?') return pause * 1.3;
+  if (mark === '!') return pause * 1.2;
+  if (mark === '…') return pause * 1.8;
+  if (mark === '.') return pause * 1.1;
+  if (mark === ';') return pause * 0.85;
+  if (mark === ':') return pause * 0.75;
+  if (mark === ',') return pause * 0.38;
+  if (/[—–]$/u.test(word)) return pause * 0.45;
+
+  // A light boundary around quoted speech helps the listener hear the change
+  // in voice without resynthesizing or changing the selected speaker.
+  if (/["”’]$/u.test(word)) return pause * 0.2;
+  if (/^["“‘]/u.test(nextWord)) return pause * 0.15;
+  return 0;
+}
+
 export function paceVoca<T extends Samples>(samples: T, text: string, style: VocaStyle): T {
   const { pause } = vocaStyles[style];
-  if (!pause || !samples.audio.length) return samples;
+  if (!samples.audio.length) return samples;
+  // Original keeps its natural speed, with a restrained punctuation breath.
+  const punctuation = pause || 0.12;
   const words = Array.from(text.matchAll(/\S+/gu));
   const rate = samples.sampleRate;
   const edits: Array<{ at: number; length: number }> = [];
@@ -37,22 +61,24 @@ export function paceVoca<T extends Samples>(samples: T, text: string, style: Voc
     for (let i = 0; i < words.length - 1; i++) {
       const end = words[i].index + words[i][0].length;
       const separator = text.slice(end, words[i + 1].index);
-      const mark = words[i][0].replace(/["'”’)\]}]+$/u, '');
-      const paragraph = /\n\s*\n/u.test(separator);
-      const clause = /[;:]$/u.test(mark);
-      if (!paragraph && !clause) continue;
+      const target = punctuationPause(words[i][0], words[i + 1][0], separator, punctuation);
+      if (!target) continue;
       const last = samples.spoken[i][1];
       const next = samples.spoken[i + 1][0];
-      const length = Math.round(rate * ((paragraph ? pause * 2 : pause) - (next - last)));
+      const length = Math.round(rate * (target - (next - last)));
       const at = Math.round(rate * (last + next) / 2);
       if (length > 0 && at > (edits[edits.length - 1]?.at ?? 0) && at < samples.audio.length) edits.push({ at, length });
     }
   }
-  const end = text.trimEnd().replace(/["'”’)\]}]+$/u, '');
-  if (/[.!?…]$/u.test(end)) {
+  const end = text.trimEnd().replace(/["'”’)}\]]+$/u, '');
+  const terminalPause = /\?$/u.test(end) ? punctuation * 1.3
+    : /!$/u.test(end) ? punctuation * 1.2
+      : /…$/u.test(end) ? punctuation * 1.8
+        : /\.$/u.test(end) ? punctuation * 1.1 : 0;
+  if (terminalPause) {
     const spokenEnd = samples.spoken?.[samples.spoken.length - 1]?.[1];
     const gap = Number.isFinite(spokenEnd) ? Math.max(0, samples.audio.length / rate - spokenEnd!) : 0;
-    const length = Math.round(rate * (pause - gap));
+    const length = Math.round(rate * (terminalPause - gap));
     if (length > 0) edits.push({ at: samples.audio.length, length });
   }
   if (!edits.length) return samples;
