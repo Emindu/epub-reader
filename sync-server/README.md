@@ -116,7 +116,23 @@ and be technical, and there is only one unless the paper would have fewer than 3
 day makes a shorter paper that says so; with nothing to read the route returns 503 and keeps
 nothing. An article is in only one edition. When too few sources answer, the route returns 503 with a sentence for the reader and
 keeps nothing. `POST /v1/kindle {action: "news", off, custom}` stores the sources chosen in
-the web app; without it the paper uses the built-in list. To try them with the real sites, run
+the web app; without it the paper uses the built-in list.
+
+The web app gets the tech paper from `POST /v1/kindle {action: "tech", day}` as JSON, with `madeAt`, the
+time it was made. With `have: <madeAt>` the answer is only `{same: true}` while that copy is still the
+paper; the web app asks this when its Tech page opens, because another browser may have refreshed it.
+With `refresh: true, read: [links]` the paper is made again. Pieces of the day's paper whose links are
+in `read` (at most 20) stay as they are, even when they are older than 24 hours by then. Its other
+pieces compete with new ones, which must be from the last 24 hours, and the paper keeps its limit of 4.
+The new e-book and web copy get names of their own (`daily:tech:<day>:r<time>`) and replace the old
+ones only once both are stored, so a refresh that fails leaves the old paper whole. One that finds
+nothing new changes nothing. `message` holds a sentence for the reader in these cases: nothing newer,
+everything read already, or refreshed less than 15 minutes ago, which is the limit for each account (a
+refresh that failed does not count). A Kindle that already has the day's file keeps that file; one
+that gets it later gets the refreshed paper. Refreshing the Daily paper happens in the browser only and
+does not reach this service.
+
+To try the editions with the real sites, run
 `node scripts/try-daily-editions.mjs <folder>` from the repository root.
 
 ## E-reader (OPDS) feed

@@ -7,7 +7,7 @@
 //   tech     up to 4 long technical pieces of the last 24 hours, whole and with their pictures
 //
 // An edition is made the first time it is asked for and kept for two weeks, so
-// asking again gives the same one. It is not a library item: a new book in every app each
+// asking again gives the same one; only the tech paper can be refreshed, from the web app. It is not a library item: a new book in every app each
 // day would be the endless feed this is meant to replace.
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
@@ -330,12 +330,21 @@ const quietLine = n => `A quiet day: only ${n} good long ${n === 1 ? 'piece' : '
 /** What a piece is about; some feeds give only a label. */
 const aboutOf = ({ item, body }) => cut(item.summary.length < 60 ? body.text : item.summary, 180);
 
-async function makeTechEdition({ day, used, seen, now, get, getImage }) {
+/** A piece the day's paper already has, to be used again as it is. */
+const pieceAgain = ({ piece, id, read }) => ({ piece, read, item: { ...piece, id, html: undefined },
+  body: { raw: piece.html, base: piece.link, text: plainText(piece.html) } });
+
+/** With `today`, the pieces the day's paper has now, this is a refresh: the ones that were read stay, the
+ *  others compete with what is new, and null means that nothing new came. */
+async function makeTechEdition({ day, used, seen, now, get, getImage, today = [] }) {
   let reached = 0;
+  // Only a piece that was read may be older than a day.
+  const again = today.filter(p => p.read || isToday(p.piece.published, now)).map(pieceAgain);
+  const inPaper = new Set(today.map(p => linkKey(p.piece.link)));
   const before = new Map();
   for (const id of used) before.set(hostOf(id), (before.get(hostOf(id)) || 0) + 1);
   const had = new Set([...used].map(linkKey));
-  const fresh = i => isToday(i.published, now) && !NOT_A_PIECE.test(i.title) && !had.has(linkKey(i.link)) && !seen.has(linkKey(i.link));
+  const fresh = i => isToday(i.published, now) && !NOT_A_PIECE.test(i.title) && !had.has(linkKey(i.link)) && !seen.has(linkKey(i.link)) && !inPaper.has(linkKey(i.link));
   // A few at a time, and each text kept as bytes: a whole feed can be 4 MB.
   const asked = hackerNews(now, get);
   const found = (await pool(TECH_FEEDS, 4, async feed => {
@@ -350,6 +359,7 @@ async function makeTechEdition({ day, used, seen, now, get, getImage }) {
   const { votes, popular } = await asked, ours = new Set(found.map(i => linkKey(i.link)));
   for (const i of found) i.votes = votes.get(linkKey(i.link)) || 0;
   found.push(...popular.filter(i => fresh(i) && !ours.has(linkKey(i.link))).slice(0, 20));
+  for (const p of again) if (!p.read) found.push({ ...p.item, extra: TECH_FEEDS.find(f => f.name === p.item.source)?.extra, again: p });
   // Votes first, then newer; a host that was in the last papers and an extra source wait their turn.
   const score = i => 0.4 * Math.log2(1 + i.votes / 10) - 0.3 * (now - latest(i.published, now)) / DAY - 0.7 * (before.get(hostOf(i.link)) || 0) - (i.extra ? 0.6 : 0);
   const waiting = found.sort((a, b) => score(b) - score(a));
@@ -359,7 +369,7 @@ async function makeTechEdition({ day, used, seen, now, get, getImage }) {
     item.published = body.date;         // Hacker News only knows when it was posted there
     return true;
   };
-  const picked = [], spare = [];
+  const picked = again.filter(p => p.read), spare = [];
   const has = (list, key, value) => list.filter(p => p.item[key] === value).length;
   const started = Date.now();
   let tries = 0;
@@ -379,20 +389,25 @@ async function makeTechEdition({ day, used, seen, now, get, getImage }) {
       }
       if (!batch.length) break;
       tries += batch.length;
-      const bodies = await pool(batch, 2, item => wholePiece(item, get, item.section === POPULAR ? date => isToday(date, now) : undefined));
-      batch.forEach((item, n) => { if (bodies[n] && suits({ item, body: bodies[n] })) add({ item, body: bodies[n] }); });
+      const bodies = await pool(batch, 2, item => item.again ? item.again.body : wholePiece(item, get, item.section === POPULAR ? date => isToday(date, now) : undefined));
+      batch.forEach((item, n) => { if (item.again) add(item.again); else if (bodies[n] && suits({ item, body: bodies[n] })) add({ item, body: bodies[n] }); });
     }
   }
   waiting.length = spare.length = 0;     // frees the other texts before the pictures come
+  if (today.length) {
+    // A slow search must not leave fewer pieces than there were.
+    for (const p of again) if (picked.length < again.length && !picked.includes(p)) picked.push(p);
+    if (picked.every(p => p.piece)) return null;
+  }
   if (!picked.length) throw new EditionError('No good long tech pieces came out in the last 24 hours. Try again later today.');
   picked.sort((a, b) => AREAS.indexOf(a.item.section) - AREAS.indexOf(b.item.section));
 
-  const pictures = [], minutes = picked.map(p => minutesOf(countWords(p.body.text)));
+  const pictures = [], minutes = picked.map(p => p.piece?.minutes ?? minutesOf(countWords(p.body.text)));
   const chapters = [], pieces = [], size = { bytes: 0 };
-  for (const [n, { item, body }] of picked.entries()) {
+  for (const [n, { item, body, piece }] of picked.entries()) {
     const whole = await cleanHtmlWithPictures(body.raw, body.base, `p${n + 1}`, getImage, size);
     pictures.push(...whole.files);
-    pieces.push({ title: item.title, link: item.link, source: item.source, author: item.author || '', section: item.section,
+    pieces.push(piece || { title: item.title, link: item.link, source: item.source, author: item.author || '', section: item.section,
       published: item.published, votes: item.votes, minutes: minutes[n], summary: aboutOf(picked[n]), html: whole.online });
     chapters.push({ title: item.title, body: `<h1>${esc(item.title)}</h1>${byline([item.source, item.author !== item.source && item.author, shortDate(item.published), plural(minutes[n], 'minute')])}${whole.html}` +
       `<p class="by">From <a href="${escAttr(item.link)}">${esc(hostOf(item.link))}</a></p>` });
@@ -416,37 +431,71 @@ const linkKey = url => String(url).replace(/^https?:\/\/(?:www\.)?/i, '').replac
 // Raised when an edition's contents change, so that the day's kept copy is made again.
 const VERSIONS = { paper: 1, threads: 2, tech: 2 };
 const MAKERS = { paper: makePaperEdition, threads: makeThreadsEdition, tech: makeTechEdition };
-const fileKey = (kind, day, part) => `daily:${kind}:${day}${part ? `:${part}` : ''}`;
-const webKey = day => `daily:tech:${day}:web`;
+// A refreshed edition has files of its own, so the ones before it stay whole until it is complete.
+const fileKey = (kind, { day, part, rev }) => `daily:${kind}:${day}${part ? `:${part}` : ''}${rev ? `:r${rev}` : ''}`;
+const webKey = edition => `${fileKey('tech', edition)}:web`;
+const filesOf = (kind, edition) => [fileKey(kind, edition), ...(kind === 'tech' ? [webKey(edition)] : [])];
+const REFRESH_EVERY = 15 * 60_000;  // for each account; a refresh that failed does not count
 const ORDER = Object.keys(PARTS);
 const newestFirst = (a, b) => b.day.localeCompare(a.day) || ORDER.indexOf(b.part) - ORDER.indexOf(a.part);
 
 // One at a time: this service has little memory, and two devices may ask for the same edition.
 let making = Promise.resolve();
-/** The bytes of one edition, made now if this account does not have it yet. */
-export function dailyEdition(...args) {
-  const made = making.then(() => oneEdition(...args));
-  making = made.catch(() => {});
-  return made;
+function inTurn(work) {
+  const done = making.then(work);
+  making = done.catch(() => {});
+  return done;
 }
-/** The tech paper for the web app, which shows it with its own type and opens the pieces as articles. */
-export async function techForWeb(store, files, uid, { day }, deps) {
+/** The bytes of one edition, made now if this account does not have it yet. */
+export const dailyEdition = (store, files, uid, wanted, deps) => inTurn(() => oneEdition(store, files, uid, wanted, deps));
+
+async function storedPieces(files, uid, edition) {
+  const kept = await files.read(uid, webKey(edition));
+  if (!kept) return null;
+  const chunks = [];
+  for await (const chunk of kept.stream) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+const cleanLinks = links => Array.isArray(links) && links.length <= 20 && links.every(l => typeof l === 'string' && l.length <= 2000) ? new Set(links) : null;
+
+/** The tech paper for the web app, which shows it with its own type and opens the pieces as articles.
+ *  `have` is the `madeAt` of the copy a browser holds, answered with `same` when that is still the paper.
+ *  `refresh: true` looks for newer pieces first and keeps the ones whose links are in `read`. */
+export async function techForWeb(store, files, uid, { day, have, refresh, read }, deps) {
   const papers = async () => (await store.kindle(uid)).daily?.tech || [];
   const version = list => list.find(e => e.day === day)?.v || 1;
-  if (version(await papers()) !== VERSIONS.tech) {
+  let message;
+  if (refresh !== undefined) {
+    const links = refresh === true && cleanLinks(read);
+    if (!links) return { error: 'This refresh was not understood. Reload the page and try again.' };
+    try {
+      const made = await inTurn(() => oneEdition(store, files, uid, { edition: 'tech', day }, deps, links));
+      made.stream?.destroy();
+      if (made.status !== 200) return { error: made.error };
+      message = made.message;
+    } catch (err) {
+      console.error('tech refresh failed', err?.code || err?.name || 'error');
+      return { error: 'Something went wrong on the server. Try again in a few minutes.' };
+    }
+  } else if (version(await papers()) !== VERSIONS.tech) {
     const made = await dailyEdition(store, files, uid, { edition: 'tech', day }, deps);
     made.stream?.destroy();
     if (made.status !== 200) return { error: made.error };
   }
-  const kept = await files.read(uid, webKey(day));
-  if (!kept) return { error: 'This tech paper is no longer kept.' };
-  const chunks = [];
-  for await (const chunk of kept.stream) chunks.push(chunk);
-  const pieces = JSON.parse(Buffer.concat(chunks).toString('utf8')), list = await papers();
-  return { day, days: list.map(e => e.day), pieces, ...(version(list) > 1 && pieces.length < PIECES && { quiet: true }) };
+  // Twice, because a refresh from another device can replace the files in between.
+  for (let tries = 0; tries < 2; tries++) {
+    const list = await papers(), edition = list.find(e => e.day === day);
+    if (!edition) break;
+    const madeAt = edition.made || 0;
+    if (have !== undefined && have === madeAt && !refresh) return { day, madeAt, same: true };
+    const pieces = await storedPieces(files, uid, edition);
+    if (pieces) return { day, days: list.map(e => e.day), madeAt, pieces, ...(version(list) > 1 && pieces.length < PIECES && { quiet: true }), ...(message && { message }) };
+  }
+  return { error: 'This tech paper is no longer kept.' };
 }
 
-async function oneEdition(store, files, uid, { edition: kind, day, part }, { now = Date.now(), get = fetchText, getImage = fetchPublicImage } = {}) {
+/** `read`, a set of links, asks for the day's tech paper to be made again around the pieces that were read. */
+async function oneEdition(store, files, uid, { edition: kind, day, part }, { now = Date.now(), get = fetchText, getImage = fetchPublicImage } = {}, read = null) {
   if (!Object.hasOwn(MAKERS, kind)) return { status: 400, error: 'Unknown edition' };
   if (part !== undefined && (kind !== 'paper' || !Object.hasOwn(PARTS, part))) return { status: 400, error: 'Unknown edition' };
   const at = typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T12:00:00Z`) : NaN;
@@ -456,32 +505,49 @@ async function oneEdition(store, files, uid, { edition: kind, day, part }, { now
   const same = e => e.day === day && e.part === part;
   // Two days covers every time zone; older days can be read again but not made.
   const canMake = Math.abs(at - now) <= 2 * DAY;
-  if (made.some(e => same(e) && (!canMake || (e.v || 1) === VERSIONS[kind]))) {
-    const kept = await files.read(uid, fileKey(kind, day, part));
+  const had = made.find(e => same(e) && (!canMake || (e.v || 1) === VERSIONS[kind]));
+  if (had && !(read && canMake)) {
+    const kept = await files.read(uid, fileKey(kind, had));
     if (kept) return { status: 200, stream: kept.stream, size: kept.size };
   }
   if (!canMake) return { status: 404, error: 'There is no edition for that day. Check the date on the Kindle.' };
+  let today;
+  if (read && had) {
+    if (made.some(e => e.day > day)) return { status: 400, error: 'Only the newest tech paper can be refreshed.' };
+    const wait = (state.daily.refreshed || 0) + REFRESH_EVERY - now;
+    if (wait > 0) return { status: 200, message: `Refreshed a few minutes ago. You can refresh again in ${plural(Math.ceil(wait / 60_000), 'minute')}.` };
+    today = (await storedPieces(files, uid, had))?.map((piece, n) => ({ piece, id: had.ids[n], read: read.has(piece.link) }));
+    if (today?.length >= PIECES && today.every(p => p.read)) return { status: 200, message: 'You have read all of today’s pieces. The next paper comes tomorrow.' };
+  }
   let edition;
   try {
     const used = new Set(made.filter(e => !same(e)).flatMap(e => e.ids));
     const seen = new Set(Object.keys(MAKERS).filter(k => k !== kind)
       .flatMap(k => Array.isArray(state.daily?.[k]) ? state.daily[k] : []).flatMap(e => [...e.ids, ...(e.links || [])]).map(linkKey));
-    edition = await MAKERS[kind]({ day, part, used, seen, news: state.news, now, get, getImage });
+    edition = await MAKERS[kind]({ day, part, used, seen, news: state.news, now, get, getImage, today });
   } catch (err) {
     if (err instanceof EditionError) return { status: 503, error: err.message };
     throw err;
   }
-  const body = editionEpub({ id: `urn:read:${fileKey(kind, day, part)}`, title: edition.title, author: edition.author, chapters: edition.chapters, pictures: edition.pictures, modified: now });
-  await files.write(uid, fileKey(kind, day, part), body, 'application/epub+zip');
-  if (edition.pieces) await files.write(uid, webKey(day), Buffer.from(JSON.stringify(edition.pieces)), 'application/json');
+  if (!edition) {
+    await store.kindle(uid, s => ({ ...s, daily: { ...s.daily, refreshed: now } }));
+    return { status: 200, message: 'Nothing newer yet.' };
+  }
+  const entry = { day, v: VERSIONS[kind], made: now, ...(today && { rev: now }), ...(part && { part }), ids: edition.ids, ...(edition.links && { links: edition.links }) };
+  const body = editionEpub({ id: `urn:read:${fileKey(kind, { day, part })}`, title: edition.title, author: edition.author, chapters: edition.chapters, pictures: edition.pictures, modified: now });
+  await files.write(uid, fileKey(kind, entry), body, 'application/epub+zip');
+  if (edition.pieces) await files.write(uid, webKey(entry), Buffer.from(JSON.stringify(edition.pieces)), 'application/json');
   let dropped = [];
   await store.kindle(uid, s => {
-    const all = [{ day, v: VERSIONS[kind], ...(part && { part }), ids: edition.ids, ...(edition.links && { links: edition.links }) }, ...(s.daily?.[kind] || []).filter(e => !same(e))].sort(newestFirst);
+    const list = s.daily?.[kind] || [], before = list.filter(same);
+    // Another copy of this service refreshed the paper meanwhile: that one counts.
+    if (today && before[0]?.rev !== had.rev) { dropped = [entry]; return s; }
+    const all = [entry, ...list.filter(e => !same(e))].sort(newestFirst);
     const days = new Set([...new Set(all.map(e => e.day))].slice(0, KEPT));
-    dropped = all.filter(e => !days.has(e.day));
-    return { ...s, daily: { ...s.daily, [kind]: all.filter(e => days.has(e.day)) } };
+    dropped = [...all.filter(e => !days.has(e.day)), ...before.filter(e => e.rev !== entry.rev)];
+    return { ...s, daily: { ...s.daily, ...(today && { refreshed: now }), [kind]: all.filter(e => days.has(e.day)) } };
   });
-  const old = dropped.flatMap(e => [fileKey(kind, e.day, e.part), ...(kind === 'tech' ? [webKey(e.day)] : [])]);
+  const old = dropped.flatMap(e => filesOf(kind, e));
   await Promise.all(old.map(key => files.remove(uid, key).catch(err => console.error('old edition not removed', err?.code || 'store_error'))));
   return { status: 200, body };
 }

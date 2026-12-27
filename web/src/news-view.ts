@@ -1,6 +1,7 @@
 import { CATEGORY_ORDER, DEFAULT_FEEDS, parseFeed, timeAgo, type NewsFeed, type NewsItem } from '../../src/news';
 import { dayDate, makePaper, paperDay, paperStories, sourceName, type LongRead, type Paper, type PaperStory, type Quote } from './paper';
-import { initTechRead, type TechPaper } from './tech-read';
+import { initTechRead, type TechPaper, type TechWanted } from './tech-read';
+import { freshRow, plainReason } from './fresh-row';
 import { pickQuote, puzzleNode, quoteNode } from './back-page';
 import './paper.css';
 
@@ -41,7 +42,7 @@ export function initNewsView(options: {
   account: () => string | undefined;
   shareChoices: (off: string[], custom: NewsFeed[]) => Promise<unknown>;
   /** The Tech Read, made by the sync server and kept on this device. */
-  techPaper: (day: string) => Promise<TechPaper>;
+  techPaper: (day: string, wanted?: TechWanted) => Promise<TechPaper>;
   saveTech: (name: string, paper: TechPaper) => Promise<void>;
   savedTech: (name: string) => Promise<TechPaper | null>;
   dropTech: (name: string) => Promise<void>;
@@ -55,6 +56,8 @@ export function initNewsView(options: {
   let category = 'all';
   let source = 'all';
   let refreshing = false;
+  let running: Promise<boolean> | null = null;    // the fetch under way
+  let renewing = false, told = '';                // today's paper is being refreshed, and what that found
   let papers = load<Paper[]>(PAPERS_KEY, []);
   let shownDay = '';            // an earlier paper being looked at; '' = the latest
   let page = 0;                 // the story on screen on a phone
@@ -128,7 +131,7 @@ export function initNewsView(options: {
     else if (main.dataset.view === 'news') delete main.dataset.view;
     view.hidden = !open;
     document.querySelectorAll<HTMLButtonElement>('.sidebar-nav-item[data-library-nav]').forEach(b => b.classList.toggle('active', b.dataset.libraryNav === (open ? 'news' : 'library')));
-    if (open) { shownDay = ''; showAll = false; render(); void shareChoices(); void refresh(!today()); main.scrollTo({ top: 0 }); }
+    if (open) { shownDay = ''; showAll = false; if (!renewing) told = ''; render(); void shareChoices(); void refresh(!today()); main.scrollTo({ top: 0 }); }
   };
   const renderStatus = () => {
     const failed = Object.keys(errors).length;
@@ -302,6 +305,7 @@ export function initNewsView(options: {
     const n = paper ? paperStories(paper).length : 0;
     sub.replaceChildren(...[dayDate(day).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
       paper ? `${n} ${n === 1 ? 'story' : 'stories'}${paper.long ? ' and one long read' : ''}` : ''].filter(Boolean).map(t => make('span', '', t)));
+    fresh({ shown: paper?.day === paperDay(), madeAt: paper?.madeAt, busy: renewing, note: told });
     earlier.hidden = papers.length < 2;
     earlier.replaceChildren(...papers.map(p => {
       const o = make('option', '', p.day === paperDay() ? 'Today' : dayDate(p.day).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })) as HTMLOptionElement;
@@ -319,15 +323,57 @@ export function initNewsView(options: {
     if (phone.matches) renderPhone(paper!); else renderWide(paper!);
   };
 
-  /** Make today's paper once. It then stays as it is until tomorrow. */
+  const idsOf = (paper: Paper) => [...paperStories(paper).map(s => s.id), ...(paper.long?.item ? [paper.long.item.id] : [])];
+  const bodiesOf = (paper: Paper) => {
+    const bodies: Record<string, string> = {};
+    for (const item of [...paperStories(paper), ...(paper.long?.item ? [paper.long.item] : [])]) if (item.html) bodies[item.id] = item.html;
+    return bodies;
+  };
+  const fresh = freshRow('news-fresh', () => { void renewPaper(); });
+
+  /** Today's paper again with what is new: read stories stay, the others compete, and there are never more of them. */
+  const remade = (old: Paper): Paper | null => {
+    const before = paperStories(old), had = new Set(idsOf(old)), long = old.long;
+    const paper = makePaper({ feeds: activeFeeds(), read, saved: long?.libraryId ? long : options.savedLongRead(),
+      items: [...items, ...before.filter(s => !items.some(i => i.id === s.id))],
+      used: new Set(papers.filter(p => p !== old).flatMap(idsOf)), keep: before.filter(s => read.has(s.id)), keepLead: read.has(old.lead.id) });
+    if (!paper || paperStories(paper).length < before.length) return null;
+    if (long && (long.libraryId || (long.item && read.has(long.item.id)) || !paper.long?.item)) paper.long = long;
+    // A story that was left out this morning is not news: something must have come since.
+    const since = [...paperStories(paper), ...(paper.long?.item ? [paper.long.item] : [])].some(i => !had.has(i.id) && i.fetchedAt > old.madeAt);
+    return since ? { ...paper, day: old.day, quote: old.quote } : null;
+  };
+  async function renewPaper(): Promise<void> {
+    if (renewing || !today()) return;
+    renewing = true; told = ''; render();
+    try {
+      await running;
+      if (!await refresh(true)) throw new Error(activeFeeds().length ? 'Too few news sources answered. Try again in a few minutes.' : 'All sources are switched off. Choose some under Sources.');
+      for (;;) {
+        const old = today(), paper = old && remade(old);
+        if (!old) break;
+        if (!paper) { told = paperStories(old).every(s => read.has(s.id)) ? 'You have read all of today’s stories. The next paper comes tomorrow.' : 'Nothing newer yet.'; break; }
+        // The old stories' text stays too, so nothing is lost if the page closes half way.
+        await options.saveBodies(old.day, { ...bodiesOf(paper), ...await options.loadBodies(old.day) });
+        if (today() !== old) break;
+        if (idsOf(old).some(id => read.has(id) && !idsOf(paper).includes(id))) continue;      // opened meanwhile, so it stays
+        const added = idsOf(paper).filter(id => !idsOf(old).includes(id)).length;
+        papers = papers.map(p => p === old ? paper : p);
+        page = 0; told = `${added} new ${added === 1 ? 'story' : 'stories'}.`;
+        persist();
+        break;
+      }
+    } catch (error) { told = `The paper could not be refreshed, so it is still the same. ${plainReason(error)}`; }
+    renewing = false; render();
+  }
+
+  /** Make today's paper once. It then stays as it is until tomorrow, unless the reader refreshes it. */
   const printPaper = async () => {
     if (today()) return;
     const paper = makePaper({ items, feeds: activeFeeds(), read, saved: options.savedLongRead(),
-      used: new Set(papers.flatMap(p => [...paperStories(p).map(s => s.id), ...(p.long?.item ? [p.long.item.id] : [])])) });
+      used: new Set(papers.flatMap(idsOf)) });
     if (!paper) { problem = 'There are no new stories for a paper yet.'; return; }
-    const bodies: Record<string, string> = {};
-    for (const item of [...paperStories(paper), ...(paper.long?.item ? [paper.long.item] : [])]) if (item.html) bodies[item.id] = item.html;
-    await options.saveBodies(paper.day, bodies).catch(error => console.warn('Story text could not be kept', error));
+    await options.saveBodies(paper.day, bodiesOf(paper)).catch(error => console.warn('Story text could not be kept', error));
     papers = [paper, ...papers].sort((a, b) => b.day.localeCompare(a.day));
     for (const old of papers.splice(PAPERS_KEPT)) void options.dropBodies(old.day).catch(() => {});
     quoteOf(paper);
@@ -411,8 +457,14 @@ export function initNewsView(options: {
       list.append(button);
     }
   };
-  async function refresh(force: boolean): Promise<void> {
-    if (refreshing || (!force && items.length && Date.now() - fetchedAt < STALE_MS)) return;
+  /** Fetch the headlines. True when enough sources answered to make a paper from them. */
+  function refresh(force: boolean): Promise<boolean> {
+    if (running) return running;
+    if (!force && items.length && Date.now() - fetchedAt < STALE_MS) return Promise.resolve(true);
+    running = fetchAll().finally(() => { running = null; });
+    return running;
+  }
+  async function fetchAll(): Promise<boolean> {
     refreshing = true; renderStatus(); renderPaper();
     const feeds = activeFeeds();
     const results = new Array<PromiseSettledResult<NewsItem[]>>(feeds.length);
@@ -440,9 +492,11 @@ export function initNewsView(options: {
     const reached = results.filter(r => r.status === 'fulfilled').length;
     if (reached) fetchedAt = Date.now();
     // Half the sources missing would make a lopsided paper that then stays all day.
-    if (reached && reached * 2 >= feeds.length) await printPaper();
+    const enough = reached > 0 && reached * 2 >= feeds.length;
+    if (enough) await printPaper();
     else if (!today()) problem = feeds.length ? `Today’s paper could not be made. ${Object.values(errors)[0] || ''}`.trim() : 'All sources are switched off. Choose some under Sources.';
     refreshing = false; persist(); render();
+    return enough;
   }
 
   const dailyButton = document.getElementById('news-daily-btn')!, techButton = document.getElementById('news-tech-btn')!;
@@ -462,7 +516,7 @@ export function initNewsView(options: {
   dailyButton.addEventListener('click', () => setEdition('daily'));
   techButton.addEventListener('click', () => setEdition('tech'));
   document.querySelector<HTMLButtonElement>('[data-library-nav="news"]')?.addEventListener('click', () => { setView(true); setEdition('daily'); });
-  earlier.addEventListener('change', () => { shownDay = earlier.value === paperDay() ? '' : earlier.value; page = 0; render(); });
+  earlier.addEventListener('change', () => { shownDay = earlier.value === paperDay() ? '' : earlier.value; page = 0; if (!renewing) told = ''; render(); });
   phone.addEventListener('change', () => { if (!view.hidden) renderPaper(); });
   document.getElementById('news-remake-btn')?.addEventListener('click', () => {
     papers = papers.filter(p => p.day !== paperDay()); shownDay = ''; sourcePanel.hidden = true;

@@ -28,7 +28,7 @@
 .paper-switch { display: flex; gap: 8px; margin-inline-end: auto; }
 .paper-switch [aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--bg); }
 .news-view:not([data-edition="tech"]) :is(#tech-view, #tech-earlier),
-.news-view[data-edition="tech"] :is(#news-title, #news-subtitle, #news-earlier, #news-sources-btn, #news-sources, #news-paper, #news-all) { display: none; }
+.news-view[data-edition="tech"] :is(#news-title, #news-subtitle, #news-fresh, #news-earlier, #news-sources-btn, #news-sources, #news-paper, #news-all) { display: none; }
 /* The title sits where the daily paper's does. */
 #tech-view { margin-top: -14px; overflow-x: clip; }
 /* The first piece across the page, the others in columns under it. */
@@ -43,6 +43,11 @@
 .paper-head .library-actions { justify-content: flex-end; }
 .paper-name { margin: 4px 0 14px; font-family: var(--font-display); font-size: clamp(44px, 8.6vw, 104px); font-weight: 600; line-height: 1; letter-spacing: -0.035em; text-align: center; color: var(--text); }
 .paper-dateline { margin: 0; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 24px; padding: 8px 0; border-top: 3px double var(--text); border-bottom: 1px solid var(--text); font-family: var(--font-display); font-size: 16px; color: var(--text); }
+.paper-fresh { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 8px; font-size: 14px; line-height: 1.4; color: var(--text-muted); }
+.paper-fresh[hidden] { display: none; }
+.paper-fresh p { margin: 0; min-width: 0; }
+.paper-fresh button { flex: none; }
+.paper-fresh button:disabled { opacity: .55; cursor: default; }
 
 /* Columns keep their dividing line inside the gap; the first line of each row is cut off at the edge. */
 .paper-top, .paper-back-columns { --gutter: 26px; display: flex; flex-wrap: wrap; margin-inline: calc(var(--gutter) * -1); overflow: hidden; row-gap: 28px; }
@@ -89,7 +94,7 @@
 .paper-end { display: flex; flex-direction: column; justify-content: center; gap: 8px; }
 .paper-end .paper-title { font-size: 30px; }
 
-.paper-phone { display: flex; flex-direction: column; gap: 12px; min-height: calc(100dvh - 285px); }
+.paper-phone { display: flex; flex-direction: column; gap: 12px; min-height: calc(100dvh - 337px); }
 .paper-bars { display: flex; gap: 4px; }
 .paper-bars span { flex: 1; height: 4px; border-radius: 2px; background: var(--border-strong); }
 .paper-bars .on { background: var(--text); }
@@ -143,6 +148,7 @@
   .tech-side > .paper-story:not(:first-child) { padding-top: 18px; border-top: 1px solid var(--border-strong); }
   .paper-name { margin: 12px 0 10px; font-size: clamp(38px, 13.2vw, 60px); }
   .paper-dateline { font-size: 14px; padding: 6px 0; }
+  .paper-fresh button { min-height: 44px; }
   .articles-times { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }
   .articles-times .library-action-btn { min-height: 44px; justify-content: center; }
   .article-row-words { flex-basis: 100%; }

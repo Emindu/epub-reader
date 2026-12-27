@@ -60,6 +60,21 @@ assert.ok(Math.max(...Object.values(Object.groupBy(paperStories(makePaper({ item
 assert.equal(makePaper({ items: [], feeds, now: NOW }), null);
 assert.equal(paperDay(new Date(2026, 11, 26, 1).getTime()), '2026-12-25');
 assert.equal(paperDay(new Date(2026, 11, 26, 5).getTime()), '2026-12-26');
+// A refresh keeps what was read, never grows, and does not bring a read event back from another source.
+{
+  const later = NOW + 2 * HOUR, news = ['lnw', 'economynext'].map(feedId => ({ id: 'https://new.example/' + feedId, link: 'https://new.example/' + feedId, feedId, title: 'Colombo harbour opens giant western container terminal', summary: words.trim(), published: later - HOUR, fetchedAt: later }));
+  const again = keep => makePaper({ items: [...items, ...news], feeds, now: later, keep, keepLead: keep[0]?.id === paper.lead.id });
+  const mid = again([all[3], all[5]]);
+  assert.equal(paperStories(mid).length, 8);
+  assert.equal(mid.lead.title, news[0].title, 'the best new story leads when the old one was not read');
+  assert.ok([all[3], all[5]].every(s => mid.stories.includes(s)));
+  const top = again([paper.lead]);
+  assert.equal(top.lead, paper.lead, 'a read top story stays on top');
+  assert.equal(paperStories(top).filter(s => /Christmas message/i.test(s.title)).length, 1);
+  assert.ok(top.stories.some(s => s.title === news[0].title));
+  assert.deepEqual(paperStories(again(all)), all, 'a paper that was read whole stays');
+  assert.ok(Math.max(...Object.values(Object.groupBy(paperStories(mid), s => s.feedId)).map(g => g.length)) <= 3);
+}
 console.log('Picking rules passed');
 for (const s of all) console.log(`  ${s.section}: ${s.title}${s.also.length ? ` (also ${s.also})` : ''}`);
 
@@ -266,4 +281,100 @@ try {
     await ctx.close();
     console.log(mobile ? 'Phone' : 'Desktop', 'news paper and Articles page passed');
   }
+
+  // The Refresh button, on a computer and on a phone.
+  await Promise.all([false, true].map(async mobile => {
+    const ctx = await browser.newContext({ isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block', viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1200 } });
+    ctx.setDefaultTimeout(10_000);
+    const page = await ctx.newPage(), errors = [];
+    page.on('pageerror', e => errors.push(String(e)));
+    await page.clock.install({ time: NOW });
+    let up = true, extra = '', calls = 0, wait = null;
+    await ctx.route('**/api/feed?*', async r => {
+      calls++; await wait;
+      const id = hostOf[new URL(new URL(r.request().url()).searchParams.get('url')).hostname];
+      const body = id ? xml(id) : '<rss><channel><item><title>Old</title><link>https://old.example/1</link><pubDate>Tue, 01 Sep 2026 00:00:00 GMT</pubDate></item></channel></rss>';
+      return up ? r.fulfill({ contentType: 'text/xml', body: ['lnw', 'economynext'].includes(id) && extra ? body.replace('<item>', extra.replace('ID', id) + '<item>') : body }) : r.fulfill({ status: 502, body: 'The source did not answer.' });
+    });
+    await ctx.route('**/api/article?*', r => r.fulfill({ contentType: 'text/html', body: page_('Saved ' + new URL(r.request().url()).searchParams.get('url').split('/').pop()) }));
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-library-nav=news]').click();
+    await page.locator('#news-paper .paper-title').first().waitFor();
+    const row = page.locator('#news-fresh'), button = row.getByRole('button', { name: 'Refresh' }), says = row.getByRole('status');
+    const kept = () => page.evaluate(() => localStorage['read.news.papers']);
+    const ids = p => [p.lead, ...p.stories].map(s => s.id);
+    assert.match(await says.innerText(), /^Updated 6:00\sPM$/);
+    const box = await button.boundingBox();
+    assert.ok(box.height >= (mobile ? 44 : 28) && box.x + box.width <= (mobile ? 390 : 1440), 'the button fits');
+
+    // One story is read and saved, and the puzzle is begun.
+    if (mobile) await page.getByRole('button', { name: 'Read in full' }).click(); else await page.locator('.is-lead .paper-open').click();
+    await page.waitForSelector('#text-container');
+    await page.locator('#back-to-library-btn').evaluate(b => b.click());
+    await page.evaluate(() => { localStorage['read.news.puzzle'] = JSON.stringify({ '2026-12-25': Array(36).fill(0).map((_, i) => i % 6 + 1) }); });
+    const state = () => page.evaluate(() => [localStorage['read.news.puzzle'], JSON.parse(localStorage['read.library']).map(b => b.title).join()]);
+    const first = await kept(), [before] = JSON.parse(first), had = await state();
+    const same = async why => { assert.equal(await kept(), first, why); assert.deepEqual(await state(), had, why); };
+
+    // Nothing newer; sources that fail; no connection. The paper stays as it is each time.
+    await page.clock.setSystemTime(NOW + HOUR / 2);
+    let count = calls;
+    await button.click();
+    await says.getByText('Updated 6:00 PM. Nothing newer yet.').waitFor();
+    assert.ok(calls > count, 'the sources are asked again'); await same('nothing newer');
+    await shot(page, mobile ? 'phone-refresh-none' : 'refresh-none');
+    up = false; await button.click();
+    await says.getByText('it is still the same. Too few news sources answered').waitFor(); await same('sources down');
+    assert.ok(await page.locator('#news-paper .paper-title').first().isVisible());
+    await ctx.setOffline(true); await button.click();
+    await says.getByText('You are offline.').waitFor(); await same('offline');
+    await shot(page, mobile ? 'phone-refresh-fail' : 'refresh-fail');
+    await ctx.setOffline(false); up = true;
+
+    // Something new, asked for with the keyboard.
+    extra = `<item><title>Colombo harbour opens giant western container terminal</title><link>https://new.example/ID</link><pubDate>${new Date(NOW + HOUR).toUTCString()}</pubDate><description>${words}</description></item>`;
+    await page.clock.setSystemTime(NOW + 2 * HOUR);
+    let go; wait = new Promise(done => { go = done; });
+    await button.focus(); await page.keyboard.press('Enter');
+    await says.getByText('Getting the newest stories…').waitFor();
+    assert.ok(await button.isDisabled()); assert.equal(await kept(), first, 'the old paper stays until the new one is complete');
+    assert.ok(await page.locator('#news-paper .paper-title').first().isVisible());
+    await shot(page, mobile ? 'phone-refreshing' : 'refreshing');
+    go(); wait = null;
+    await says.getByText(/Updated 8:00\sPM\. \d+ new stor(y|ies)\./).waitFor();
+    assert.ok(await button.evaluate(b => b === document.activeElement), 'the button has the focus again');
+    const papers = JSON.parse(await kept()), [after] = papers;
+    assert.equal(papers.length, 1); assert.equal(after.day, before.day); assert.deepEqual(after.quote, before.quote);
+    assert.equal(ids(after).length, 8); assert.equal(new Set(ids(after)).size, 8);
+    assert.ok(ids(after).some(id => id.startsWith('https://new.example/')));
+    assert.equal(after.lead.id, before.lead.id, 'the read story stays on top');
+    assert.deepEqual(await state(), had, 'the puzzle and Articles are as they were');
+    const lead = mobile ? page.locator('.paper-card .paper-meta') : page.locator('.is-lead.is-read .paper-meta');
+    assert.match(await lead.innerText(), /^Read\. /);
+    await shot(page, mobile ? 'phone-refreshed' : 'refreshed');
+    const wide = await page.evaluate(() => { const m = document.querySelector('.library-main'); return m.scrollWidth - m.clientWidth; });
+    assert.ok(wide <= 1, 'it fits the width');
+
+    // It is kept, and nothing refreshes by itself. An earlier paper has no button.
+    const now = await kept(); count = calls;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.locator('[data-library-nav=news]').click();
+    await says.getByText(/^Updated 8:00\sPM$/).waitFor();
+    await page.clock.runFor(3 * HOUR);
+    assert.equal(calls, count); assert.equal(await kept(), now);
+    // The long read's text came with the first paper and is still here.
+    if (mobile) { for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Next', exact: true }).click(); await page.getByRole('button', { name: 'Read in full' }).click(); }
+    else await page.locator('.paper-long .paper-open').click();
+    await page.locator('#text-container').getByText('Birds return').first().waitFor();
+    await page.locator('#back-to-library-btn').evaluate(b => b.click());
+    await page.clock.setSystemTime(NOW + 14 * HOUR);
+    await page.locator('[data-library-nav=library]').click(); await page.locator('[data-library-nav=news]').click();
+    await page.locator('#news-subtitle').getByText('Saturday').waitFor();
+    await page.locator('#news-paper .paper-title').first().waitFor(); assert.ok(await row.isVisible());
+    await page.selectOption('#news-earlier', before.day);
+    assert.ok(await row.isHidden());
+    assert.deepEqual(errors, []);
+    await ctx.close();
+    console.log(mobile ? 'Phone' : 'Desktop', 'Refresh passed');
+  }));
 } finally { await browser.close(); await server.close(); }

@@ -1,13 +1,17 @@
 // The Tech Read: the day's long technical pieces, made once by the sync server and the same
 // as on the Kindle. This page lists them; a piece opens in the reader like any other article.
+// Refresh makes the day's paper again on the server, around the pieces that were read.
 import type { NewsItem } from '../../src/news';
+import { freshRow, plainReason } from './fresh-row';
 import { dayDate, paperDay } from './paper';
 
 export interface TechPiece {
   title: string; link: string; source: string; author: string; section: string;
   published: number; votes: number; minutes: number; summary: string; html: string;
 }
-export interface TechPaper { day: string; days: string[]; pieces: TechPiece[]; quiet?: boolean }
+export interface TechPaper { day: string; days: string[]; pieces: TechPiece[]; quiet?: boolean; madeAt?: number;
+  same?: boolean; message?: string }         // answers to the two questions below
+export interface TechWanted { have?: number; refresh?: true; read?: string[] }
 
 const DAYS_KEY = 'read.news.tech.days';
 const KEPT = 14;
@@ -18,7 +22,7 @@ export function initTechRead(options: {
   earlier: HTMLSelectElement;
   account: () => string | undefined;
   signIn: () => void;
-  load: (day: string) => Promise<TechPaper>;
+  load: (day: string, wanted?: TechWanted) => Promise<TechPaper>;
   save: (name: string, paper: TechPaper) => Promise<void>;
   saved: (name: string) => Promise<TechPaper | null>;
   drop: (name: string) => Promise<void>;
@@ -31,6 +35,8 @@ export function initTechRead(options: {
   let paper: TechPaper | null = null;
   let owner = '';               // the account the paper on screen belongs to
   let loading = '', problem = '';
+  let busy = false, told = '';  // a refresh is running, and what the last one found
+  const fresh = freshRow('tech-fresh', () => { void refresh(); });
 
   const make = (tag: string, className = '', text = '') => {
     const node = document.createElement(tag);
@@ -67,9 +73,11 @@ export function initTechRead(options: {
     sheet.replaceChildren(box);
   };
 
+  const onScreen = () => paper?.day === day() && owner === options.account() ? paper : null;
+
   function render(): void {
-    const account = options.account();
-    const shown = paper?.day === day() && owner === account ? paper : null;
+    const account = options.account(), shown = onScreen();
+    fresh({ shown: shown?.day === paperDay(), madeAt: shown?.madeAt, busy, note: told });
     const minutes = shown?.pieces.reduce((sum, p) => sum + p.minutes, 0);
     dateline.replaceChildren(...[dayDate(day()).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }),
       shown ? `${shown.pieces.length} long ${shown.pieces.length === 1 ? 'piece' : 'pieces'}, about ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}` : ''].filter(Boolean).map(t => make('span', '', t)));
@@ -98,24 +106,59 @@ export function initTechRead(options: {
     sheet.replaceChildren(...quiet, top, end);
   }
 
-  async function get(): Promise<void> {
+  /** Show the day's paper, from this device if it is kept here. True when the server was asked. */
+  async function get(): Promise<boolean> {
     const account = options.account(), wanted = day();
-    if (!account || loading === account + wanted || (paper?.day === wanted && owner === account)) { render(); return; }
+    if (!account || loading === account + wanted || (paper?.day === wanted && owner === account)) { render(); return false; }
     loading = account + wanted; problem = ''; render();
-    let got: TechPaper | null = null, failed = '';
+    let got: TechPaper | null = null, failed = '', asked = false;
     try {
       got = await options.saved(nameOf(account, wanted)).catch(() => null);
       if (!got) {
+        asked = true;
         got = await options.load(wanted);
-        await options.save(nameOf(account, wanted), got).catch(error => console.warn('The tech paper could not be kept', error));
-        remember(nameOf(account, wanted));
+        await keep(account, got);
       }
     } catch (error) { failed = String((error as Error)?.message || error); }
-    if (loading !== account + wanted) return;           // another day or account was asked for meanwhile
+    if (loading !== account + wanted) return asked;           // another day or account was asked for meanwhile
     loading = '';
-    if (got) { paper = { ...got, days: [...new Set([...got.days, ...(owner === account ? paper?.days || [] : [])])] }; owner = account; }
+    if (got) put(account, got);
     else problem = failed || 'The tech paper could not be fetched.';
     render();
+    return asked;
+  }
+  function put(account: string, got: TechPaper): void {
+    paper = { ...got, days: [...new Set([...got.days, ...(owner === account ? paper?.days || [] : [])])] }; owner = account;
+  }
+  async function keep(account: string, got: TechPaper): Promise<void> {
+    await options.save(nameOf(account, got.day), got).catch(error => console.warn('The tech paper could not be kept', error));
+    remember(nameOf(account, got.day));
+  }
+  /** Another browser may have refreshed today's paper since this one kept its copy. */
+  async function check(): Promise<void> {
+    const account = options.account(), before = onScreen();
+    if (!account || !before || before.day !== paperDay() || busy) return;
+    const got = await options.load(before.day, { have: before.madeAt || 0 }).catch(() => null);      // offline: the copy will do
+    if (!got || got.same || !got.pieces?.length || got.madeAt === before.madeAt || busy || onScreen() !== before) return;
+    await keep(account, got);
+    if (busy || onScreen() !== before) return;
+    put(account, got); told = ''; render();
+  }
+  async function refresh(): Promise<void> {
+    const account = options.account(), before = onScreen();
+    if (busy || !account || !before) return;
+    const here = () => day() === before.day && options.account() === account;      // not gone to another paper meanwhile
+    busy = true; told = ''; render();
+    try {
+      const { message = '', ...got } = await options.load(before.day, { refresh: true, read: before.pieces.map(p => p.link).filter(options.isRead) });
+      if (!got.pieces?.length) throw new Error('The server sent no paper.');
+      const added = got.pieces.filter(p => !before.pieces.some(o => o.link === p.link)).length;
+      await keep(account, got);
+      if (here()) { put(account, got); told = message || (added ? `${added} new ${added === 1 ? 'piece' : 'pieces'}.` : ''); }
+    } catch (error) {
+      if (here()) told = `The paper could not be refreshed, so it is still the same. ${plainReason(error)}`;
+    }
+    busy = false; render();
   }
   function remember(name: string): void {
     let names: string[] = [];
@@ -125,6 +168,6 @@ export function initTechRead(options: {
     try { localStorage.setItem(DAYS_KEY, JSON.stringify(names)); } catch (error) { console.warn('News state could not be saved', error); }
   }
 
-  earlier.addEventListener('change', () => { chosen = earlier.value === paperDay() ? '' : earlier.value; void get(); });
-  return { show: () => { chosen = ''; void get(); } };
+  earlier.addEventListener('change', () => { chosen = earlier.value === paperDay() ? '' : earlier.value; told = ''; void get(); });
+  return { show: () => { chosen = ''; if (!busy) told = ''; void get().then(asked => { if (!asked) void check(); }); } };
 }

@@ -26,7 +26,7 @@
    so web/ can copy it as-is. Keep it free of non-erasable TypeScript (enums,
    constructor parameter properties): sync-server/client.test.mjs runs it in Node. */
 
-import type { TechPaper } from './tech-read';
+import type { TechPaper, TechWanted } from './tech-read';
 export const GLOBAL = '*';
 /** Kinds whose disappearance means "deleted here". A `book` item (book: GLOBAL,
     key: its contentKey) disappearing means the book was removed from the library;
@@ -336,9 +336,10 @@ export class Sync {
     return this.api('/v1/kindle', { action: 'news', off, custom });
   }
 
-  /** The day's Tech Read, the same one as on the Kindle; made now if it is not there yet. */
-  techPaper(day: string): Promise<TechPaper> {
-    return this.api('/v1/kindle', { action: 'tech', day });
+  /** The day's Tech Read, the same one as on the Kindle; made now if it is not there yet.
+   *  `have` asks only whether the copy made then is still the paper; `refresh` looks for newer pieces and keeps the read ones. */
+  techPaper(day: string, wanted: TechWanted = {}): Promise<TechPaper> {
+    return this.api('/v1/kindle', { ...wanted, action: 'tech', day });
   }
 
   /** What the paired Kindle last reported; `day` is today's local date, YYYY-MM-DD. */

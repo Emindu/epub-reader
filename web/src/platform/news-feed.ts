@@ -5,7 +5,7 @@ export async function fetchNewsFeedXml(url: string, token?: string): Promise<str
   try {
     res = await fetch(`/api/feed?url=${encodeURIComponent(url)}`, {
       headers: { 'X-Read-Client': '1', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      redirect: 'error',
+      redirect: 'error', cache: 'no-store',
     });
   } catch {
     throw new Error("Couldn't reach the Read server.");

@@ -43,6 +43,14 @@ test('rejects requests without a valid token', async () => {
   assert.equal(res.status, 401);
 });
 
+test('refreshing the tech paper needs a signed-in account', async () => {
+  const body = { action: 'tech', day: '2026-12-27', refresh: true, read: [] };
+  assert.equal((await call('POST', '/v1/kindle', { user: null, body })).status, 401);
+  const res = await fetch(`${base}/v1/kindle`, { method: 'POST', headers: { Authorization: 'ReadDevice abc.def', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal(res.status, 401);
+  assert.equal((await call('POST', '/v1/kindle', { user: 'refresh', body: { ...body, read: 'all' } })).status, 400);
+});
+
 test('push then pull round-trips, and the cursor only moves forward', async () => {
   const push = await call('POST', '/v1/sync', { user: 'rt', body: { items: [hl('/4/2', 100), hl('/4/6', 100)] } });
   assert.equal(push.status, 200);

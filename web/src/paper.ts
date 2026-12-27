@@ -102,25 +102,33 @@ export interface PaperInput {
   saved?: LongRead | null;              // an unread article to fall back on for the long read
   now?: number;
   count?: number;                       // stories in the paper; the Kindle's three a day are shorter
+  keep?: PaperStory[];                  // already in the paper and read, when it is refreshed
+  keepLead?: boolean;                   // the first of them is the top story and stays so
 }
 
-export function makePaper({ items, feeds, used = new Set(), read = new Set(), saved, now = Date.now(), count: size = STORY_COUNT }: PaperInput): Paper | null {
+export function makePaper({ items, feeds, used = new Set(), read = new Set(), saved, now = Date.now(), count: size = STORY_COUNT, keep = [], keepLead = false }: PaperInput): Paper | null {
   const feedOf = new Map(feeds.map(f => [f.id, f]));
   // Some feeds give no date, or one slightly in the future.
   const timeOf = (i: NewsItem) => Math.min(i.published || i.fetchedAt, now);
   const pool: Candidate[] = [];
   for (const item of items) {
     const feed = feedOf.get(item.feedId);
-    if (feed && !NOT_NEWS.has(categoryOf(feed)) && !used.has(item.id)) {
+    if (feed && !NOT_NEWS.has(categoryOf(feed)) && !used.has(item.id) && !keep.some(s => s.id === item.id)) {
       pool.push({ item, feed, words: headlineWords(item.title), at: timeOf(item) });
     }
   }
   pool.sort((a, b) => b.at - a.at);
-  const within = (hours: number) => joinEvents(pool.filter(c => c.at >= now - hours * HOUR));
+  const told = keep.map(s => headlineWords(s.title));       // an event that a kept story already covers
+  const within = (hours: number) => joinEvents(pool.filter(c => c.at >= now - hours * HOUR))
+    .filter(g => !g.some(c => told.some(words => sameEvent(words, c.words))));
 
-  const picked: PaperStory[] = [];
+  const picked: PaperStory[] = [...keep];
   const perSource = new Map<string, number>(), perSection = new Map<string, number>();
   const count = (m: Map<string, number>, k: string) => m.get(k) || 0;
+  for (const s of keep) {
+    perSource.set(s.feedId, count(perSource, s.feedId) + 1);
+    perSection.set(s.section, count(perSection, s.section) + 1);
+  }
   let left = new Set(within(24));
   const pick = (sectionCap: number) => {
     while (picked.length < size) {
@@ -154,7 +162,7 @@ export function makePaper({ items, feeds, used = new Set(), read = new Set(), sa
   pick(size);      // too few sections switched on to fill the page
   if (!picked.length) return null;
 
-  const [lead, ...rest] = picked;
+  const lead = (!keepLead && picked[keep.length]) || picked[0], rest = picked.filter(s => s !== lead);
   const place = (s: PaperStory) => { const i = SECTION_ORDER.indexOf(s.section); return i < 0 ? SECTION_ORDER.length : i; };
   rest.sort((a, b) => place(a) - place(b) || a.section.localeCompare(b.section));
 

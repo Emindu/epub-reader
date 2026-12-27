@@ -60,6 +60,8 @@ test('sources and picking rules match the web app',()=>{
     assert.equal(mine.stories.length,7);
     assert.deepEqual(mine,appPaper({items,feeds:DEFAULT_FEEDS,used,now}));
     assert.deepEqual(makePaper({items,feeds:DEFAULT_FEEDS,used,now,count:5}),appPaper({items,feeds:DEFAULT_FEEDS,used,now,count:5}));
+    for(const [keep,keepLead] of [[[mine.stories[1],mine.stories[4]],false],[[mine.lead,mine.stories[2]],true]])
+      assert.deepEqual(makePaper({items,feeds:DEFAULT_FEEDS,used,now,keep,keepLead}),appPaper({items,feeds:DEFAULT_FEEDS,used,now,keep,keepLead}));
   }
 });
 
@@ -416,6 +418,117 @@ test('tech paper: today’s copy from an older version is made again for both, e
   const before=await techForWeb(store,files,'u',{day:'2026-12-20'},deps);
   assert.deepEqual(before.pieces,old);assert.ok(!before.quiet);
   assert.equal((await bytes(await dailyEdition(store,files,'u',{edition:'tech',day:'2026-12-20'},deps))).toString(),'old');
+});
+
+// Refreshing the tech paper.
+const MINUTE=60000,links=(r,...names)=>r.pieces.filter(p=>names.includes(p.title)).map(p=>p.link);
+const refresh=(kept,deps,read=[],more={})=>techForWeb(kept.store,kept.files,'u',{day:today,refresh:true,read,...more},deps);
+const later=(feeds,after=HOUR,...rest)=>{const w=techWeb(feeds,...rest);return {...w,deps:{...w.deps,now:at+after}};};
+const FOUR={fly:[['Fly',at-HOUR]],bair:[['Bair',at-HOUR]],github:[['Github',at-HOUR]],willison:[['Willison',at-HOUR]]};
+const NEWER={cloudflare:[['New system',at+30*MINUTE]],lilianweng:[['New AI',at+30*MINUTE]],quanta:[['New research',at+30*MINUTE]],ronacher:[['New code',at+30*MINUTE]]};
+const stored=async kept=>({entry:(await kept.store.kindle('u')).daily.tech[0],files:[...kept.files.files.keys()].sort(),daily:JSON.stringify((await kept.store.kindle('u')).daily)});
+const epub=async(kept,deps)=>{const book=await open(await dailyEdition(kept.store,kept.files,'u',{edition:'tech',day:today},deps));return Object.fromEntries(Object.entries(book).filter(([k])=>k.endsWith('xhtml')));};
+
+test('refresh: pieces that were read stay as they are, others give way, and the Kindle gets the same paper',async()=>{
+  const kept=setup(),first=await tech(techWeb(FOUR).deps,kept),before=await epub(kept,techWeb({}).deps);
+  assert.equal(first.madeAt,at);
+  const {deps}=later({...FOUR,...NEWER}),got=await refresh(kept,deps,links(first,'Bair'));
+  assert.equal(got.error,undefined);assert.equal(got.pieces.length,4);assert.equal(got.madeAt,at+HOUR);assert.equal(got.message,undefined);
+  assert.deepEqual(got.pieces.find(p=>p.title==='Bair'),first.pieces.find(p=>p.title==='Bair'));
+  assert.ok(titles(got).filter(t=>t.startsWith('New')).length>=1);
+  const book=await epub(kept,techWeb({}).deps),front=book['OEBPS/part-0.xhtml'];
+  for(const p of got.pieces)assert.ok(front.includes(p.title),p.title);
+  assert.equal(Object.keys(book).length,Object.keys(before).length);
+  const chapter=b=>Object.values(b).find(x=>x.includes('<title>Bair</title>')&&x.includes('para11'));
+  assert.equal(chapter(book),chapter(before),'a kept piece is the same in the e-book');
+  const now=await stored(kept);
+  assert.equal(now.files.length,2,'the replaced files are gone');
+  assert.deepEqual(now.entry.ids,got.pieces.map(p=>p.link));
+  // Asked again as usual, by this browser and by one with the older copy.
+  assert.deepEqual((await tech(techWeb({}).deps,kept)).pieces,got.pieces);
+  const check=have=>techForWeb(kept.store,kept.files,'u',{day:today,have},techWeb({}).deps);
+  assert.deepEqual(await check(got.madeAt),{day:today,madeAt:got.madeAt,same:true});
+  assert.deepEqual((await check(first.madeAt)).pieces,got.pieces);
+});
+
+test('refresh: only a piece that was read may be older than 24 hours',async()=>{
+  const old={fly:[['Read and old',at-23*HOUR]],bair:[['Unread and old',at-23*HOUR]],github:[['Still fresh',at-HOUR]]};
+  const kept=setup(),first=await tech(techWeb(old).deps,kept);
+  assert.equal(first.pieces.length,3);
+  const got=await refresh(kept,later({...old,cloudflare:[['New',at+HOUR]],quanta:[['Too old to be new',at-23*HOUR]]},2*HOUR).deps,links(first,'Read and old'));
+  assert.deepEqual(titles(got),['New','Read and old','Still fresh']);
+  // A link that is not in the paper brings nothing in.
+  const other=setup();await tech(techWeb(old).deps,other);
+  assert.ok(!titles(await refresh(other,later({...old,cloudflare:[['New',at+HOUR]]},2*HOUR).deps,['https://quanta.test/0'])).includes('Too old to be new'));
+});
+
+test('refresh: nothing newer, or a source that has gone quiet, keeps the paper whole',async()=>{
+  const old={...FOUR,bair:[['Bair',at-23*HOUR]]},kept=setup(),first=await tech(techWeb(old).deps,kept),before=await stored(kept);
+  const got=await refresh(kept,later({},2*HOUR).deps,links(first,'Fly'));
+  assert.equal(got.message,'Nothing newer yet.');
+  assert.deepEqual([got.pieces,got.madeAt],[first.pieces,at]);
+  assert.deepEqual((await stored(kept)).files,before.files);
+  // One new piece, while no source lists the old ones any more: they still count, and are not fetched again.
+  const quiet=setup();await tech(techWeb(FOUR).deps,quiet);
+  const {deps,asked}=later({cloudflare:[['New',at+HOUR]]},2*HOUR),more=await refresh(quiet,deps);
+  assert.equal(more.pieces.length,4);assert.ok(titles(more).includes('New'));
+  assert.ok(!asked.some(u=>/(fly|bair|github|willison)\.test/.test(u)));
+});
+
+test('refresh: at most once in 15 minutes for each account, and two at once count as one',async()=>{
+  const kept=setup();await tech(techWeb(FOUR).deps,kept);
+  const one=later({...FOUR,...NEWER}),two=later({...FOUR,...NEWER});
+  const [a,b]=await Promise.all([refresh(kept,one.deps),refresh(kept,two.deps)]);
+  assert.equal(a.message,undefined);assert.equal(b.message,'Refreshed a few minutes ago. You can refresh again in 15 minutes.');
+  assert.deepEqual(b.pieces,a.pieces);assert.equal(two.asked.length,0);
+  assert.match((await refresh(kept,later({},HOUR+14*MINUTE+30000).deps)).message,/again in 1 minute\.$/);
+  const after=later({},HOUR+15*MINUTE);
+  assert.equal((await refresh(kept,after.deps)).message,'Nothing newer yet.');assert.ok(after.asked.length);
+  assert.match((await refresh(kept,later({},HOUR+20*MINUTE).deps)).message,/^Refreshed a few/,'a refresh that found nothing counts');
+  const other={store:kept.store,files:kept.files};
+  await techForWeb(other.store,other.files,'v',{day:today},techWeb(FOUR).deps);
+  assert.equal((await techForWeb(other.store,other.files,'v',{day:today,refresh:true,read:[]},later({}).deps)).message,'Nothing newer yet.');
+});
+
+test('refresh: a failure of any kind leaves the old paper as it was and can be tried again',async()=>{
+  const kept=setup(),first=await tech(techWeb(FOUR).deps,kept),before=await stored(kept);
+  const good=later({...FOUR,...NEWER}).deps,write=kept.files.write.bind(kept.files),quietly=console.error;
+  const same=async()=>{const s=await stored(kept);assert.equal(s.daily,before.daily);const got=await tech(techWeb({}).deps,kept);assert.deepEqual([got.pieces,got.madeAt],[first.pieces,at]);assert.ok((await epub(kept,good))['OEBPS/part-0.xhtml']);};
+  assert.match((await refresh(kept,{...good,get:async()=>null})).error,/Too few tech sources answered/);await same();
+  console.error=()=>{};
+  try{
+    for(const fails of [/^application\/epub/,/json$/]){
+      kept.files.write=async(uid,key,bytes,type)=>{if(fails.test(type))throw Error('disk');return write(uid,key,bytes,type);};
+      assert.match((await refresh(kept,good)).error,/went wrong/);await same();
+    }
+  }finally{kept.files.write=write;console.error=quietly;}
+  assert.ok((await refresh(kept,good)).pieces.some(p=>p.title.startsWith('New')),'no waiting after a failure');
+});
+
+test('refresh: all read, no paper yet, an earlier day, and bad input',async()=>{
+  const kept=setup(),first=await tech(techWeb(FOUR).deps,kept),all=first.pieces.map(p=>p.link),{deps,asked}=later(NEWER);
+  const done=await refresh(kept,deps,all);
+  assert.match(done.message,/^You have read all/);assert.deepEqual(done.pieces,first.pieces);assert.equal(asked.length,0);
+  for(const bad of [{read:undefined},{read:'x'},{read:[1]},{read:Array(21).fill('https://a.test/')},{read:['x'.repeat(2001)]},{refresh:'yes'},{refresh:false},{day:'soon'},{day:'2020-01-01'}])
+    assert.ok((await refresh(kept,deps,[],bad)).error,JSON.stringify(bad).slice(0,60));
+  assert.equal(asked.length,0);
+  assert.equal((await refresh(setup(),deps)).pieces.length,4,'made if there is none');
+  await techForWeb(kept.store,kept.files,'u',{day:'2026-12-28'},later(NEWER,20*HOUR).deps);
+  assert.match((await refresh(kept,later(NEWER,21*HOUR).deps)).error,/Only the newest/);
+});
+
+test('refresh: the three news papers are not touched, and refreshed files go with their day',async()=>{
+  const kept=setup(),{get}=web();
+  for(const part of ['morning','afternoon','evening'])assert.equal((await dailyEdition(kept.store,kept.files,'u',{edition:'paper',day:today,part},{now:at,get})).status,200);
+  const files=new Map(kept.files.files),list=JSON.stringify((await kept.store.kindle('u')).daily.paper);
+  await tech(techWeb(FOUR).deps,kept);assert.equal((await refresh(kept,later({...FOUR,...NEWER}).deps)).madeAt,at+HOUR);
+  assert.equal(JSON.stringify((await kept.store.kindle('u')).daily.paper),list);
+  for(const [name,f] of files)assert.ok(kept.files.files.get(name).body.equals(f.body));
+  assert.equal(kept.files.files.size,3+2);
+  await kept.store.kindle('u',s=>({...s,daily:{...s.daily,tech:[...s.daily.tech,...Array.from({length:13},(_,i)=>({day:'2027-01-'+(i+10),v:2,ids:[]}))]}}));
+  const next=await techForWeb(kept.store,kept.files,'u',{day:'2026-12-28'},later({evans:[['Next day',at+19*HOUR]]},20*HOUR).deps);
+  assert.deepEqual(titles(next),['Next day']);assert.ok(!next.days.includes(today));
+  assert.equal(kept.files.files.size,3+2,'the day that went took its files along');
 });
 
 test('a page’s own date and subject are read',()=>{

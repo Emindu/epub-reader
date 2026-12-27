@@ -10654,7 +10654,7 @@ function wire() {
     dropBodies: day => blobDelete(`news/${day}.json`),
     account: () => sync?.readerAccount,
     shareChoices: (off, custom) => sync!.shareNewsChoices(off, custom),
-    techPaper: day => sync!.techPaper(day),
+    techPaper: (day, wanted) => sync!.techPaper(day, wanted),
     saveTech: (name, paper) => blobPut(`news/${name}.json`, new TextEncoder().encode(JSON.stringify(paper))),
     savedTech: async name => {
       const bytes = await blobGet(`news/${name}.json`);

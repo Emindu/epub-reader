@@ -84,6 +84,7 @@ try {
     await press('[data-library-nav=articles]'); await look('articles');
     await page.locator('.article-row-actions button', { hasText: 'Drop' }).first().click(); await look('articles, dropped');
     await press('[data-library-nav=news]'); await page.locator('#news-paper .paper-title').first().waitFor(); await look('news');
+    await press('#news-fresh button'); await page.locator('#news-fresh button:enabled').waitFor(); await look('news, refreshed');
     for (let i = 1; i < 4; i++) { await page.evaluate(n => { const m = document.querySelector('.library-main'); m.scrollTo(0, m.scrollHeight * n / 3); }, i); await look(`news, part ${i + 1}`); }
     await press('#news-tech-btn'); await look('tech, signed out');
     await press('[data-library-nav=kindle]'); await look('kindle');
@@ -99,7 +100,7 @@ try {
       const req = r.request(), headers = { 'Access-Control-Allow-Origin': url, 'Access-Control-Allow-Headers': 'Content-Type, Authorization' };
       if (req.method() === 'OPTIONS') return r.fulfill({ status: 204, headers });
       const body = req.method() === 'POST' ? req.postDataJSON() : null;
-      if (body?.action === 'tech') return r.fulfill({ headers, json: { day: body.day, days: [body.day, '2026-12-20'], pieces: ['AI', 'Research', 'Software engineering', 'Systems'].map((section, n) => ({
+      if (body?.action === 'tech') return r.fulfill({ headers, json: { day: body.day, days: [body.day, '2026-12-20'], madeAt: Date.now(), ...(body.refresh && { message: 'Refreshed a few minutes ago. You can refresh again in 12 minutes.' }), pieces: ['AI', 'Research', 'Software engineering', 'Systems'].map((section, n) => ({
         title: HEADLINES[n], link: `https://t${n}.example/a`, source: 'A source with a long name', author: '', section, published: Date.now(), votes: 120, minutes: 9, summary: words, html: `<p>${words}</p>` })) } });
       return r.fulfill({ headers, json: req.url().endsWith('/kindle') ? {} : { items: [], results: [], cursor: 0, more: false } });
     });
@@ -108,6 +109,7 @@ try {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await press('[data-library-nav=news]'); await press('#news-tech-btn');
     await page.locator('#tech-paper .paper-open').first().waitFor(); await look('tech');
+    await press('#tech-fresh button'); await look('tech, refreshed');
     await page.evaluate(() => { const m = document.querySelector('.library-main'); m.scrollTo(0, m.scrollHeight); }); await look('tech, end');
     await ctx.close();
   }));

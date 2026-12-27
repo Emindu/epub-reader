@@ -60,22 +60,28 @@ function joinEvents(list) {
     }
     return groups;
 }
-export function makePaper({ items, feeds, used = new Set(), read = new Set(), saved, now = Date.now(), count: size = STORY_COUNT }) {
+export function makePaper({ items, feeds, used = new Set(), read = new Set(), saved, now = Date.now(), count: size = STORY_COUNT, keep = [], keepLead = false }) {
     const feedOf = new Map(feeds.map(f => [f.id, f]));
     // Some feeds give no date, or one slightly in the future.
     const timeOf = (i) => Math.min(i.published || i.fetchedAt, now);
     const pool = [];
     for (const item of items) {
         const feed = feedOf.get(item.feedId);
-        if (feed && !NOT_NEWS.has(categoryOf(feed)) && !used.has(item.id)) {
+        if (feed && !NOT_NEWS.has(categoryOf(feed)) && !used.has(item.id) && !keep.some(s => s.id === item.id)) {
             pool.push({ item, feed, words: headlineWords(item.title), at: timeOf(item) });
         }
     }
     pool.sort((a, b) => b.at - a.at);
-    const within = (hours) => joinEvents(pool.filter(c => c.at >= now - hours * HOUR));
-    const picked = [];
+    const told = keep.map(s => headlineWords(s.title)); // an event that a kept story already covers
+    const within = (hours) => joinEvents(pool.filter(c => c.at >= now - hours * HOUR))
+        .filter(g => !g.some(c => told.some(words => sameEvent(words, c.words))));
+    const picked = [...keep];
     const perSource = new Map(), perSection = new Map();
     const count = (m, k) => m.get(k) || 0;
+    for (const s of keep) {
+        perSource.set(s.feedId, count(perSource, s.feedId) + 1);
+        perSection.set(s.section, count(perSection, s.section) + 1);
+    }
     let left = new Set(within(24));
     const pick = (sectionCap) => {
         while (picked.length < size) {
@@ -112,7 +118,7 @@ export function makePaper({ items, feeds, used = new Set(), read = new Set(), sa
     pick(size); // too few sections switched on to fill the page
     if (!picked.length)
         return null;
-    const [lead, ...rest] = picked;
+    const lead = (!keepLead && picked[keep.length]) || picked[0], rest = picked.filter(s => s !== lead);
     const place = (s) => { const i = SECTION_ORDER.indexOf(s.section); return i < 0 ? SECTION_ORDER.length : i; };
     rest.sort((a, b) => place(a) - place(b) || a.section.localeCompare(b.section));
     const fresh = items.filter(i => {

@@ -23,7 +23,8 @@ try {
     const page = await ctx.newPage(), errors = [], asked = [];
     page.on('pageerror', e => errors.push(String(e)));
     const shot = async name => { if (process.env.TECH_SCREEN) await page.screenshot({ path: `${process.env.TECH_SCREEN}${mobile ? 'phone' : 'desktop'}-${name}.png` }); };
-    let answer = 'fail';
+    let answer = 'fail', madeAt = Date.now(), pieces = made, message, wait = null;
+    const checks = [], refreshes = [];
     await page.route('**/*', async route => {
       const req = route.request(), target = new URL(req.url());
       if (target.pathname.startsWith('/api/')) return route.fulfill({ status: 502, body: 'none' });
@@ -33,9 +34,18 @@ try {
       if (target.pathname === '/v1/kindle') {
         const body = req.postDataJSON();
         if (body.action !== 'tech') return route.fulfill({ headers, json: {} });
+        if (body.refresh) {
+          refreshes.push(body); await wait;
+          if (answer === 'fail') return route.fulfill({ headers, status: 400, json: { error: 'Too few tech sources answered. Try again in a few minutes.' } });
+          return route.fulfill({ headers, json: { day: body.day, days: [body.day, '2026-12-20'], madeAt, pieces, ...(message && { message }) } });
+        }
+        if (body.have !== undefined) {
+          checks.push(body.have);
+          return route.fulfill({ headers, json: body.have === madeAt ? { day: body.day, madeAt, same: true } : { day: body.day, days: [body.day, '2026-12-20'], madeAt, pieces } });
+        }
         asked.push(body.day);
         if (answer === 'fail') return route.fulfill({ headers, status: 400, json: { error: 'Too few tech sources answered. Try again in a few minutes.' } });
-        return route.fulfill({ headers, json: { day: body.day, days: [asked[0], '2026-12-20'], pieces: made, ...(quiet && { quiet }) } });
+        return route.fulfill({ headers, json: { day: body.day, days: [asked[0], '2026-12-20'], madeAt, pieces, ...(quiet && { quiet }) } });
       }
       if (target.pathname === '/v1/sync') return route.fulfill({ headers, json: req.method() === 'GET' ? { items: [], cursor: 0, more: false } : { results: [] } });
       if (req.resourceType() === 'image') return process.argv[2] ? route.continue() : route.fulfill({ contentType: 'image/png', body: dot });
@@ -85,15 +95,56 @@ try {
     await sheet.getByText('Read.').first().waitFor();
     assert.ok(await page.locator('#tech-view').isVisible(), 'back on the same page');
 
+    // Refresh: nothing newer, a limit, a failure, offline, and then a new piece beside the one that was read.
+    const row = page.locator('#tech-fresh'), button = row.getByRole('button', { name: 'Refresh' }), says = row.getByRole('status');
+    const time = () => page.evaluate(t => 'Updated ' + new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }), madeAt);
+    const names = () => sheet.locator('.paper-open').allInnerTexts();
+    assert.equal(await says.innerText(), await time());
+    for (const text of ['Nothing newer yet.', 'Refreshed a few minutes ago. You can refresh again in 9 minutes.']) {
+      message = text; await button.click();
+      await says.getByText(`${await time()}. ${text}`).waitFor(); assert.deepEqual(await names(), made.map(p => p.title));
+    }
+    assert.deepEqual(refreshes[0].read, [made[last].link]);
+    message = undefined; answer = 'fail'; await button.click();
+    await says.getByText('so it is still the same. Too few tech sources answered').waitFor(); assert.deepEqual(await names(), made.map(p => p.title));
+    await page.context().setOffline(true); await button.click();
+    await says.getByText('You are offline.').waitFor(); assert.deepEqual(await names(), made.map(p => p.title));
+    await shot('refresh-fail');
+    await page.context().setOffline(false);
+    answer = 'paper'; madeAt += 3600000;
+    pieces = made.map((p, i) => i === last ? p : { ...p, title: 'New: ' + p.title, link: p.link + '/new' });
+    let go; wait = new Promise(done => { go = done; });
+    await button.focus(); await page.keyboard.press('Enter');
+    await says.getByText('Getting the newest stories…').waitFor(); assert.ok(await button.isDisabled());
+    assert.deepEqual(await names(), made.map(p => p.title), 'the old paper stays until the new one is here');
+    await shot('refreshing'); go(); wait = null;
+    await says.getByText(`${await time()}. ${pieces.length - (pieces.length > 1 ? 1 : 0)} new `).waitFor();
+    assert.ok(await button.evaluate(b => b === document.activeElement), 'the button has the focus again');
+    assert.deepEqual(await names(), pieces.map(p => p.title));
+    assert.equal(await sheet.locator('.is-read').count(), 1); assert.ok(await wide() <= 1, 'it fits the width');
+    await shot('refreshed');
+
+    // A refresh in another browser is noticed when the page is opened again.
+    madeAt += 3600000; const elsewhere = pieces[0]; pieces = [{ ...elsewhere, title: 'From another browser' }, ...pieces.slice(1)];
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await open();
+    await sheet.getByText('From another browser').first().waitFor();
+    assert.equal(await says.innerText(), await time());
+    const sent = refreshes.length;
+
     // Kept on this device; an earlier one is fetched; the daily paper is one press away.
     const calls = asked.length;
     await page.reload({ waitUntil: 'domcontentloaded' });
     await open();
     await sheet.locator('.paper-open').first().waitFor();
     assert.equal(asked.length, calls, 'today’s paper is kept');
+    await page.waitForTimeout(300);
+    assert.equal(checks.at(-1), madeAt); assert.equal(refreshes.length, sent, 'it never refreshes by itself');
+    assert.ok(await row.isVisible());
     await page.selectOption('#tech-earlier', '2026-12-20');
     await page.locator('#tech-subtitle').getByText('December 20').waitFor();
     await sheet.getByText('That was the whole paper').waitFor();
+    assert.ok(await row.isHidden(), 'only today’s paper can be refreshed');
     await page.click('#news-daily-btn');
     assert.deepEqual(await page.locator('.library-main h1:visible').allInnerTexts(), ['The Daily Read']);
     assert.ok(await page.locator('#news-sources-btn').isVisible() && !await page.locator('#tech-earlier').isVisible());
