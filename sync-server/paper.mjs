@@ -60,7 +60,7 @@ function joinEvents(list) {
     }
     return groups;
 }
-export function makePaper({ items, feeds, used = new Set(), read = new Set(), saved, now = Date.now() }) {
+export function makePaper({ items, feeds, used = new Set(), read = new Set(), saved, now = Date.now(), count: size = STORY_COUNT }) {
     const feedOf = new Map(feeds.map(f => [f.id, f]));
     // Some feeds give no date, or one slightly in the future.
     const timeOf = (i) => Math.min(i.published || i.fetchedAt, now);
@@ -78,7 +78,7 @@ export function makePaper({ items, feeds, used = new Set(), read = new Set(), sa
     const count = (m, k) => m.get(k) || 0;
     let left = new Set(within(24));
     const pick = (sectionCap) => {
-        while (picked.length < STORY_COUNT) {
+        while (picked.length < size) {
             let best = null;
             for (const group of left) {
                 const sources = new Set(group.map(c => c.feed.id)).size;
@@ -104,12 +104,12 @@ export function makePaper({ items, feeds, used = new Set(), read = new Set(), sa
         }
     };
     pick(PER_SECTION);
-    if (picked.length < STORY_COUNT) { // yesterday's stories from other sections, before more of the same
+    if (picked.length < size) { // yesterday's stories from other sections, before more of the same
         const ids = new Set(picked.map(s => s.id));
         left = new Set(within(48).filter(g => !g.some(c => ids.has(c.item.id))));
         pick(PER_SECTION);
     }
-    pick(STORY_COUNT); // too few sections switched on to fill the page
+    pick(size); // too few sections switched on to fill the page
     if (!picked.length)
         return null;
     const [lead, ...rest] = picked;

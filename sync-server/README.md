@@ -99,16 +99,19 @@ pictures, using the guarded public-address fetch in `epub.mjs`. It never redirec
 credential to Cloud Storage. `action: "downloaded"` removes an item from the
 Send to Kindle queue only after the plugin has safely published its local file.
 
-With `{edition: "paper" | "threads", day: "YYYY-MM-DD"}` instead of an ID, the same route
-returns one of the two daily editions as an EPUB (`daily.mjs`). It is made on the first
-request for that day, stored beside the book files as `daily:<edition>:<day>` and listed on the
-pairing record, which keeps the newest 14 of each and stops stories from repeating. It is
-never a library item. `paper` picks stories with the web app's rules (`paper.mjs` is
+With `{edition: "paper" | "threads" | "tech", day: "YYYY-MM-DD", part?}` instead of an ID, the same route
+returns a daily edition as an EPUB (`daily.mjs`). It is made on the first
+request for it, stored beside the book files as `daily:<edition>:<day>[:<part>]` and listed on the
+pairing record, which keeps the newest 14 days of each and stops stories from repeating. It is
+never a library item. A paper's `part` is `morning`, `afternoon` or `evening`, chosen by the
+Kindle's clock; without it the paper is one for the whole day. `paper` picks stories with the web app's rules (`paper.mjs` is
 `web/src/paper.ts` without types; a test compares them) and takes the full text from the feed
 or the page through the guarded fetch. `threads` uses the public Hacker News search and item
-APIs. When too few sources answer, the route returns 503 with a sentence for the reader and
+APIs. `tech` picks up to 4 pieces of 800 to 8,000 words from `tech-feeds.mjs`, at most one per
+source, one from each area where possible, newer pieces and those with more Hacker News votes
+first, never shortened, with their pictures. An article is in only one edition. When too few sources answer, the route returns 503 with a sentence for the reader and
 keeps nothing. `POST /v1/kindle {action: "news", off, custom}` stores the sources chosen in
-the web app; without it the paper uses the built-in list. To try both with the real sites, run
+the web app; without it the paper uses the built-in list. To try them with the real sites, run
 `node scripts/try-daily-editions.mjs <folder>` from the repository root.
 
 ## E-reader (OPDS) feed

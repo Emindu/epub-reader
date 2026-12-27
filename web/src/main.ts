@@ -10611,6 +10611,14 @@ function wire() {
     dropBodies: day => blobDelete(`news/${day}.json`),
     account: () => sync?.readerAccount,
     shareChoices: (off, custom) => sync!.shareNewsChoices(off, custom),
+    techPaper: day => sync!.techPaper(day),
+    saveTech: (name, paper) => blobPut(`news/${name}.json`, new TextEncoder().encode(JSON.stringify(paper))),
+    savedTech: async name => {
+      const bytes = await blobGet(`news/${name}.json`);
+      return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null;
+    },
+    dropTech: name => blobDelete(`news/${name}.json`),
+    signIn: () => { openSettings(); $('settings-sync-nav').click(); },
   });
   articlesView = initArticlesView({
     list: () => library.filter(b => b.sourceUrl).map(articleRow),

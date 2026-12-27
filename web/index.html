@@ -214,6 +214,11 @@
         <section id="news-view" class="news-view" aria-label="News" hidden>
           <header class="paper-head">
             <div class="library-actions">
+              <div class="paper-switch" role="group" aria-label="Paper">
+                <button id="news-daily-btn" class="library-action-btn" type="button" aria-pressed="true">Daily</button>
+                <button id="news-tech-btn" class="library-action-btn" type="button" aria-pressed="false">Tech</button>
+              </div>
+              <select id="tech-earlier" class="library-action-btn" aria-label="Choose a tech paper" hidden></select>
               <select id="news-earlier" class="library-action-btn" aria-label="Choose a paper" hidden></select>
               <button id="news-sources-btn" class="library-action-btn" type="button">Sources</button>
             </div>
@@ -233,6 +238,11 @@
             <p id="news-add-status" class="news-add-status" hidden></p>
           </section>
           <div id="news-paper" class="news-paper"></div>
+          <section id="tech-view" aria-labelledby="tech-title">
+            <h1 id="tech-title" class="paper-name">The Tech Read</h1>
+            <p id="tech-subtitle" class="paper-dateline"></p>
+            <div id="tech-paper" class="news-paper" aria-live="polite"></div>
+          </section>
           <section id="news-all" class="news-all" aria-label="All headlines" hidden>
             <header class="news-head">
               <div>

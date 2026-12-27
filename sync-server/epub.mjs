@@ -184,7 +184,7 @@ export function toXhtml(nodes, ctx) {
         if (alt) out += `<span class="img-alt">[${escText(xmlSafe(alt))}]</span>`;
         continue;
       }
-      if (!node.attribs?.alt) attrs.push(' alt=""');
+      if (node.attribs?.alt === undefined) attrs.push(' alt=""');
       out += `<img src="${escAttr(path)}"${attrs.join('')}/>`;
       continue;
     }

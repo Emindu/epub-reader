@@ -1,20 +1,31 @@
-// The two daily editions a Kindle can ask for, each a small e-book with an end:
+// The three daily editions a Kindle can ask for, each a small e-book with an end:
 //
-//   paper    8 stories and a long read, picked from the reader's news sources
-//   threads  the 5 most voted Hacker News threads of the last day, with their top comments
+//   paper    stories picked from the reader's news sources: a morning, an afternoon and an
+//            evening paper, or one with 8 stories and a long read for plugins from before those
+//   threads  the 5 most voted Hacker News threads of the last day: the whole article or post,
+//            then the top comments
+//   tech     4 long technical pieces, whole and with their pictures
 //
-// An edition is made the first time it is asked for on a day and kept for two weeks, so
+// An edition is made the first time it is asked for and kept for two weeks, so
 // asking again gives the same one. It is not a library item: a new book in every app each
 // day would be the endless feed this is meant to replace.
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
-import { escAttr, fetchableUrl, fetchPublic } from './epub.mjs';
-import { cleanHtml, editionEpub, esc } from './edition-epub.mjs';
+import { escAttr, fetchableUrl, fetchPublic, fetchPublicImage } from './epub.mjs';
+import { cleanHtml, cleanHtmlWithPictures, editionEpub, esc } from './edition-epub.mjs';
 import { DEFAULT_FEEDS, OFF_AT_FIRST, parseFeed, plainText } from './news-feeds.mjs';
+import { TECH_FEEDS } from './tech-feeds.mjs';
 import { countWords, makePaper, minutesOf, paperStories } from './paper.mjs';
 
 const DAY = 86400_000;
-const KEPT = 14;                    // editions of each kind, as many as the web app keeps
+const KEPT = 14;                    // days, as many as the web app keeps
+// Shorter than the single paper, so that three a day are not three times the reading.
+const PARTS = {
+  morning: { name: 'Morning', count: 6, end: 'That is all of this morning’s paper.', next: 'The afternoon paper comes at noon.' },
+  afternoon: { name: 'Afternoon', count: 5, end: 'That is all of this afternoon’s paper.', next: 'The evening paper comes at 6 PM.' },
+  evening: { name: 'Evening', count: 5, long: true, end: 'That is all of this evening’s paper.', next: 'The next one comes in the morning.' },
+};
+const WHOLE_DAY = { name: '', long: true, end: 'That is all of today’s paper.', next: 'The next one comes tomorrow.' };
 const FEED_LIMITS = { maxBytes: 4 * 1024 * 1024, timeoutMs: 12_000, retryPlain: true };
 const PAGE_LIMITS = { maxBytes: 2 * 1024 * 1024, timeoutMs: 10_000, retryPlain: true };
 const FULL_STORY = 600;             // characters; anything shorter is only a summary
@@ -52,19 +63,52 @@ export function readablePart(html, url, options) {
   const light = html.replace(/<(script|style|svg|noscript|iframe)\b[\s\S]*?<\/\1\s*>/gi, '');
   try {
     const { document } = parseHTML(light);
+    if (options?.pictures) keepPictures(document);
     const found = new Readability(document, { charThreshold: 300 }).parse();
     return found?.content ? tidy(found.content, url, options) : null;
   } catch { return null; }
 }
-const LEFTOVER = /^(?:views?:?\s*[\d,]+|the post\b.*\bappeared first on\b.*|(?:download )?pdf|view (?:post|on) (?:on )?x|share this.*|advertisement)$/i;
+/** Readability drops a picture whose wrapper has a class like "media", so such small wrappers lose their names. */
+function keepPictures(document) {
+  for (const img of document.querySelectorAll('img')) {
+    const src = img.getAttribute('src') || '', set = img.getAttribute('srcset') || '';
+    const late = img.getAttribute('data-src') || (/^\S+/.exec(set.split(/,\s+/).at(-1).trim()) || [])[0];
+    if (late && (!src || src.startsWith('data:'))) img.setAttribute('src', late);
+    if (img.closest('nav,header,footer,aside')) continue;
+    const wrappers = [];
+    for (let node = img.parentElement; node && !/^(?:BODY|MAIN|ARTICLE)$/.test(node.tagName); node = node.parentElement) {
+      if (node.querySelectorAll('img').length > 2 || plain(node).length > 300) break;
+      wrappers.push(node);
+    }
+    // A card about another article has a heading; faces and adverts say what they are.
+    if (wrappers.some(node => node.querySelector('h1,h2,h3,h4,h5,h6') || NOT_ARTICLE.test(`${node.getAttribute('class')} ${node.id}`))) continue;
+    for (const node of wrappers) { node.removeAttribute('class'); node.removeAttribute('id'); }
+  }
+}
+const NOT_ARTICLE = /related|recommend|share|social|sponsor|promo|advert|comment|author|avatar|byline|modal|newsletter|subscri/i;
+const LEFTOVER = /^(?:views?:?\s*[\d,]+|the post\b.*\bappeared first on\b.*|(?:download )?pdf|view (?:post|on) (?:on )?x[\s↗→»]*|share this.*|advertisement)$/i;
+const SEPARATOR = /^[~*_–—-](?:\s*[~*_–—-])+$/;
 const BLOCKS = 'p,li,h1,h2,h3,h4,h5,h6,blockquote,pre,table,dl';
 const plain = node => (node.textContent || '').replace(/\s+/g, ' ').trim();
-/** Pictures, players and share buttons mean nothing in these editions. */
-function tidy(html, base, { title = '', maxWords = Infinity } = {}) {
+/** Players and share buttons mean nothing on paper; only the tech paper has pictures. */
+function tidy(html, base, { title = '', maxWords = Infinity, pictures = false } = {}) {
   const { document } = parseHTML(`<!DOCTYPE html><html><body>${html}</body></html>`);
-  for (const node of document.querySelectorAll('img,picture,figure,video,audio,button,form')) node.remove();
+  for (const node of document.querySelectorAll('video,audio,button,form')) node.remove();
+  if (!pictures) {
+    for (const node of document.querySelectorAll('img,picture')) node.remove();
+    // Some sites keep their code and tables in figures.
+    for (const node of document.querySelectorAll('figure')) if (!node.querySelector('pre,table,blockquote')) node.remove();
+  } else {
+    // A picture that only links to its own larger copy: the link shows as an address in the web app.
+    for (const link of document.querySelectorAll('a')) if (link.querySelector('img') && !plain(link)) link.replaceWith(...link.childNodes);
+  }
   for (const node of document.querySelectorAll('p,div,span,a,li')) {
-    if (!node.querySelector(BLOCKS) && LEFTOVER.test(plain(node))) node.remove();
+    if (!node.querySelector(BLOCKS) && !node.querySelector('img') && LEFTOVER.test(plain(node))) node.remove();
+  }
+  for (const node of document.querySelectorAll('p,div')) {
+    if (node.querySelector(`${BLOCKS},img,hr`) || node.closest('pre,table')) continue;
+    const text = plain(node);
+    if (SEPARATOR.test(text) || (!text && node.tagName === 'P')) node.remove();
   }
   const heading = document.querySelector('h1,h2');
   if (heading && title && plain(heading).toLowerCase() === title.toLowerCase()) heading.remove();
@@ -79,7 +123,7 @@ function tidy(html, base, { title = '', maxWords = Infinity } = {}) {
     shortened = countWords(plain(parseHTML(`<!DOCTYPE html><html><body>${html}</body></html>`).document.body)) > words + 100 && shortened;
   }
   const body = cleanHtml(document.body.innerHTML, base).replace(/<h1\b/g, '<h2').replace(/<\/h1>/g, '</h2>');
-  return { html: body, text: plainText(body), shortened };
+  return { html: body, text: plainText(body), shortened, ...(pictures && { raw: document.body.innerHTML.replace(/<(\/?)h1\b/g, '<$1h2'), base }) };
 }
 
 /* ----------------------------------------------------------------- the paper */
@@ -87,7 +131,7 @@ function tidy(html, base, { title = '', maxWords = Infinity } = {}) {
 const writtenDate = day => new Date(`${day}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const byline = parts => `<p class="by">${parts.filter(Boolean).map(esc).join(' · ')}</p>`;
-const masthead = (name, day, line) => `<h1 class="masthead">${esc(name)}</h1><p class="date">${esc(writtenDate(day))}</p><p class="by">${esc(line)}</p>`;
+const masthead = (name, day, line, part = '') => `<h1 class="masthead">${esc(name)}</h1><p class="date">${esc([writtenDate(day), part].filter(Boolean).join(' · '))}</p><p class="by">${esc(line)}</p>`;
 const theEnd = (what, next) => ({ title: 'The end', body: `<div class="end"><h1 class="masthead">The end</h1><p>${esc(what)}</p><p>${esc(next)}</p></div>` });
 const listed = (n, title, note, lead) => `<p class="list${lead ? ' lead' : ''}"><a href="part-${n}.xhtml">${esc(title)}</a></p>${note ? `<p class="by">${esc(note)}</p>` : ''}`;
 
@@ -112,8 +156,9 @@ async function fullStory(item, get, options) {
   return { html: `<p>${esc(item.summary || 'This source gave no summary.')}</p><p class="by">Only this summary could be fetched. The full story is at ${link}.</p>`, text: item.summary, short: true };
 }
 
-async function makePaperEdition({ day, used, news, now, get }) {
-  const feeds = newsChoices(news).filter(f => f.category !== 'Trending');
+async function makePaperEdition({ day, part, used, seen, news, now, get }) {
+  const plan = part ? PARTS[part] : WHOLE_DAY;
+  const feeds = newsChoices(news).filter(f => f.category !== 'Trending' && (plan.long || f.category !== 'My Reading'));
   if (!feeds.length) throw new EditionError('All news sources are switched off. Choose some in Read, under News, Sources.');
   let reached = 0;
   const items = (await pool(feeds, 6, async feed => {
@@ -126,7 +171,7 @@ async function makePaperEdition({ day, used, news, now, get }) {
   })).flat();
   // The same rule as the web app: with half the sources missing the paper would be lopsided.
   if (reached * 2 < feeds.length) throw new EditionError('Too few news sources answered. Try again in a few minutes.');
-  const paper = makePaper({ items, feeds, used, now });
+  const paper = makePaper({ items: items.filter(i => !seen.has(linkKey(i.link))), feeds, used, now, count: plan.count });
   if (!paper) throw new EditionError('The news sources have nothing new yet. Try again later.');
 
   const stories = paperStories(paper);
@@ -135,28 +180,28 @@ async function makePaperEdition({ day, used, news, now, get }) {
   const minutes = bodies.map(b => minutesOf(countWords(b.text)) || 1);
   const long = reads.length > stories.length;
   const total = minutes.reduce((a, b) => a + b, 0);
-  let front = masthead('The Daily Read', day, `${stories.length === 1 ? '1 story' : `${stories.length} stories`}${long ? ' and one long read' : ''}, about ${total} minutes. Then it ends.`);
+  let front = masthead('The Daily Read', day, `${stories.length === 1 ? '1 story' : `${stories.length} stories`}${long ? ' and one long read' : ''}, about ${plural(total, 'minute')}. Then it ends.`, plan.name);
   let section = '';
   reads.forEach((story, n) => {
     if (n && story.section !== section) front += `<p class="section">${esc(story.section)}</p>`;
     section = n ? story.section : '';
-    front += listed(n + 1, story.title, `${n ? '' : `${story.summary.slice(0, 220)}${story.summary.length > 220 ? '…' : ''} `}${story.source}, ${plural(minutes[n], 'minute')}${bodies[n].short ? ', summary only' : ''}`, !n);
+    front += listed(n + 1, story.title, `${n ? '' : `${cut(story.summary, 220)} `}${story.source}, ${plural(minutes[n], 'minute')}${bodies[n].short ? ', summary only' : ''}`, !n);
   });
   const chapters = [{ title: 'Front page', body: front }, ...reads.map((story, n) => ({
     title: story.title,
     body: `<h1>${esc(story.title)}</h1>${byline([story.source, plural(minutes[n], 'minute'), story.also.length && `Also in ${story.also.join(', ')}`])}${bodies[n].html}`,
-  })), theEnd('That is all of today’s paper.', 'The next one comes tomorrow.')];
-  return { title: `The Daily Read, ${writtenDate(day)}`, author: 'Read', chapters, ids: reads.map(s => s.id) };
+  })), theEnd(plan.end, plan.next)];
+  return { title: `The Daily Read, ${plan.name ? `${plan.name}, ` : ''}${writtenDate(day)}`, author: 'Read', chapters, ids: reads.map(s => s.id) };
 }
 
 /* ----------------------------------------------------------------- threads */
 
-async function makeThreadsEdition({ day, used, now, get }) {
+async function makeThreadsEdition({ day, used, seen, now, get }) {
   const json = async url => { const got = await get(url, PAGE_LIMITS).catch(() => null); try { return JSON.parse(got.text); } catch { return null; } };
   const since = Math.floor((now - DAY) / 1000);
   const found = await json(`https://hn.algolia.com/api/v1/search?tags=story&hitsPerPage=50&numericFilters=${encodeURIComponent(`created_at_i>${since},num_comments>=10`)}`);
   if (!Array.isArray(found?.hits)) throw new EditionError('Hacker News did not answer. Try again in a few minutes.');
-  const top = found.hits.filter(h => h.title && /^\d+$/.test(h.objectID) && !used.has(h.objectID))
+  const top = found.hits.filter(h => h.title && /^\d+$/.test(h.objectID) && !used.has(h.objectID) && !(h.url && seen.has(linkKey(h.url))))
     .sort((a, b) => b.points - a.points).slice(0, THREADS);
   if (!top.length) throw new EditionError('There are no new threads yet. Try again later.');
 
@@ -172,69 +217,229 @@ async function makeThreadsEdition({ day, used, now, get }) {
     const link = fetchableUrl(hit.url || '')?.href || null;
     // X shows nothing to a signed-out reader; the web app reads posts through the same service.
     const post = /^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/\w+\/status\/(\d+)/i.exec(link || '');
-    let opening = '';
-    if (story?.text) opening = '';
-    else if (post) opening = String((await json(`https://api.fxtwitter.com/status/${post[1]}`))?.tweet?.text || '');
+    let article = '';
+    if (story?.text) article = '';
+    else if (post) article = postHtml((await json(`https://api.fxtwitter.com/status/${post[1]}`))?.tweet);
     else if (link) {
       const page = await get(link, PAGE_LIMITS).catch(() => null);
-      opening = page && readablePart(page.text, page.url, { title: hit.title })?.text || '';
+      const body = page && readablePart(page.text, page.url, { title: hit.title });
+      if (body) article = body.html + (isPreview(body.text) ? '<p class="by">The site shows only this much without a subscription.</p>' : '');
     }
-    return { hit, link, text: story?.text || '', post: !!post, opening: cut(opening, 700), comments: ranked.map((c, n) => ({ c, reply: replies[n] })) };
+    return { hit, link, text: story?.text || '', post: !!post, article, comments: ranked.map((c, n) => ({ c, reply: replies[n] })) };
   });
   const good = threads.filter(t => t.comments.length);
   if (good.length < Math.min(3, top.length)) throw new EditionError('Hacker News did not answer. Try again in a few minutes.');
 
   const said = (c, base) => `<p class="who">${esc(c.by)}</p>${cleanHtml(`<p>${c.text}`, base)}`;
-  const chapters = good.map(t => {
+  // The comments are a chapter of their own, so a long article can be skipped.
+  const chapters = good.flatMap((t, n) => {
     const base = `https://news.ycombinator.com/item?id=${t.hit.objectID}`;
     const host = t.link ? new URL(t.link).hostname.replace(/^www\./, '') : 'Hacker News';
-    return { title: t.hit.title, body: `<h1>${esc(t.hit.title)}</h1>${byline([host, plural(t.hit.points, 'point'), plural(t.hit.num_comments, 'comment')])}` +
-      (t.text ? cleanHtml(`<p>${t.text}`, base) : t.opening ? `<h2>${t.post ? 'The post' : 'How the article opens'}</h2><p>${esc(t.opening)}</p>` : '') +
-      `<h2>Best comments</h2>` + t.comments.map(({ c, reply }) => `<div class="comment">${said(c, base)}${reply ? `<div class="reply">${said(reply, base)}</div>` : ''}</div>`).join('') };
+    const missing = `<p>The ${t.post ? 'post' : 'article'} could not be fetched. It is at <a href="${escAttr(t.link || base)}">${esc(host)}</a>.</p>`;
+    return [{ title: t.hit.title, body: `<h1>${esc(t.hit.title)}</h1>${byline([host, plural(t.hit.points, 'point'), plural(t.hit.num_comments, 'comment')])}` +
+      `<p class="list"><a href="part-${n * 2 + 2}.xhtml">Go to the best comments</a></p>` +
+      (t.text ? cleanHtml(`<p>${t.text}`, base) : t.article || missing) },
+    { title: `Comments: ${t.hit.title}`, body: `<h1>Best comments</h1>${byline([t.hit.title])}` + t.comments.map(({ c, reply }) => `<div class="comment">${said(c, base)}${reply ? `<div class="reply">${said(reply, base)}</div>` : ''}</div>`).join('') }];
   });
-  const minutes = minutesOf(countWords(chapters.map(c => plainText(c.body)).join(' ')));
+  const length = n => minutesOf(countWords(plainText(chapters[n * 2].body + chapters[n * 2 + 1].body))) || 1;
+  const minutes = good.reduce((sum, _, n) => sum + length(n), 0);
   const front = masthead('Top Threads', day, `${plural(good.length, 'Hacker News thread')} with the best comments, about ${plural(minutes, 'minute')}. Then it ends.`) +
-    good.map((t, n) => listed(n + 1, t.hit.title, `${plural(t.hit.points, 'point')}, ${plural(t.hit.num_comments, 'comment')}`, !n)).join('');
-  return { title: `Top Threads, ${writtenDate(day)}`, author: 'Hacker News', ids: good.map(t => t.hit.objectID),
+    good.map((t, n) => listed(n * 2 + 1, t.hit.title, `${plural(length(n), 'minute')}, ${plural(t.hit.points, 'point')}, ${plural(t.hit.num_comments, 'comment')}`, !n)).join('');
+  return { title: `Top Threads, ${writtenDate(day)}`, author: 'Hacker News', ids: good.map(t => t.hit.objectID), links: good.map(t => t.link).filter(Boolean),
     chapters: [{ title: 'Front page', body: front }, ...chapters, theEnd('Those are the day’s top threads.', 'There is no more to scroll. The next five come tomorrow.')] };
+}
+/** A post on X, with a long article or a quoted post when it has one. */
+function postHtml(tweet) {
+  const lines = text => String(text || '').split(/\n+/).map(l => l.trim()).filter(Boolean).map(l => `<p>${esc(l)}</p>`).join('');
+  if (!tweet) return '';
+  const blocks = Array.isArray(tweet.article?.content?.blocks) ? tweet.article.content.blocks : [];
+  const quote = tweet.quote?.text ? `<blockquote><p class="who">${esc(tweet.quote.author?.name || 'Quoted post')}</p>${lines(tweet.quote.text)}</blockquote>` : '';
+  return lines(tweet.text) + blocks.map(b => lines(b?.text)).join('') + quote;
 }
 const cut = (text, max) => text.length <= max ? text : `${text.slice(0, max).replace(/\s+\S*$/, '')}…`;
 
+/* --------------------------------------------------------------- tech paper */
+
+/** Votes on Hacker News in the last 30 days for what one source published, by article. */
+async function votesFor(feed, now, get) {
+  const votes = new Map();
+  try {
+    const host = new URL(feed.site || feed.url).hostname.replace(/^www\./, '');
+    const got = await get(`https://hn.algolia.com/api/v1/search?tags=story&hitsPerPage=100&restrictSearchableAttributes=url&query=${encodeURIComponent(host)}` +
+      `&numericFilters=${encodeURIComponent(`created_at_i>${Math.floor((now - 30 * DAY) / 1000)},points>=5`)}`, { ...PAGE_LIMITS, timeoutMs: 5000 });
+    for (const hit of JSON.parse(got.text).hits) {
+      if (hit.url && hit.points > (votes.get(linkKey(hit.url)) || 0)) votes.set(linkKey(hit.url), hit.points);
+    }
+  } catch { /* the paper is made without them */ }
+  return votes;
+}
+
+const PIECES = 4, PER_AREA = 2, TRIES = 18, SEARCH_MS = 15_000;
+const PIECE_WORDS = [800, 8000];    // nothing is ever cut short: a piece that is too long is not chosen
+const AREAS = ['AI', 'Research', 'Software engineering', 'Systems'];
+const NOT_A_PIECE = /\b(podcast|episode|webinar|transcript|weekly|this week|round-?up|links for|link ?blog|hiring|changelog|release notes|sponsors?|ainews|office hours|year in review|in 20\d\d|fragments|join (?:us|our)|job openings?)\b/i;
+const PAID = /\b(?:this (?:post|article) is for (?:paid|paying)|continue reading this post|keep reading with a|upgrade to paid|subscribe to (?:read|continue|keep reading))\b/i;
+const isPiece = text => {
+  const words = countWords(text);
+  return words >= PIECE_WORDS[0] && words <= PIECE_WORDS[1] && !PAID.test(text) &&
+    (text.match(/\b\d{1,2}:\d{2}\b/g) || []).length < 15;       // a talk with time stamps
+};
+const pictureCount = body => (body.raw.match(/<img\b[^>]*\ssrc="(?!data:)/g) || []).length;
+/** The whole piece, or null. Feeds often leave the pictures out, so the page is used unless it lost something. */
+async function wholePiece(item, get) {
+  const options = { title: item.title, pictures: true };
+  const feed = item.html && tidy(item.html.toString(), item.link, options), own = feed && isPiece(feed.text) ? feed : null;
+  const page = await get(item.link, PAGE_LIMITS).catch(() => null);
+  const body = page && readablePart(page.text, page.url, options);
+  if (!body || !isPiece(body.text)) return own;
+  return own && (countWords(body.text) < countWords(own.text) * 0.9 || pictureCount(body) < pictureCount(own)) ? own : body;
+}
+
+/** What a piece is about; some feeds give only a label. */
+const aboutOf = ({ item, body }) => cut(item.summary.length < 60 ? body.text : item.summary, 180);
+
+async function makeTechEdition({ day, used, seen, now, get, getImage }) {
+  let reached = 0;
+  const hostOf = url => { try { return new URL(url).hostname; } catch { return ''; } };
+  const before = new Map();
+  for (const id of used) before.set(hostOf(id), (before.get(hostOf(id)) || 0) + 1);
+  // A few at a time, and each text kept as bytes: a whole feed can be 4 MB.
+  const found = (await pool(TECH_FEEDS, 4, async feed => {
+    try {
+      const votes = votesFor(feed, now, get);
+      const got = await get(feed.url, FEED_LIMITS);
+      const list = parseFeed(got.text.replace(/^\uFEFF/, '').trimStart(), feed, now);
+      reached++;
+      const votesOf = await votes;
+      return list.filter(i => i.published > now - 30 * DAY && i.published < now + DAY && !NOT_A_PIECE.test(i.title) &&
+        !used.has(i.id) && !seen.has(linkKey(i.link))).slice(0, 8)
+        .map(i => ({ ...i, html: i.html && Buffer.from(i.html), votes: votesOf.get(linkKey(i.link)) || 0, source: feed.name, section: feed.category }));
+    } catch { return []; }
+  })).flat();
+  if (reached * 2 < TECH_FEEDS.length) throw new EditionError('Too few tech sources answered. Try again in a few minutes.');
+  // New pieces first. Votes make up for age (100 votes for about 8 days, 500 for about 14), and
+  // a source that was in the last papers waits its turn (about 4 days for each time).
+  const score = i => -(now - i.published) / (6 * DAY) + 0.4 * Math.log2(1 + i.votes / 10) - (before.get(hostOf(i.link)) || 0) * 0.7;
+  const waiting = found.sort((a, b) => score(b) - score(a));
+  const picked = [], spare = [];
+  const has = (list, key, value) => list.filter(p => p.item[key] === value).length;
+  const started = Date.now();
+  let tries = 0;
+  // One piece from each area; a second from the same area only when that gives too few.
+  for (const most of [1, PER_AREA]) {
+    const add = p => (picked.length < PIECES && has(picked, 'section', p.item.section) < most ? picked : spare).push(p);
+    spare.splice(0).forEach(add);
+    while (picked.length < PIECES && tries < TRIES && waiting.length && Date.now() - started < SEARCH_MS) {
+      const batch = [];
+      for (let n = 0; n < waiting.length && batch.length < 3;) {
+        const i = waiting[n];
+        if (has(picked, 'source', i.source) || has(spare, 'source', i.source)) waiting.splice(n, 1);
+        else if (has(picked, 'section', i.section) >= most || batch.some(b => b.source === i.source)) n++;
+        else batch.push(...waiting.splice(n, 1));
+      }
+      if (!batch.length) break;
+      tries += batch.length;
+      const bodies = await pool(batch, 2, item => wholePiece(item, get));
+      batch.forEach((item, n) => { if (bodies[n]) add({ item, body: bodies[n] }); });
+    }
+  }
+  picked.push(...spare.slice(0, PIECES - picked.length));
+  waiting.length = spare.length = 0;     // frees the other texts before the pictures come
+  if (picked.length < 2) throw new EditionError('The tech sources have too little new to read yet. Try again later.');
+  picked.sort((a, b) => AREAS.indexOf(a.item.section) - AREAS.indexOf(b.item.section));
+
+  const pictures = [], minutes = picked.map(p => minutesOf(countWords(p.body.text)));
+  const chapters = [], pieces = [], size = { bytes: 0 };
+  for (const [n, { item, body }] of picked.entries()) {
+    const whole = await cleanHtmlWithPictures(body.raw, body.base, `p${n + 1}`, getImage, size);
+    pictures.push(...whole.files);
+    pieces.push({ title: item.title, link: item.link, source: item.source, author: item.author || '', section: item.section,
+      published: item.published, votes: item.votes, minutes: minutes[n], summary: aboutOf(picked[n]), html: whole.online });
+    chapters.push({ title: item.title, body: `<h1>${esc(item.title)}</h1>${byline([item.source, item.author !== item.source && item.author, plural(minutes[n], 'minute')])}${whole.html}` +
+      `<p class="by">From <a href="${escAttr(item.link)}">${esc(hostOf(item.link))}</a></p>` });
+  }
+  const total = minutes.reduce((a, b) => a + b, 0);
+  let front = masthead('The Tech Read', day, `${plural(picked.length, 'long piece')}, about ${plural(total, 'minute')}. Then it ends.`), section = '';
+  picked.forEach(({ item }, n) => {
+    if (item.section !== section) front += `<p class="section">${esc(section = item.section)}</p>`;
+    front += listed(n + 1, item.title, `${pieces[n].summary} ${item.source}, ${plural(minutes[n], 'minute')}${item.votes >= 10 ? `, ${item.votes} votes on Hacker News` : ''}`);
+  });
+  return { title: `The Tech Read, ${writtenDate(day)}`, author: 'Read', ids: picked.map(p => p.item.id), pictures, pieces,
+    chapters: [{ title: 'Front page', body: front }, ...chapters, theEnd('That is all of today’s tech paper.', 'The next one comes tomorrow.')] };
+}
+
 /* ------------------------------------------------------------------ editions */
 
-const MAKERS = { paper: makePaperEdition, threads: makeThreadsEdition };
-const fileKey = (kind, day) => `daily:${kind}:${day}`;
+/** One spelling for an address, so that an article is not in two editions of any kind. */
+const linkKey = url => String(url).replace(/^https?:\/\/(?:www\.)?/i, '').replace(/[?#].*$/, '').replace(/\/$/, '').toLowerCase();
 
-/** The bytes of one edition, made now if this account has none for that day. */
-export async function dailyEdition(store, files, uid, { edition: kind, day }, { now = Date.now(), get = fetchText } = {}) {
+// Raised when an edition's contents change, so that the day's kept copy is made again.
+const VERSIONS = { paper: 1, threads: 2, tech: 1 };
+const MAKERS = { paper: makePaperEdition, threads: makeThreadsEdition, tech: makeTechEdition };
+const fileKey = (kind, day, part) => `daily:${kind}:${day}${part ? `:${part}` : ''}`;
+const webKey = day => `daily:tech:${day}:web`;
+const ORDER = Object.keys(PARTS);
+const newestFirst = (a, b) => b.day.localeCompare(a.day) || ORDER.indexOf(b.part) - ORDER.indexOf(a.part);
+
+// One at a time: this service has little memory, and two devices may ask for the same edition.
+let making = Promise.resolve();
+/** The bytes of one edition, made now if this account does not have it yet. */
+export function dailyEdition(...args) {
+  const made = making.then(() => oneEdition(...args));
+  making = made.catch(() => {});
+  return made;
+}
+/** The tech paper for the web app, which shows it with its own type and opens the pieces as articles. */
+export async function techForWeb(store, files, uid, { day }, deps) {
+  const days = async () => ((await store.kindle(uid)).daily?.tech || []).map(e => e.day);
+  if (!(await days()).includes(day)) {
+    const made = await dailyEdition(store, files, uid, { edition: 'tech', day }, deps);
+    made.stream?.destroy();
+    if (made.status !== 200) return { error: made.error };
+  }
+  const kept = await files.read(uid, webKey(day));
+  if (!kept) return { error: 'This tech paper is no longer kept.' };
+  const chunks = [];
+  for await (const chunk of kept.stream) chunks.push(chunk);
+  return { day, days: await days(), pieces: JSON.parse(Buffer.concat(chunks).toString('utf8')) };
+}
+
+async function oneEdition(store, files, uid, { edition: kind, day, part }, { now = Date.now(), get = fetchText, getImage = fetchPublicImage } = {}) {
   if (!Object.hasOwn(MAKERS, kind)) return { status: 400, error: 'Unknown edition' };
+  if (part !== undefined && (kind !== 'paper' || !Object.hasOwn(PARTS, part))) return { status: 400, error: 'Unknown edition' };
   const at = typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T12:00:00Z`) : NaN;
   if (!Number.isFinite(at)) return { status: 400, error: 'Invalid day' };
   const state = await store.kindle(uid);
   const made = Array.isArray(state.daily?.[kind]) ? state.daily[kind] : [];
-  if (made.some(e => e.day === day)) {
-    const kept = await files.read(uid, fileKey(kind, day));
+  const same = e => e.day === day && e.part === part;
+  if (made.some(e => same(e) && (e.v || 1) === VERSIONS[kind])) {
+    const kept = await files.read(uid, fileKey(kind, day, part));
     if (kept) return { status: 200, stream: kept.stream, size: kept.size };
   }
   // Two days covers every time zone; older days can be read again but not made.
   if (Math.abs(at - now) > 2 * DAY) return { status: 404, error: 'There is no edition for that day. Check the date on the Kindle.' };
   let edition;
   try {
-    const used = new Set(made.filter(e => e.day !== day).flatMap(e => e.ids));
-    edition = await MAKERS[kind]({ day, used, news: state.news, now, get });
+    const used = new Set(made.filter(e => !same(e)).flatMap(e => e.ids));
+    const seen = new Set(Object.keys(MAKERS).filter(k => k !== kind)
+      .flatMap(k => Array.isArray(state.daily?.[k]) ? state.daily[k] : []).flatMap(e => [...e.ids, ...(e.links || [])]).map(linkKey));
+    edition = await MAKERS[kind]({ day, part, used, seen, news: state.news, now, get, getImage });
   } catch (err) {
     if (err instanceof EditionError) return { status: 503, error: err.message };
     throw err;
   }
-  const body = editionEpub({ id: `urn:read:daily:${kind}:${day}`, title: edition.title, author: edition.author, chapters: edition.chapters, modified: now });
-  await files.write(uid, fileKey(kind, day), body, 'application/epub+zip');
+  const body = editionEpub({ id: `urn:read:${fileKey(kind, day, part)}`, title: edition.title, author: edition.author, chapters: edition.chapters, pictures: edition.pictures, modified: now });
+  await files.write(uid, fileKey(kind, day, part), body, 'application/epub+zip');
+  if (edition.pieces) await files.write(uid, webKey(day), Buffer.from(JSON.stringify(edition.pieces)), 'application/json');
   let dropped = [];
   await store.kindle(uid, s => {
-    const all = [{ day, ids: edition.ids }, ...(s.daily?.[kind] || []).filter(e => e.day !== day)].sort((a, b) => b.day.localeCompare(a.day));
-    dropped = all.slice(KEPT);
-    return { ...s, daily: { ...s.daily, [kind]: all.slice(0, KEPT) } };
+    const all = [{ day, v: VERSIONS[kind], ...(part && { part }), ids: edition.ids, ...(edition.links && { links: edition.links }) }, ...(s.daily?.[kind] || []).filter(e => !same(e))].sort(newestFirst);
+    const days = new Set([...new Set(all.map(e => e.day))].slice(0, KEPT));
+    dropped = all.filter(e => !days.has(e.day));
+    return { ...s, daily: { ...s.daily, [kind]: all.filter(e => days.has(e.day)) } };
   });
-  await Promise.all(dropped.map(e => files.remove(uid, fileKey(kind, e.day)).catch(err => console.error('old edition not removed', err?.code || 'store_error'))));
+  const old = dropped.flatMap(e => [fileKey(kind, e.day, e.part), ...(kind === 'tech' ? [webKey(e.day)] : [])]);
+  await Promise.all(old.map(key => files.remove(uid, key).catch(err => console.error('old edition not removed', err?.code || 'store_error'))));
   return { status: 200, body };
 }
 

@@ -1244,25 +1244,41 @@ function Read:manualDownload(book, expectedAccount, openAfter)
     })
 end
 
--- The two daily editions. Read's server makes each once a day, when first asked. The files
--- are plain books beside the library downloads, and the day changes at 4 AM as in Read.
-local EDITIONS = {
-    paper={name="The Daily Read", what="today's paper"},
-    threads={name="Top Threads", what="today's top threads"},
-}
-local EDITIONS_KEPT = 14
+-- The daily editions: three papers, one set of top threads and one tech paper. Read's server makes each once,
+-- when first asked. The files are plain books beside the library downloads, and the day
+-- changes at 4 AM as in Read.
+local function currentEdition(kind)
+    local now = os.time()
+    local day = os.date("%Y-%m-%d", now-4*3600)
+    if kind == "threads" then
+        return {name="Top Threads", what="today's top threads", day=day, file=day, kept=14}
+    elseif kind == "tech" then
+        return {name="The Tech Read", what="today's tech paper", day=day, file=day, kept=14}
+    end
+    local hour = tonumber(os.date("%H", now))
+    local index, part = 3, "evening"
+    if hour >= 4 and hour < 12 then index, part = 1, "morning"
+    elseif hour >= 12 and hour < 18 then index, part = 2, "afternoon" end
+    -- The number keeps a day's papers in reading order in the file list.
+    return {name="The Daily Read", what="this "..part.."'s paper", day=day, part=part,
+        file=day.." "..index.." "..part, kept=42}
+end
 
-local function removeOldEditions(folder, name)
+local function paperTitle()
+    return (currentEdition("paper").what:gsub("^t", "T"))
+end
+
+local function removeOldEditions(folder, name, kept)
     local found = {}
     for file in lfs.dir(folder) do
-        if file:sub(1, #name) == name and file:sub(#name+1):match("^ %d%d%d%d%-%d%d%-%d%d%.epub$") then found[#found+1] = file end
+        if file:sub(1, #name) == name and file:sub(#name+1):match("^ %d%d%d%d%-%d%d%-%d%d[%w ]*%.epub$") then found[#found+1] = file end
     end
     table.sort(found)
-    for index = 1, #found-EDITIONS_KEPT do os.remove(folder.."/"..found[index]) end
+    for index = 1, #found-kept do os.remove(folder.."/"..found[index]) end
 end
 
 function Read:openEdition(kind)
-    local edition = EDITIONS[kind]
+    local edition = currentEdition(kind)
     local credential = self:credentials()
     if not credential then return info("Pair this Kindle in Read Sync settings.") end
     if not self:fullAccess() then return info("Daily editions require full pairing. Re-pair in Read with full access enabled.") end
@@ -1271,18 +1287,17 @@ function Read:openEdition(kind)
         return self:chooseFolder(function() self:openEdition(kind) end)
     end
     local folder = directory:gsub("/$", "").."/Read daily"
-    local day = os.date("%Y-%m-%d", os.time()-4*3600)
-    local path = folder.."/"..edition.name.." "..day..".epub"
+    local path = folder.."/"..edition.name.." "..edition.file..".epub"
     -- A file only gets this name once it is complete.
     if lfs.attributes(path, "mode") ~= "file" then
         if not Network:isOnline() then return info("Connect to Wi-Fi to get "..edition.what..".") end
         if not lfs.attributes(folder) then lfs.mkdir(folder) end
         if lfs.attributes(folder, "mode") ~= "directory" then return info("Could not create the folder "..folder..".") end
-        local wait = Info:new{text="Getting "..edition.what..". The first time each day this can take a minute."}
+        local wait = Info:new{text="Getting "..edition.what..". The first time this can take a minute."}
         Manager:show(wait)
         Manager:forceRePaint()
         local temporary = folder.."/.readsync-"..kind..".tmp"
-        local fetched, status, message, said = fetchFile(credential, {edition=kind, day=day}, temporary, {blockTimeout=120, timeout=180})
+        local fetched, status, message, said = fetchFile(credential, {edition=kind, day=edition.day, part=edition.part}, temporary, {blockTimeout=120, timeout=180})
         Manager:close(wait)
         if not fetched then
             return info(said or (status == 401 and "Pair again in Read.") or (status and "Could not get "..edition.what..". HTTP "..tostring(status))
@@ -1293,7 +1308,7 @@ function Read:openEdition(kind)
             os.remove(temporary)
             return info("Could not save "..edition.what..": "..tostring(err or ""))
         end
-        pcall(removeOldEditions, folder, edition.name)
+        pcall(removeOldEditions, folder, edition.name, edition.kept)
     end
     Manager:nextTick(function()
         if self.dashboardMenu then Manager:close(self.dashboardMenu); self.dashboardMenu = nil end
@@ -1434,8 +1449,9 @@ function Read:showDashboard()
     local items = {
         {text="Sync: "..self:statusText(value), callback=function() self:flush(true) end},
         {text=string.format("Today: %s · %d highlights", duration(seconds), highlights)},
-        {text="Today's paper", callback=function() self:openEdition("paper") end},
+        {text=paperTitle(), callback=function() self:openEdition("paper") end},
         {text="Today's top threads", callback=function() self:openEdition("threads") end},
+        {text="Today's tech paper", callback=function() self:openEdition("tech") end},
         {text="Continue reading ("..tostring(count(dashboard.continue))..")", callback=function() self:showBookList("continue", account) end},
         {text="Article inbox ("..tostring(dashboard.inbox or 0)..")", callback=function() self:showBookList("inbox", account) end},
         {text="Library ("..tostring(count(dashboard.books))..")", callback=function() self:showBookList("library", account) end},
@@ -1559,8 +1575,9 @@ end
 function Read:addToMainMenu(menuItems)
     menuItems.readsync = {text="Read sync", sub_item_table={
         {text="Read dashboard", callback=function() self:showDashboard() end},
-        {text="Today's paper", callback=function() self:openEdition("paper") end},
+        {text_func=paperTitle, callback=function() self:openEdition("paper") end},
         {text="Today's top threads", callback=function() self:openEdition("threads") end},
+        {text="Today's tech paper", callback=function() self:openEdition("tech") end},
         {text="Sync now", callback=function() self:flush(true) end},
         {text_func=function() return self:currentFinished() and "Mark as unread" or "Mark as finished" end,
             enabled_func=function() return self.current ~= nil and self:automaticAllowed() == true end,

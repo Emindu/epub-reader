@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import zlib from 'node:zlib';
-import { markdownToEpub, fetchPublicImage, fetchableUrl, isPrivateAddress, crc32 } from './epub.mjs';
+import { parseDocument } from 'htmlparser2';
+import { markdownToEpub, fetchPublicImage, fetchableUrl, isPrivateAddress, crc32, toXhtml } from './epub.mjs';
 
 /** Reads a zip back: name -> { data, method }, in file order. */
 function unzip(buf) {
@@ -112,4 +113,10 @@ test('a fetch never reaches a private address, even by redirect', async () => {
     assert.equal(await fetchPublicImage(`http://127.0.0.1/a.png`), null);
     assert.equal(hits, 0);
   } finally { server.close(); }
+});
+
+test('a picture has exactly one alt, also when the page gives an empty one', () => {
+  const nodes = parseDocument('<img src="a" alt=""/><img src="b"/><img src="c" alt="C"/>').children;
+  const html = toXhtml(nodes, { images: { get: node => `${node.attribs.src}.png` }, headings: [] });
+  assert.equal(html, '<img src="a.png" alt=""/><img src="b.png" alt=""/><img src="c.png" alt="C"/>');
 });

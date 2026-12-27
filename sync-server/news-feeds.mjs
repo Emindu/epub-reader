@@ -28,8 +28,9 @@ export const DEFAULT_FEEDS = [
 /** Sources that are off until the reader turns them on, as in the web app. */
 export const OFF_AT_FIRST = ['elakiri'];
 
+const BLOCK = /^(?:p|div|br|li|h[1-6]|blockquote|figure|figcaption|pre|tr|td|th)$/;   // words on each side stay apart
 const text = node => node.type === 'text' ? node.data
-  : node.type === 'script' || node.type === 'style' ? '' : (node.children || []).map(text).join('');
+  : node.type === 'script' || node.type === 'style' ? '' : (node.children || []).map(text).join('') + (BLOCK.test(node.name) ? ' ' : '');
 /** HTML (or plain text) -> collapsed plain text. */
 export const plainText = html => html ? text(parseDocument(html)).replace(/\s+/g, ' ').trim() : '';
 
