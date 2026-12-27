@@ -51,7 +51,9 @@ function punctuationPause(word: string, nextWord: string, separator: string, pau
 
 export function paceVoca<T extends Samples>(samples: T, text: string, style: VocaStyle): T {
   const { pause } = vocaStyles[style];
-  if (!pause || !samples.audio.length) return samples;
+  if (!samples.audio.length) return samples;
+  // Original keeps its natural speed, with a restrained punctuation breath.
+  const punctuation = pause || 0.12;
   const words = Array.from(text.matchAll(/\S+/gu));
   const rate = samples.sampleRate;
   const edits: Array<{ at: number; length: number }> = [];
@@ -59,7 +61,7 @@ export function paceVoca<T extends Samples>(samples: T, text: string, style: Voc
     for (let i = 0; i < words.length - 1; i++) {
       const end = words[i].index + words[i][0].length;
       const separator = text.slice(end, words[i + 1].index);
-      const target = punctuationPause(words[i][0], words[i + 1][0], separator, pause);
+      const target = punctuationPause(words[i][0], words[i + 1][0], separator, punctuation);
       if (!target) continue;
       const last = samples.spoken[i][1];
       const next = samples.spoken[i + 1][0];
@@ -69,10 +71,10 @@ export function paceVoca<T extends Samples>(samples: T, text: string, style: Voc
     }
   }
   const end = text.trimEnd().replace(/["'”’)}\]]+$/u, '');
-  const terminalPause = /\?$/u.test(end) ? pause * 1.3
-    : /!$/u.test(end) ? pause * 1.2
-      : /…$/u.test(end) ? pause * 1.8
-        : /\.$/u.test(end) ? pause * 1.1 : 0;
+  const terminalPause = /\?$/u.test(end) ? punctuation * 1.3
+    : /!$/u.test(end) ? punctuation * 1.2
+      : /…$/u.test(end) ? punctuation * 1.8
+        : /\.$/u.test(end) ? punctuation * 1.1 : 0;
   if (terminalPause) {
     const spokenEnd = samples.spoken?.[samples.spoken.length - 1]?.[1];
     const gap = Number.isFinite(spokenEnd) ? Math.max(0, samples.audio.length / rate - spokenEnd!) : 0;
