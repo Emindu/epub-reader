@@ -33,6 +33,8 @@ try {
     await page.route('**/*', async route => {
       const req = route.request(), target = new URL(req.url());
       if (target.hostname === 'hn.algolia.com') { counts.push(target.searchParams.get('numericFilters')); return votesFail ? route.abort() : route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, json: { hits: posts } }); }
+      if (target.pathname === '/api/article' && /^https:\/\/post(?!28)/.test(target.searchParams.get('url')))
+        return route.fulfill({ contentType: 'text/html', body: `<title>A</title><article><h1>A</h1>${`<p>${words.repeat(3)}</p>`.repeat(8)}</article>` });
       if (target.pathname.startsWith('/api/')) return route.fulfill({ status: 502, body: 'none' });
       if (target.origin === url) return route.continue();
       const headers = { 'Access-Control-Allow-Origin': url, 'Access-Control-Allow-Headers': 'Content-Type, Authorization' };
@@ -73,12 +75,17 @@ try {
     await sheet.locator('.tech-top .paper-open').first().waitFor();
     assert.deepEqual(await sheet.locator('.tech-top .paper-open').allInnerTexts(), made.map(p => p.title));
     // The most voted articles: a failure can be tried again, then the best 20 in order.
-    const voted = sheet.locator('.voted'), rows = voted.locator('.voted-row');
+    const voted = sheet.locator('.voted'), rows = voted.locator('.paper-story');
     await voted.getByText('could not be fetched').waitFor();
     votesFail = false; await voted.getByRole('button', { name: 'Try again' }).click();
     await rows.first().waitFor();
     assert.deepEqual(await voted.locator('.paper-open').allInnerTexts(), Array.from({ length: 20 }, (_, i) => `Post with ${330 - i * 10} votes`));
     assert.match(counts.at(-1), /points>50$/);
+    await voted.locator('.paper-text').first().waitFor();
+    assert.equal(await voted.locator('.paper-text').count(), 19, 'each article has its first words');
+    assert.match(await voted.locator('.paper-text').first().innerText(), /^Birds return/);
+    assert.match(await rows.first().locator('.paper-meta').innerText(), /^330 votes, post29\.example, 2 h ago, \d+ min$/);
+    assert.equal(await rows.nth(1).locator('a.paper-open').getAttribute('href'), 'https://post28.example/a', 'a page without an article opens on its own site');
     assert.equal(await voted.getByRole('link').first().getAttribute('href'), 'https://news.ycombinator.com/item?id=129');
     const counted = counts.length;
     assert.match(await page.innerText('#tech-subtitle'), new RegExp(`${made.length} long ${made.length === 1 ? 'piece' : 'pieces'}, about \\d+ minutes`));

@@ -10785,6 +10785,7 @@ function wire() {
       return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null;
     },
     dropTech: name => blobDelete(`news/${name}.json`),
+    pageHtml: async url => fetchArticleHtml(url, location.hostname.endsWith('.run.app') && sync?.email ? await sync.articleToken() : undefined),
     signIn: () => { openSettings(); $('settings-sync-nav').click(); },
   });
   articlesView = initArticlesView({

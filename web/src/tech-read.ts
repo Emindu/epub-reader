@@ -28,6 +28,7 @@ export function initTechRead(options: {
   save: (name: string, paper: TechPaper) => Promise<void>;
   saved: (name: string) => Promise<TechPaper | null>;
   drop: (name: string) => Promise<void>;
+  page: (url: string) => Promise<string>;
   open: (item: NewsItem) => void;
   isRead: (id: string) => boolean;
   keepButton: (item: NewsItem) => HTMLElement;
@@ -40,7 +41,7 @@ export function initTechRead(options: {
   let busy = false, told = '';  // a refresh is running, and what the last one found
   const fresh = freshRow('tech-fresh', () => { void refresh(); });
 
-  const voted = initMostVoted({ open: options.open, isRead: options.isRead, keepButton: options.keepButton });
+  const voted = initMostVoted({ page: options.page, open: options.open, isRead: options.isRead, keepButton: options.keepButton });
 
   const make = (tag: string, className = '', text = '') => {
     const node = document.createElement(tag);
