@@ -1,8 +1,10 @@
 // The Tech Read: the day's long technical pieces, made once by the sync server and the same
 // as on the Kindle. This page lists them; a piece opens in the reader like any other article.
 // Refresh makes the day's paper again on the server, around the pieces that were read.
+// Under them are the day's most voted articles, which only this page has.
 import type { NewsItem } from '../../src/news';
 import { freshRow, plainReason } from './fresh-row';
+import { initMostVoted } from './most-voted';
 import { dayDate, paperDay } from './paper';
 
 export interface TechPiece {
@@ -26,6 +28,7 @@ export function initTechRead(options: {
   save: (name: string, paper: TechPaper) => Promise<void>;
   saved: (name: string) => Promise<TechPaper | null>;
   drop: (name: string) => Promise<void>;
+  page: (url: string) => Promise<string>;
   open: (item: NewsItem) => void;
   isRead: (id: string) => boolean;
   keepButton: (item: NewsItem) => HTMLElement;
@@ -37,6 +40,8 @@ export function initTechRead(options: {
   let loading = '', problem = '';
   let busy = false, told = '';  // a refresh is running, and what the last one found
   const fresh = freshRow('tech-fresh', () => { void refresh(); });
+
+  const voted = initMostVoted({ page: options.page, open: options.open, isRead: options.isRead, keepButton: options.keepButton });
 
   const make = (tag: string, className = '', text = '') => {
     const node = document.createElement(tag);
@@ -70,7 +75,8 @@ export function initTechRead(options: {
   const note = (text: string, button?: HTMLElement) => {
     const box = make('div', 'paper-note');
     box.append(make('p', '', text)); if (button) box.append(button);
-    sheet.replaceChildren(box);
+    voted.show(day(), []);
+    sheet.replaceChildren(box, voted.node);
   };
 
   const onScreen = () => paper?.day === day() && owner === options.account() ? paper : null;
@@ -103,7 +109,8 @@ export function initTechRead(options: {
     end.append(make('p', 'paper-title', !today ? 'That was the whole paper' : shown.pieces.every(p => options.isRead(p.link)) ? 'You have read the whole paper' : 'That is all of today’s tech paper'));
     if (today) end.append(make('p', 'paper-meta', 'The next one comes tomorrow.'));
     const quiet = shown.quiet ? [make('p', 'paper-meta tech-quiet', `A quiet day: only ${shown.pieces.length} good long ${shown.pieces.length === 1 ? 'piece' : 'pieces'} came out in the last 24 hours.`)] : [];
-    sheet.replaceChildren(...quiet, top, end);
+    voted.show(shown.day, shown.pieces.map(p => p.link));
+    sheet.replaceChildren(...quiet, top, voted.node, end);
   }
 
   /** Show the day's paper, from this device if it is kept here. True when the server was asked. */
@@ -149,6 +156,7 @@ export function initTechRead(options: {
     if (busy || !account || !before) return;
     const here = () => day() === before.day && options.account() === account;      // not gone to another paper meanwhile
     busy = true; told = ''; render();
+    const counted = voted.refresh();
     try {
       const { message = '', ...got } = await options.load(before.day, { refresh: true, read: before.pieces.map(p => p.link).filter(options.isRead) });
       if (!got.pieces?.length) throw new Error('The server sent no paper.');
@@ -158,6 +166,7 @@ export function initTechRead(options: {
     } catch (error) {
       if (here()) told = `The paper could not be refreshed, so it is still the same. ${plainReason(error)}`;
     }
+    await counted;
     busy = false; render();
   }
   function remember(name: string): void {

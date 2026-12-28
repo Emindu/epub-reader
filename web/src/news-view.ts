@@ -46,6 +46,8 @@ export function initNewsView(options: {
   saveTech: (name: string, paper: TechPaper) => Promise<void>;
   savedTech: (name: string) => Promise<TechPaper | null>;
   dropTech: (name: string) => Promise<void>;
+  /** A web page's HTML, for the start of an article that no feed describes. */
+  pageHtml: (url: string) => Promise<string>;
   signIn: () => void;
 }): void {
   let items = load<NewsItem[]>(ITEMS_KEY, []);
@@ -503,7 +505,7 @@ export function initNewsView(options: {
   const tech = initTechRead({
     sheet: document.getElementById('tech-paper')!, dateline: document.getElementById('tech-subtitle')!,
     earlier: document.getElementById('tech-earlier') as HTMLSelectElement,
-    account: options.account, signIn: options.signIn, load: options.techPaper, save: options.saveTech, saved: options.savedTech, drop: options.dropTech,
+    account: options.account, signIn: options.signIn, load: options.techPaper, save: options.saveTech, saved: options.savedTech, drop: options.dropTech, page: options.pageHtml,
     open: item => { markRead(item.id); void options.openArticle(item); },
     isRead: id => read.has(id), keepButton: item => keepButton(null, item),
   });

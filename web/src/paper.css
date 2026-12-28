@@ -39,6 +39,17 @@
 .tech-side > .paper-story:first-child { margin-inline-start: 0; }
 .tech-quiet { margin: 0 var(--gutter, 0) 16px; text-align: center; }
 .tech-end { align-items: center; text-align: center; padding-block: 24px 40px; border-top: 3px double var(--text); }
+/* The most voted articles run from column to column, like the daily paper's stories. */
+.voted-head > .paper-rule-title { margin-bottom: 8px; font-size: 24px; }
+.voted-head > .paper-meta { text-align: center; }
+.voted > .paper-columns { padding-top: 22px; border-top: 0; }
+.voted .paper-story:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.voted .paper-story.is-big > .paper-title { font-size: 30px; line-height: 1.08; }
+.voted a.paper-open { text-decoration: none; }
+.voted a.paper-open:hover { text-decoration: underline; }
+.voted-foot { display: flex; flex-wrap: wrap; column-gap: 18px; margin-top: -8px; }
+.voted-foot .paper-link { display: inline-flex; align-items: center; font-size: 13px; text-decoration: none; }
+.voted-foot a.paper-link:hover { text-decoration: underline; }
 .paper-head { display: flex; flex-direction: column; }
 .paper-head .library-actions { justify-content: flex-end; }
 .paper-name { margin: 4px 0 14px; font-family: var(--font-display); font-size: clamp(44px, 8.6vw, 104px); font-weight: 600; line-height: 1; letter-spacing: -0.035em; text-align: center; color: var(--text); }
@@ -143,6 +154,7 @@
   #tech-view { margin-top: -18px; }
   #tech-paper { padding-top: 16px; }
   .tech-top { --gutter: 0px; row-gap: 22px; }
+  .voted .paper-story.is-big > .paper-title { font-size: 26px; }
   .tech-top > .tech-side { flex-direction: column; gap: 18px; }
   .tech-side > .paper-story { margin-inline-start: 0; border-inline-start: 0; }
   .tech-side > .paper-story:not(:first-child) { padding-top: 18px; border-top: 1px solid var(--border-strong); }
