@@ -39,6 +39,17 @@
 .tech-side > .paper-story:first-child { margin-inline-start: 0; }
 .tech-quiet { margin: 0 var(--gutter, 0) 16px; text-align: center; }
 .tech-end { align-items: center; text-align: center; padding-block: 24px 40px; border-top: 3px double var(--text); }
+.voted { padding-top: 20px; border-top: 1px solid var(--text); }
+.voted-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 24px; padding-bottom: 10px; }
+.voted-head > .paper-title { font-size: 28px; font-weight: 600; }
+.voted-list { margin: 0; padding: 0; list-style: none; }
+.voted-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); column-gap: 20px; padding: 14px 0 4px; border-top: 1px solid var(--border-strong); }
+.voted-row > .paper-title { font-size: 20px; }
+.voted-votes { grid-row: span 2; margin: 0; font-size: 13px; line-height: 1.3; color: var(--text-muted); }
+.voted-votes strong { display: block; font: 600 22px/1.1 var(--font-display); font-variant-numeric: lining-nums; color: var(--text); }
+.voted-foot { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; column-gap: 18px; }
+.voted-foot .paper-link { display: inline-flex; align-items: center; font-size: 13px; text-decoration: none; }
+.voted-foot a.paper-link:hover { text-decoration: underline; }
 .paper-head { display: flex; flex-direction: column; }
 .paper-head .library-actions { justify-content: flex-end; }
 .paper-name { margin: 4px 0 14px; font-family: var(--font-display); font-size: clamp(44px, 8.6vw, 104px); font-weight: 600; line-height: 1; letter-spacing: -0.035em; text-align: center; color: var(--text); }
@@ -143,6 +154,9 @@
   #tech-view { margin-top: -18px; }
   #tech-paper { padding-top: 16px; }
   .tech-top { --gutter: 0px; row-gap: 22px; }
+  .voted-row { grid-template-columns: 52px minmax(0, 1fr); column-gap: 14px; }
+  .voted-row > .paper-title { font-size: 18px; }
+  .voted-foot > .paper-meta { flex-basis: 100%; padding-top: 5px; }
   .tech-top > .tech-side { flex-direction: column; gap: 18px; }
   .tech-side > .paper-story { margin-inline-start: 0; border-inline-start: 0; }
   .tech-side > .paper-story:not(:first-child) { padding-top: 18px; border-top: 1px solid var(--border-strong); }
