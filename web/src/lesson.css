@@ -1,7 +1,9 @@
 /* Interactive lessons (lesson.ts). */
 .lesson [hidden] { display: none !important; }
 .lesson-math { display: inline-block; white-space: normal; }
-.lesson-math.display { display: block; margin: 1.1em 0; padding: .15em 0; overflow: auto hidden; }
+.lesson-math.display { display: block; margin: 1.1em 0; padding: .15em 0; overflow: auto hidden; font-size: calc(1em * var(--fit, 1)); }
+/* Still too long after shrinking (fitEquations): it slides sideways, and its end fades to show that. */
+.lesson-math.display.long { overscroll-behavior-x: contain; padding-right: 1.6em; mask-image: linear-gradient(to left, transparent, #000 1.8em); }
 .lesson svg { max-width: 100%; height: auto; }
 .lesson figure { margin: 1.6em 0; text-align: center; }
 .lesson figcaption { margin-top: .5em; font-size: .85em; color: var(--text-muted); }
@@ -32,4 +34,15 @@ html[data-book] .lesson :is(details, .lesson-math.display, .choices > li) { brea
 html[data-book] .lesson .lesson-math.display { touch-action: pan-x; }
 .lesson :is(.note, details) :is(ul, ol) { padding-left: 1.3em; }
 .lesson :is(.note, details) li:last-child { margin-bottom: 0; }
+.lesson :is(.note, details) :is(ul, ol):not(:last-child) { margin-bottom: 1.25em; }
 html[data-appearance="dark"] .lesson figure img { filter: invert(1) hue-rotate(180deg); }
+
+@media (max-width: 700px) {
+  .lesson h1 { font-size: 1.6em; }
+  .lesson :is(h1, h2, h3, h4) { line-height: 1.25; text-wrap: balance; }
+  /* An equation in a sentence may break after a relation, as in print, and the sentence goes on right behind it. */
+  .lesson-math:not(.display) { display: inline; font-size: .92em; }
+  .lesson .note { padding: .8em .9em; }
+  .lesson details > :not(summary) { margin-left: .85rem; margin-right: .85rem; }
+  .lesson :is(ul, ol):not(.choices) { padding-left: 1.3em; }
+}

@@ -2507,6 +2507,14 @@ html[data-appearance="dark"] .pdf-native-iframe {
   box-sizing: border-box;
 }
 
+/* On a phone the side margins would take half of the screen. */
+@media (max-width: 700px) {
+  .text-reader-container {
+    padding: 1.5rem clamp(16px, calc(var(--reader-margin) / 4), 2rem) max(4rem, var(--reader-bottom-pad, 4rem));
+  }
+  html:not([data-measure="full"]) .text-reader-container > * { max-width: none; }
+}
+
 /* Text reader typography */
 .text-reader-container p,
 .text-reader-container li,

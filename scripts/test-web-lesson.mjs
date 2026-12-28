@@ -97,6 +97,10 @@ async function check(mobile){
   await lesson.locator('summary').click();
   assert.equal(await answer.isVisible(),true);
   await fits();
+  if(mobile){   // the text gets the width of the screen, and a long equation is made to fit it
+    const text=await lesson.locator('p').first().evaluate(p=>p.clientWidth);
+    assert.ok(text>=340,'text column on a phone: '+text);
+  }
   if(shots)await page.screenshot({path:`${shots}/sample-${uid}.png`});
   await lesson.getByRole('link',{name:'the rule'}).click();
   assert.equal(new URL(page.url()).hash,'','a link inside the lesson stays inside it');
@@ -157,6 +161,11 @@ async function check(mobile){
       await lesson.locator('figure').first().scrollIntoViewIfNeeded();
       await page.waitForTimeout(300);
       await page.screenshot({path:`${shots}/${name.slice(0,4)}-figure-${uid}.png`});
+      await lesson.evaluate(b=>b.querySelectorAll('details').forEach(d=>{d.open=true;}));
+      await page.waitForTimeout(500);
+      // Only an equation marked as too long to fit may be cut off, and then it slides.
+      assert.deepEqual(await lesson.evaluate(b=>[...b.querySelectorAll('.lesson-math.display:not(.long)')].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.textContent)),[]);
+      await lesson.evaluate(b=>b.querySelectorAll('details').forEach(d=>{d.open=false;}));
       const last=lesson.locator('ol details').first();
       await last.locator('summary').click();
       await last.evaluate(d=>d.scrollIntoView({block:'center'}));

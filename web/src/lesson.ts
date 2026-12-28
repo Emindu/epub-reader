@@ -73,7 +73,7 @@ function equation(tex: string, display: boolean, macros: Record<string, string>)
     katexSheet = new CSSStyleSheet();
     katexSheet.replaceSync(katexCss.replace(/@font-face\s*{[^}]*}/g, '') +
       `:host{position:relative}.say{position:absolute;inset:0;overflow:hidden;opacity:0;font-size:.3em;line-height:1;pointer-events:none}
-       .katex-display{margin:0}`);
+       .katex-display{margin:0}:host(.broken) .katex-display>.katex{white-space:normal}:host(.broken) .base{margin:.2em 0}`);
   }
   const root = host.attachShadow({ mode: 'open' });
   root.adoptedStyleSheets = [katexSheet];
@@ -94,6 +94,48 @@ function drawEquations(root: Node, macros: Record<string, string>): void {
     if (!parts.some(p => p.tex !== undefined)) continue;
     node.replaceWith(...parts.map(p => p.tex === undefined ? p.text! : equation(p.tex, !!p.display, macros)));
   }
+}
+
+/**
+ * A long equation gets a little smaller to fit. When that is not enough it breaks into
+ * lines at its relations and sums, and only what cannot break (a wide matrix) gets
+ * smaller still, and in the end slides sideways.
+ */
+const SMALL = .8, SMALLEST = .66;
+
+function fitEquations(container: HTMLElement, changed: () => void): () => void {
+  const waiting = new Set<HTMLElement>();
+  let frame = 0;
+  const fit = () => {
+    frame = 0;
+    const shown = [...waiting].filter(e => e.clientWidth > 0);
+    waiting.clear();
+    const before = shown.map(e => e.style.getPropertyValue('--fit'));
+    const room = (list: HTMLElement[]) => list.map(e => e.clientWidth / e.scrollWidth);
+    const size = (e: HTMLElement, to: number) => {
+      if (to >= .999) return;
+      e.style.setProperty('--fit', Math.max(SMALLEST, Math.floor(to * 100) / 100).toFixed(2));
+      e.classList.toggle('long', to < SMALLEST);
+    };
+    shown.forEach(e => { e.style.removeProperty('--fit'); e.classList.remove('long', 'broken'); });
+    const whole = room(shown);
+    const broken = shown.filter((_, i) => whole[i] < SMALL);
+    shown.forEach((e, i) => { if (whole[i] >= SMALL) size(e, whole[i]); });
+    broken.forEach(e => { e.classList.add('broken'); e.style.setProperty('--fit', '.9'); });
+    const lines = room(broken);
+    broken.forEach((e, i) => size(e, lines[i] >= .999 ? .9 : lines[i] * .9));
+    if (shown.some((e, i) => e.style.getPropertyValue('--fit') !== before[i])) changed();
+  };
+  const ask = (list: Iterable<HTMLElement>) => { for (const e of list) waiting.add(e); frame ||= requestAnimationFrame(fit); };
+  const all = [...container.querySelectorAll<HTMLElement>('.lesson-math.display')];
+  // Runs at first, when the width or text size changes, and when a step shows an equation.
+  // A closed answer already has a size, so opening one is no change of size and needs its own call.
+  const sizes = new ResizeObserver(entries => ask(entries.map(e => e.target as HTMLElement)));
+  all.forEach(e => sizes.observe(e));
+  container.addEventListener('toggle', e => ask((e.target as Element).querySelectorAll<HTMLElement>('.lesson-math.display')), true);
+  const fonts = () => ask(all);
+  document.fonts.addEventListener('loadingdone', fonts);
+  return () => { cancelAnimationFrame(frame); sizes.disconnect(); document.fonts.removeEventListener('loadingdone', fonts); };
 }
 
 /* ------------------------------------------------------------ steps and choices */
@@ -195,7 +237,7 @@ function openLive(figure: HTMLElement, script: string, changed: () => void): () 
   // Inside a script element only "</script" and "<!--" could end or change it.
   const safe = script.replace(/<\/(?=script)/gi, '<\\/').replace(/<!--/g, '<\\!--');
   frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}">
-<meta name="viewport" content="width=device-width"><style>:root{${vars}}html,body{margin:0;overflow:hidden;background:transparent;color:var(--ink);font:16px/1.4 system-ui,sans-serif}#root{display:flow-root;max-width:620px;margin:auto}input[type=range]{width:100%;accent-color:var(--accent)}svg,canvas{display:block;max-width:100%;max-height:340px;margin:auto;touch-action:none}</style></head>
+<meta name="viewport" content="width=device-width"><style>:root{${vars}}html,body{margin:0;overflow:hidden;background:transparent;color:var(--ink);font:16px/1.4 system-ui,sans-serif}#root{display:flow-root;max-width:620px;margin:auto}input[type=range]{width:100%;margin:0;accent-color:var(--accent)}svg,canvas{display:block;max-width:100%;max-height:340px;margin:auto;touch-action:none}</style></head>
 <body><div id="root"></div><script>${FRAME_START}</script><script>${safe}</script></body></html>`;
   still.forEach(s => s.setAttribute('hidden', ''));
   figure.prepend(frame);
@@ -236,5 +278,6 @@ export function renderLesson(container: HTMLElement, source: string, changed: ()
   });
   const stops = [...container.querySelectorAll<HTMLElement>('figure[data-live]')]
     .map(f => openLive(f, scripts[Number(f.dataset.live)] || '', changed));
+  stops.push(fitEquations(container, changed));
   return () => stops.forEach(stop => stop());
 }

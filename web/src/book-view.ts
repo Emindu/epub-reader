@@ -491,7 +491,7 @@ export class BookStage {
       this.box = { x: Math.round((W - w) / 2), y: top, w, h };
     }
     const { w } = this.box, head = print ? 0 : HEAD, foot = print ? 0 : FOOT, below = H - this.box.y - this.box.h;
-    this.gap = print ? 0 : 2 * Math.round(Math.min(this.margin(), this.pageWidth * (this.spread ? 0.17 : 0.08)));
+    this.gap = print ? 0 : 2 * Math.round(Math.min(this.margin(), this.pageWidth * (this.spread ? 0.17 : this.pageWidth < 480 && document.documentElement.dataset.format === 'html' ? 0.05 : 0.08)));
     const set = (n: string, v: number) => stage.style.setProperty(`--bk-${n}`, `${Math.round(v)}px`);
     set('l', this.box.x);
     set('r', W - this.box.x - w);
