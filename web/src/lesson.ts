@@ -73,7 +73,7 @@ function equation(tex: string, display: boolean, macros: Record<string, string>)
     katexSheet = new CSSStyleSheet();
     katexSheet.replaceSync(katexCss.replace(/@font-face\s*{[^}]*}/g, '') +
       `:host{position:relative}.say{position:absolute;inset:0;overflow:hidden;opacity:0;font-size:.3em;line-height:1;pointer-events:none}
-       .katex-display{margin:0}:host(.broken) .katex-display>.katex{white-space:normal}:host(.broken) .base{margin:.2em 0}`);
+       .katex-display{margin:0}:host(.broken) .katex-display>.katex{white-space:normal}:host(.broken) .katex-base{margin:.2em 0}`);
   }
   const root = host.attachShadow({ mode: 'open' });
   root.adoptedStyleSheets = [katexSheet];
@@ -130,12 +130,14 @@ function fitEquations(container: HTMLElement, changed: () => void): () => void {
   const all = [...container.querySelectorAll<HTMLElement>('.lesson-math.display')];
   // Runs at first, when the width or text size changes, and when a step shows an equation.
   // A closed answer already has a size, so opening one is no change of size and needs its own call.
-  const sizes = new ResizeObserver(entries => ask(entries.map(e => e.target as HTMLElement)));
-  all.forEach(e => sizes.observe(e));
+  // The parts of each equation are watched too: they change size when the maths fonts arrive.
+  const sizes = new ResizeObserver(entries => ask(entries.map(({ target }) => {
+    const root = target.getRootNode();
+    return (root instanceof ShadowRoot ? root.host : target) as HTMLElement;
+  })));
+  for (const e of all) { sizes.observe(e); e.shadowRoot?.querySelectorAll('.katex-base').forEach(b => sizes.observe(b)); }
   container.addEventListener('toggle', e => ask((e.target as Element).querySelectorAll<HTMLElement>('.lesson-math.display')), true);
-  const fonts = () => ask(all);
-  document.fonts.addEventListener('loadingdone', fonts);
-  return () => { cancelAnimationFrame(frame); sizes.disconnect(); document.fonts.removeEventListener('loadingdone', fonts); };
+  return () => { cancelAnimationFrame(frame); sizes.disconnect(); };
 }
 
 /* ------------------------------------------------------------ steps and choices */

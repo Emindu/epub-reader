@@ -49,6 +49,8 @@ async function check(mobile){
     const res=await fetch(apiUrl+target.pathname+target.search,{method:req.method(),headers:{authorization:req.headers().authorization||'','content-type':'application/json'},body:req.postData()||undefined});
     return route.fulfill({headers,status:res.status,contentType:'application/json',body:await res.text()});
   });
+  // On a real network the maths fonts arrive after the lesson is drawn.
+  await ctx.route(/KaTeX_.*\.woff2/,async route=>{await new Promise(r=>setTimeout(r,mobile?700:0));await route.fallback();});
   const page=await ctx.newPage();
   page.on('pageerror',e=>errors.push(String(e)));
   await page.goto(url,{waitUntil:'domcontentloaded'});
