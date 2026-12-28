@@ -163,6 +163,7 @@ function safeHref(href, base) {
 export function toXhtml(nodes, ctx) {
   let out = '';
   for (const node of nodes) {
+    if (node.xhtml !== undefined) { out += node.xhtml; continue; }          // made by this service, already clean
     if (node.type === 'text') { out += escText(xmlSafe(node.data)); continue; }
     if (node.type !== 'tag' && node.type !== 'script' && node.type !== 'style') continue;   // comments, directives, CDATA
     const name = node.name.toLowerCase();
@@ -177,6 +178,8 @@ export function toXhtml(nodes, ctx) {
       if ((key === 'colspan' || key === 'rowspan' || key === 'span' || key === 'start') && !/^\d{1,4}$/.test(v)) continue;
       attrs.push(` ${key}="${escAttr(xmlSafe(v))}"`);
     }
+    // Set by this service (lesson-epub.mjs), never by the parser.
+    for (const [key, v] of Object.entries(node.own || {})) attrs.push(` ${key}="${escAttr(xmlSafe(v))}"`);
     if (name === 'img') {
       const path = ctx.images.get(node);
       if (!path) {
@@ -269,13 +272,17 @@ export const guessLang = text => (text.match(/[඀-෿]/g) || []).length > text.
  *           cover?: string|null, modified?: number, fetchImage?: typeof fetchPublicImage }} book
  * @returns {Promise<Buffer>} the .epub file
  */
-export async function markdownToEpub({ id, markdown, title, author, sourceUrl, cover, modified, fetchImage = fetchPublicImage }) {
+export async function markdownToEpub({ markdown, ...book }) {
   const html = await marked.parse(markdown, { gfm: true, async: true });
-  const doc = parseDocument(html, { decodeEntities: true });
+  return nodesToEpub({ ...book, nodes: parseDocument(html, { decodeEntities: true }).children });
+}
+
+/** The same from parsed HTML. `drawn` holds pictures already made: { node, path, bytes, type }; `css` is added to the style sheet. */
+export async function nodesToEpub({ id, nodes, title, author, sourceUrl, cover, modified, fetchImage = fetchPublicImage, drawn = [], css = '' }) {
   const base = sourceUrl && /^https?:\/\//.test(sourceUrl) ? sourceUrl : null;
 
   // Every image is fetched once (repeats share a file), a few at a time, within the limits.
-  const images = new Map();          // img node -> packed path
+  const images = new Map(drawn.map(d => [d.node, d.path]));   // img node -> packed path
   const files = [];                  // { path, bytes, type }
   const bySrc = new Map();           // resolved src -> Promise<path|null>
   let total = 0;
@@ -294,7 +301,8 @@ export async function markdownToEpub({ id, markdown, title, author, sourceUrl, c
     return bySrc.get(src);
   };
   const queue = [];
-  for (const node of imgNodes(doc.children)) {
+  for (const node of imgNodes(nodes)) {
+    if (images.has(node)) continue;
     const raw = (node.attribs?.src || '').trim();
     if (!raw) continue;
     let src = raw;
@@ -309,9 +317,10 @@ export async function markdownToEpub({ id, markdown, title, author, sourceUrl, c
   }));
 
   const headings = [];
-  const body = toXhtml(doc.children, { base, images, headings });
+  const body = toXhtml(nodes, { base, images, headings });
   const bookTitle = (title || headings[0]?.text || 'Untitled').trim();
-  const lang = guessLang(textOf(doc));
+  const lang = guessLang(textOf({ children: nodes }));
+  files.push(...drawn);
   const coverImg = cover ? dataUrlImage(cover) : null;
 
   const xhtml = (t, inner, extra = '') => `<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n` +
@@ -352,7 +361,7 @@ export async function markdownToEpub({ id, markdown, title, author, sourceUrl, c
     { name: 'OEBPS/content.opf', data: utf8(opf) },
     { name: 'OEBPS/nav.xhtml', data: utf8(nav) },
     { name: 'OEBPS/toc.ncx', data: utf8(ncx) },
-    { name: 'OEBPS/style.css', data: utf8(CSS) },
+    { name: 'OEBPS/style.css', data: utf8(CSS + css) },
     { name: 'OEBPS/text.xhtml', data: utf8(xhtml(bookTitle, body, `<link rel="stylesheet" type="text/css" href="style.css"/>`)) },
     ...files.map(f => ({ name: `OEBPS/${f.path}`, data: f.bytes, store: true })),
     ...(coverImg ? [{ name: `OEBPS/cover.${coverImg.type.ext}`, data: coverImg.bytes, store: true }] : []),

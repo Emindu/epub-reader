@@ -511,14 +511,16 @@ html[data-chrome="hidden"] .reader-bottombar {
 /* PDF mode — viewer and stage must not clip the scrolling container */
 html[data-format="pdf"] .reader-stage,
 html[data-format="txt"] .reader-stage,
-html[data-format="md"] .reader-stage {
+html[data-format="md"] .reader-stage,
+html[data-format="html"] .reader-stage {
   overflow: visible;
   align-items: stretch;
 }
 
 html[data-format="pdf"] .viewer,
 html[data-format="txt"] .viewer,
-html[data-format="md"] .viewer {
+html[data-format="md"] .viewer,
+html[data-format="html"] .viewer {
   padding: 0;
   max-width: 100%;
   overflow: hidden;

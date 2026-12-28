@@ -1,0 +1,35 @@
+/* Interactive lessons (lesson.ts). */
+.lesson [hidden] { display: none !important; }
+.lesson-math { display: inline-block; white-space: normal; }
+.lesson-math.display { display: block; margin: 1.1em 0; padding: .15em 0; overflow: auto hidden; }
+.lesson svg { max-width: 100%; height: auto; }
+.lesson figure { margin: 1.6em 0; text-align: center; }
+.lesson figcaption { margin-top: .5em; font-size: .85em; color: var(--text-muted); }
+.lesson-frame { display: block; width: 100%; border: 0; background: transparent; color-scheme: normal; }
+.lesson table { display: block; max-width: 100%; overflow-x: auto; margin: 1.2em auto; border-collapse: collapse; }
+.lesson :is(td, th) { padding: .4em .8em; border: 1px solid color-mix(in srgb, var(--text) 20%, transparent); text-align: left; }
+.lesson .note { margin: 1.4em 0; padding: .9em 1.1em; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--text) 5%, transparent); border-radius: var(--radius-sm); }
+.lesson .note > :last-child { margin-bottom: 0; }
+
+.lesson details { margin: 1em 0 1.4em; border: 1px solid color-mix(in srgb, var(--text) 20%, transparent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--text) 5%, transparent); }
+.lesson summary { padding: .7em 1em; min-height: 44px; box-sizing: border-box; cursor: pointer; font-weight: 600; color: var(--accent); }
+.lesson details > :not(summary) { margin-left: 1rem; margin-right: 1rem; }
+
+.lesson .steps[class] > li { margin-bottom: .8em; }
+.lesson-bar { display: flex; gap: .6rem; margin: .4em 0 1.6em; }
+.lesson-btn { min-height: 44px; padding: 0 1.1rem; font: 600 .9rem/1 var(--font-ui, system-ui, sans-serif); color: var(--accent); background: none; border: 1px solid color-mix(in srgb, var(--text) 20%, transparent); border-radius: 999px; cursor: pointer; }
+.lesson-btn::before { content: attr(aria-label); }
+.lesson-btn:first-child { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+
+.lesson .choices { padding: 0; list-style: none; counter-reset: choice; }
+.lesson .choices > li { counter-increment: choice; position: relative; margin: 0 0 .6em; padding: .7em 1em .7em 2.6em; min-height: 44px; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--text) 20%, transparent); border-radius: var(--radius-sm); cursor: pointer; }
+.lesson .choices > li::before { content: counter(choice, upper-alpha); position: absolute; left: 1em; font-weight: 600; color: var(--text-muted); }
+.lesson .choices > li.right { border-color: #2e8b57; box-shadow: inset 4px 0 #2e8b57; }
+.lesson .choices > li.wrong { border-color: #c0563b; box-shadow: inset 4px 0 #c0563b; }
+.lesson-why { display: block; margin-top: .35em; font-size: .88em; }
+.lesson :is(summary, .choices > li, .lesson-btn):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+html[data-book] .lesson :is(details, .lesson-math.display, .choices > li) { break-inside: avoid; }
+html[data-book] .lesson .lesson-math.display { touch-action: pan-x; }
+.lesson :is(.note, details) :is(ul, ol) { padding-left: 1.3em; }
+.lesson :is(.note, details) li:last-child { margin-bottom: 0; }
+html[data-appearance="dark"] .lesson figure img { filter: invert(1) hue-rotate(180deg); }

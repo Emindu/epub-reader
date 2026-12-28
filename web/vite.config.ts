@@ -71,7 +71,7 @@ export default defineConfig({
   plugins: [articleApi(),viteStaticCopy({targets:[{src:'../public/voca',dest:'.'}]}),offlineShell(),packed()],
   resolve:{dedupe:['pdfjs-dist','lucide','onnxruntime-web','tesseract.js','tesseract.js-core','@tesseract.js-data/eng']},
   optimizeDeps:{include:['onnxruntime-web/wasm','pdfjs-dist/web/pdf_viewer.mjs','tesseract.js','lucide']},
-  server:{fs:{allow:['.','../src','../public/voca']}},
+  server:{fs:{allow:['.','../src','../public/voca','../sync-server/lesson-math.mjs']}},
   build: {
     target: 'es2022',
     rollupOptions:{output:{

@@ -21,7 +21,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { objectName } from './files.mjs';
-import { markdownToEpub } from './epub.mjs';
+import { documentToEpub, MADE_INTO_EPUB } from './lesson-epub.mjs';
 import {articleEpub} from './article-epub.mjs';
 
 const BOOK_LIMIT = 5000;
@@ -73,7 +73,7 @@ export function fileStem(title) {
 
 const typeOf = format => TYPES[format] || TYPES.epub;
 /** What the e-reader gets: Markdown is converted to EPUB on download. */
-const servedTypeOf = format => (format === 'md' ? TYPES.epub : typeOf(format));
+const servedTypeOf = format => (MADE_INTO_EPUB.has(format) ? TYPES.epub : typeOf(format));
 const MAX_MARKDOWN = 8 * 1024 * 1024;
 
 async function readAll(stream, limit) {
@@ -264,7 +264,7 @@ export function createOpds({ maxFailures = 10, windowMs = 10 * 60_000, globalFai
       const [ext, mime] = servedTypeOf(convert?'epub':d.format);
       const found = await files.read(uid, book.key);
       if (!found) return reply(404, 'This book has not finished uploading from the app yet.');
-      if (d.format === 'md' && !convert) {
+      if (MADE_INTO_EPUB.has(d.format) && !convert) {
         if (req.method === 'HEAD') {
           found.stream.destroy();
           res.statusCode = 200;
@@ -275,8 +275,8 @@ export function createOpds({ maxFailures = 10, windowMs = 10 * 60_000, globalFai
         }
         let epub;
         try {
-          const markdown = (await readAll(found.stream, MAX_MARKDOWN)).toString('utf8');
-          epub = await markdownToEpub({ id: book.id, markdown, title: d.title, author: d.author, sourceUrl: d.sourceUrl, cover: d.cover, modified: book.updatedAt });
+          const text = (await readAll(found.stream, MAX_MARKDOWN)).toString('utf8');
+          epub = await documentToEpub(d.format, text, { id: book.id, title: d.title, author: d.author, sourceUrl: d.sourceUrl, cover: d.cover, modified: book.updatedAt });
         } catch (err) {
           console.error('opds epub conversion failed', err);
           return reply(500, 'Could not convert this article to EPUB.');

@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import {hashToken,fileStem,disposition} from './opds.mjs';
 import {articleEpub} from './article-epub.mjs';
-import {markdownToEpub,fetchPublicImage,imageType} from './epub.mjs';
+import {fetchPublicImage,imageType} from './epub.mjs';
+import {documentToEpub,MADE_INTO_EPUB} from './lesson-epub.mjs';
 import {dailyEdition,techForWeb,cleanNewsChoices} from './daily.mjs';
 
 const ID_RE=/^[a-f0-9]{64}$/;
@@ -155,7 +156,7 @@ async function readCategories(store,uid){
 }
 
 function bookRow(book,progress,queued,categories){
-  const d=book.data||{},convert=article(d)||d.format==='md';
+  const d=book.data||{},convert=article(d)||MADE_INTO_EPUB.has(d.format);
   return {
     id:book.id,title:String(d.title||'Untitled').slice(0,500),author:String(d.author||'').slice(0,300),
     format:d.format,article:article(d),sourceUrl:typeof d.sourceUrl==='string',extension:convert?'epub':(TYPES[d.format]||TYPES.epub)[0],
@@ -493,7 +494,7 @@ export async function deviceDownload(store,files,uid,body,scope='core'){
   const found=await files.read(uid,book.key);
   if(!found)return {status:404,error:'This book has not finished uploading from the app yet.'};
   const d=book.data||{},convert=article(d);
-  const [ext,mime]=convert||d.format==='md'?TYPES.epub:(TYPES[d.format]||TYPES.epub);
+  const [ext,mime]=convert||MADE_INTO_EPUB.has(d.format)?TYPES.epub:(TYPES[d.format]||TYPES.epub);
   const filename=fileStem(d.title).slice(0,42).replace(/[\uD800-\uDBFF]$/,'')+'-read-'+book.id+'.'+ext;
   const base={status:200,contentType:mime,filename,disposition:disposition(filename)};
   if(convert){
@@ -504,10 +505,10 @@ export async function deviceDownload(store,files,uid,body,scope='core'){
     }
     catch{return {status:422,error:'Could not convert this article. Download the original format.'};}
   }
-  if(d.format==='md'){
+  if(MADE_INTO_EPUB.has(d.format)){
     try{
-      const markdown=(await readAll(found.stream,8*1024*1024)).toString('utf8');
-      return {...base,body:await markdownToEpub({id:book.id,markdown,title:d.title,author:d.author,sourceUrl:d.sourceUrl,cover:d.cover,modified:book.updatedAt})};
+      const text=(await readAll(found.stream,8*1024*1024)).toString('utf8');
+      return {...base,body:await documentToEpub(d.format,text,{id:book.id,title:d.title,author:d.author,sourceUrl:d.sourceUrl,cover:d.cover,modified:book.updatedAt})};
     }catch{return {status:422,error:'Could not convert this document.'};}
   }
   return {...base,stream:found.stream,size:found.size};

@@ -68,7 +68,7 @@ type MeasureKind = 'full' | 'ch60' | 'ch70' | 'ch80';
 type LayoutKind = 'paginated' | 'spread' | 'scroll' | 'book';
 type HighlightColor = 'yellow' | 'green' | 'blue' | 'pink';
 type FocusTracker = 'off' | 'word' | 'sentence';
-export type BookFormat = 'epub' | 'pdf' | 'txt' | 'md';
+export type BookFormat = 'epub' | 'pdf' | 'txt' | 'md' | 'html';   // html: an interactive lesson (lesson.ts)
 
 interface Settings {
   theme: Theme;
@@ -393,6 +393,7 @@ let pdfTotalPages = 0;
 let pdfHasOutline = false;
 let pdfPageTextCache: Map<number, string> = new Map();
 let currentTextElement: HTMLDivElement | null = null;
+let endLesson: (() => void) | null = null;   // ends the live figures of the open lesson
 let inkLayer: InkLayer | null = null;     // drawings on those pages
 /** Measures with the open book lying flat, once for everything in `measure`. */
 const flat = <T>(measure: () => T): T => bookStage ? bookStage.scene.flat(measure) : measure();
@@ -415,6 +416,7 @@ function getBookFormat(recordOrPath: BookRecord | string): BookFormat {
   if (lower.endsWith('.pdf')) return 'pdf';
   if (lower.endsWith('.txt')) return 'txt';
   if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'md';
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
   return 'epub';
 }
 
@@ -447,7 +449,7 @@ function generateTextCoverDataUrl(title: string, format: BookFormat, webArticle 
 
   ctx.fillStyle = webArticle ? '#4dd0c4' : (format === 'md' ? '#61afef' : '#98c379');
   ctx.font = 'bold 14px sans-serif';
-  ctx.fillText(webArticle ? 'WEB' : format.toUpperCase(), 30, 50);
+  ctx.fillText(webArticle ? 'WEB' : format === 'html' ? 'LESSON' : format.toUpperCase(), 30, 50);
 
   ctx.fillStyle = '#ffffff';
   ctx.font = '600 20px sans-serif';
@@ -1227,7 +1229,7 @@ function renderLibrary() {
     const addBtn = el.libraryEmpty.querySelector<HTMLButtonElement>('#import-btn-empty');
     if (count === 0) {
       if (heading) heading.textContent = 'Nothing here yet';
-      if (copy) copy.textContent = 'Add a book or document to start reading. Supports EPUB, PDF, TXT, and MD formats.';
+      if (copy) copy.textContent = 'Add a book or document to start reading. Supports EPUB, PDF, TXT, MD, and HTML lessons.';
       if (addBtn) addBtn.hidden = false;
     } else {
       if (heading) heading.textContent = 'No matches';
@@ -1739,7 +1741,7 @@ function removeBook(id: string, quiet = false) {
    for the current page session, so the bytes are copied in at import time
    and every later open reads from that copy.
    ============================================================ */
-const BOOK_ACCEPT = '.epub,.pdf,.txt,.md,.markdown,application/epub+zip,application/pdf,text/plain,text/markdown';
+const BOOK_ACCEPT = '.epub,.pdf,.txt,.md,.markdown,.html,.htm,application/epub+zip,application/pdf,text/plain,text/markdown,text/html';
 
 // Ask the browser to keep the library under storage pressure. Done once, the
 // first time a book is added.
@@ -1903,6 +1905,11 @@ async function importBook() {
         title = cleanFileName;
         author = 'Text Document';
       }
+      coverDataUrl = generateTextCoverDataUrl(title, format);
+    } else if (format === 'html') {
+      const info = (await import('./lesson')).lessonInfo(new TextDecoder('utf-8').decode(fileData));
+      title = info.title || title.replace(/\.html?$/i, '');
+      author = info.author || 'Lesson';
       coverDataUrl = generateTextCoverDataUrl(title, format);
     }
 
@@ -2471,6 +2478,8 @@ function cleanupCurrentReader() {
   pdfHasOutline = false;
   pdfPageTextCache = new Map();
   currentTextElement = null;
+  endLesson?.();
+  endLesson = null;
   closeInk();
   bookStage?.destroy();
   bookStage = null;
@@ -3034,8 +3043,14 @@ async function openTextReader(record: BookRecord, buffer: ArrayBuffer) {
 
   currentTextRaw = rawText;
 
+  const lesson = fmt === 'html' ? await import('./lesson') : null;
+  if (currentTextElement !== container) return;      // closed while that loaded
+
   let renderedHtml = '';
-  if (fmt === 'md') {
+  if (lesson) {
+    endLesson = lesson.renderLesson(container, rawText, () => { if (currentTextElement === container) layoutBookText(); },
+      target => { if (!showInBook(target)) target.scrollIntoView({ behavior: 'smooth', block: 'center' }); });
+  } else if (fmt === 'md') {
     renderedHtml = marked.parse(rawText) as string;
   } else {
     const paragraphs = rawText.split(/\n\s*\n/);
@@ -3045,7 +3060,7 @@ async function openTextReader(record: BookRecord, buffer: ArrayBuffer) {
   }
 
   // Markdown rendering can reintroduce HTML after the importer cleaned the source.
-  container.innerHTML = record.sourceUrl ? DOMPurify.sanitize(renderedHtml, {
+  if (!lesson) container.innerHTML = record.sourceUrl ? DOMPurify.sanitize(renderedHtml, {
     FORBID_TAGS: ['style','form','input','button','iframe','object','embed'],
     FORBID_ATTR: ['style'],
   }) : renderedHtml;
@@ -3353,7 +3368,7 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
 
   if (activeFormat === 'pdf') {
     await openPdfReader(record, buffer);
-  } else if (activeFormat === 'txt' || activeFormat === 'md') {
+  } else if (activeFormat === 'txt' || activeFormat === 'md' || activeFormat === 'html') {
     await openTextReader(record, buffer);
   } else {
     await openEpubReader(record, buffer);
@@ -4052,7 +4067,7 @@ function watchReaderSelection(doc: Document, contents?: any) {
     if (dictionaryMode !== 'quick' || ttsOn || e.detail !== 1 || e.defaultPrevented ||
         e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !doc.getSelection()?.isCollapsed) return;
     const target = e.target as Element;
-    if (target.closest('a,button,input,textarea,[contenteditable],[role=button]')) return;
+    if (target.closest('a,button,input,textarea,summary,[contenteditable],[role=button]')) return;
     const root = contents ? doc.body : currentTextElement || target.closest('[data-mode="Select"] .textLayer');
     if (!root?.contains(target)) return;
     const x = e.clientX, y = e.clientY;
@@ -7672,6 +7687,8 @@ function walkFocusWords(doc: Document, root: Node): FocusWord[] {
       if (tag === 'script' || tag === 'style' || tag === 'noscript') return NodeFilter.FILTER_REJECT;
       // Code isn't read aloud / flashed in focus mode, and highlight spans would shred it into thousands of tokens.
       if (parent.closest('pre')) return NodeFilter.FILTER_REJECT;
+      // An answer that has not been opened, or a step that has not been reached.
+      if (parent.closest('[hidden], details:not([open]) > :not(summary)')) return NodeFilter.FILTER_REJECT;
       if (isNoteRefNode(parent)) return NodeFilter.FILTER_REJECT;
       const style = win?.getComputedStyle(parent);
       if (style && (style.display === 'none' || style.visibility === 'hidden')) return NodeFilter.FILTER_REJECT;

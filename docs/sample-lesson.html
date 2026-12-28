@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Sample lesson: the angle between two vectors</title>
+<meta name="author" content="Read">
+<meta name="tex-macros" content='{"\\norm":"\\lVert #1 \\rVert"}'>
+</head><body>
+<h1>The angle between two vectors</h1>
+<p>Two arrows from the same point have an angle \(\theta\) between them. A price such as $5 or $6 is not an equation.</p>
+
+<h2 id="rule">The rule</h2>
+<p>For \(a, b \in \mathbb{R}^n\), neither of them zero:</p>
+<div>\[ \cos\theta = \frac{a \cdot b}{\norm{a}\,\norm{b}} \]</div>
+
+<figure class="live" data-height="240">
+<svg viewBox="0 0 200 120" width="400" height="240" aria-label="Two arrows, 45 degrees apart"><defs><marker id="tip" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="currentColor"/></marker></defs><line x1="30" y1="100" x2="170" y2="100" stroke="currentColor" stroke-width="2" marker-end="url(#tip)"/><line x1="30" y1="100" x2="110" y2="20" stroke="currentColor" stroke-width="2" marker-end="url(#tip)"/></svg>
+<script>
+root.innerHTML = '<svg viewBox="0 0 200 120"></svg><input type="range" min="0" max="90" value="45" aria-label="Angle"><p id="out"></p>';
+const draw = () => {
+  const t = root.querySelector('input').value * Math.PI / 180;
+  root.querySelector('svg').innerHTML = `<line x1="60" y1="105" x2="150" y2="105" stroke="var(--ink)" stroke-width="2"/><line x1="60" y1="105" x2="${60 + 90 * Math.cos(t)}" y2="${105 - 90 * Math.sin(t)}" stroke="var(--accent)" stroke-width="2"/>`;
+  root.querySelector('#out').textContent = 'The cosine is ' + Math.cos(t).toFixed(2);
+};
+root.querySelector('input').oninput = draw;
+draw();
+</script>
+<figcaption>Turn one arrow and watch the cosine.</figcaption>
+</figure>
+
+<h2>Step by step</h2>
+<ol class="steps">
+<li>Take \(a = (1, 0)\) and \(b = (1, 1)\).</li>
+<li>The product is \(a \cdot b = 1\).</li>
+<li>The lengths are \(1\) and \(\sqrt{2}\), so \(\cos\theta = \frac{1}{\sqrt{2}}\) and \(\theta = 45^\circ\).</li>
+</ol>
+
+<h2>Check yourself</h2>
+<p>What is \(a \cdot b\) when the arrows are perpendicular?</p>
+<ul class="choices">
+<li data-note="That is the cosine of a zero angle.">\(1\)</li>
+<li data-correct data-note="Because \(\cos 90^\circ = 0\).">\(0\)</li>
+</ul>
+<p>Can the cosine be 2? See <a href="#rule">the rule</a>.</p>
+<details><summary>Show the answer</summary>
+<p>No: \(|a \cdot b| \le \norm{a}\,\norm{b}\), so it stays between \(-1\) and \(1\).</p>
+</details>
+<section class="note"><p><strong>What to remember</strong></p><p>The sign of \(a \cdot b\) tells whether the arrows point the same way.</p></section>
+</body></html>
