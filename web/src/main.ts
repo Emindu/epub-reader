@@ -45,6 +45,7 @@ import { BookStage, MIN_SPREAD_WIDTH, type PaperKind, type TurnDir } from './boo
 import type { BookPdf } from './book-pdf';
 import { InkLayer, type InkHost, INKS, type InkMode, type InkTool, type Stroke } from './book-ink';
 import { Bookshelf, type ShelfBook } from './book-shelf';
+import { initCategories, categoryItems, receiveCategories, idsOf, joinIds } from './categories';
 import type { PaintRoot } from './book-paint';
 import { sha256Key, articleKey } from './contentKey';
 import { Sync, SyncItem, SyncChange, GLOBAL } from './sync';
@@ -109,6 +110,7 @@ interface BookRecord {
   sourceUrl?: string;               // present for web articles saved via "Read mode"; pasted:<id> for a pasted one
   lastOpenedAt?: number;            // stamped every time the book is opened (drives "recently opened")
   finishedAt?: number;              // set when the user marks the book / article as read
+  categories?: string;              // ids of the categories it is in (see categories.ts); '' = taken out of all
   paper?: PaperKind;                // Book layout: the paper this one is printed on
 }
 
@@ -1211,6 +1213,7 @@ function renderLibrary() {
   articlesView?.render();
   renderContinueReading();
   renderFormatCounts();
+  categories.renderBar();
   renderRecentArticles();
 
   const visible = getVisibleLibrary();
@@ -1228,7 +1231,9 @@ function renderLibrary() {
       if (addBtn) addBtn.hidden = false;
     } else {
       if (heading) heading.textContent = 'No matches';
-      if (copy) copy.textContent = 'Try a different search, or clear the format filter to see everything.';
+      if (copy) copy.textContent = categories.filtering()
+        ? 'Nothing in this category matches. Choose another category, or use Edit category to add documents.'
+        : 'Try a different search, or clear the format filter to see everything.';
       if (addBtn) addBtn.hidden = true;
     }
     return;
@@ -1286,6 +1291,16 @@ document.querySelectorAll<HTMLButtonElement>('[data-library-view]').forEach(btn 
   renderLibrary();
 }));
 
+const categories = initCategories({
+  docs: () => library,
+  changed: records => {
+    if (records) persistLibrary();
+    sync?.noteChanged(4000);
+    if (el.html.dataset.screen === 'library') renderLibrary();
+  },
+  toast,
+});
+
 type LibraryFilter = 'all' | 'epub' | 'pdf' | 'web' | 'read';
 type LibrarySort = 'recent' | 'added' | 'title' | 'author';
 
@@ -1300,7 +1315,7 @@ function addedFirst(a: BookRecord,b: BookRecord) {
 function renderRecentArticles() {
   const section = $('recent-articles');
   const articles = library.filter(b=>b.sourceUrl).sort(addedFirst).slice(0,3);
-  section.hidden = !articles.length || libraryFilter !== 'all' || !!libraryQuery.trim();
+  section.hidden = !articles.length || categories.filtering() || libraryFilter !== 'all' || !!libraryQuery.trim();
   if (section.hidden) return;
   const list = $('recent-article-list');
   list.replaceChildren();
@@ -1347,6 +1362,7 @@ function recentFirst(a:BookRecord,b:BookRecord) {
 function getVisibleLibrary(): BookRecord[] {
   const q = libraryQuery.trim().toLowerCase();
   let list = library.filter(book => {
+    if (!categories.shows(book)) return false;
     if (libraryFilter === 'read') { if (!book.finishedAt) return false; }
     else if (libraryFilter === 'web' && !book.sourceUrl) return false;
     else if (libraryFilter !== 'all' && libraryFilter !== 'web' && (book.sourceUrl || bookFormatOf(book) !== libraryFilter)) return false;
@@ -1624,6 +1640,17 @@ function renderBookCard(book: BookRecord): HTMLElement {
     toggleBookFinished(book);
   });
   cover.appendChild(readBtn);
+
+  const fileBtn = document.createElement('button');
+  fileBtn.className = 'book-file' + (categories.has(book) ? ' on' : '');
+  fileBtn.title = 'Categories';
+  fileBtn.setAttribute('aria-label', `Categories for ${book.title}`);
+  fileBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2.5h8.5A1.5 1.5 0 0 1 21 10v7.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>';
+  fileBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    categories.chooseFor(book);
+  });
+  cover.appendChild(fileBtn);
 
   if (book.finishedAt) {
     const badge = document.createElement('div');
@@ -10880,6 +10907,7 @@ function wire() {
   window.addEventListener('focus', updateFromOtherTab);
   $('recent-articles-all').onclick=()=>{
     librarySort='added';
+    categories.showAll();
     el.librarySortLabel.textContent='Recently added';
     document.querySelector<HTMLButtonElement>('.format-tab[data-filter="web"]')?.click();
   };
@@ -10902,6 +10930,7 @@ function wire() {
         document.querySelectorAll('.sidebar-nav-item[data-library-nav]').forEach(b => b.classList.toggle('active', b === item));
         el.librarySearch.value = '';
         libraryQuery = '';
+        categories.showAll();
         libraryFilter = 'all';
         document.querySelectorAll<HTMLButtonElement>('.format-tab').forEach(t => {
           const on = t.dataset.filter === 'all';
@@ -11459,11 +11488,14 @@ function syncItems(): SyncItem[] {
     for (const h of marks.highlights) out.push({ kind: 'highlight', book, key: h.cfi, data: { ...h } });
     for (const b of marks.bookmarks) out.push({ kind: 'bookmark', book, key: b.cfi, data: { ...b } });
     for (const w of loadVocab(r.id).words) out.push({ kind: 'vocab', book, key: w.word, data: { ...w } });
+    // Never in a category: nothing to say. Taken out of all of them is an empty list.
+    if (r.categories !== undefined) out.push({ kind: 'filing', book, key: '', data: { categories: idsOf(r) } });
     // An untouched book has no progress to share (it would only overwrite real progress elsewhere).
     if (r.lastCfi || r.progress > 0 || r.finishedAt) {
       out.push({ kind: 'progress', book, key: '', data: { lastCfi: r.lastCfi ?? null, progress: r.progress || 0, finishedAt: r.finishedAt ?? null } });
     }
   }
+  for (const [key, c] of categoryItems()) out.push({ kind: 'category', book: GLOBAL, key, data: { ...c } });
   const own = sync!.deviceId;
   const snapshots = journalActivity && sharesActivity(sync?.readerAccount)
     ? activitySnapshots(journalActivity.history,journalActivity.segments,keyOf) : new Map();
@@ -11493,6 +11525,7 @@ function applySyncChanges(changes: SyncChange[]): void {
   const byKey = new Map(syncedBooks().map(b => [b.contentKey!, b]));
   const marks = new Map<string, BookMarks>();
   const vocab = new Map<string, VocabJournal>();
+  const named: [string, Record<string, unknown>][] = [];
   let libraryChanged = false, journalChanged = false, remoteChanged = false, textChanged = false;
   for (const c of changes) {
     if (c.kind === 'book') {
@@ -11523,7 +11556,9 @@ function applySyncChanges(changes: SyncChange[]): void {
       continue;
     }
     if (c.book === GLOBAL) {
-      if (c.kind === 'reflection') {
+      if (c.kind === 'category') {
+        if (c.data) named.push([c.key, c.data]);
+      } else if (c.kind === 'reflection') {
         const d = (journal[c.key] ||= { books: {}, reflection: '' });
         d.reflection = String(c.data?.reflection ?? '');
         const ai = String(c.data?.aiReflection ?? '');
@@ -11561,6 +11596,9 @@ function applySyncChanges(changes: SyncChange[]): void {
       if (!c.data) { if (at >= 0) v.words.splice(at, 1); }
       else if (at >= 0) v.words[at] = c.data as unknown as VocabWord;
       else v.words.push(c.data as unknown as VocabWord);
+    } else if (c.kind === 'filing' && c.data) {
+      rec.categories = joinIds(c.data.categories);
+      libraryChanged = true;
     } else if (c.kind === 'progress' && c.data) {
       // The open book keeps its place on screen; the next page turn here is newer and wins.
       rec.lastCfi = (c.data.lastCfi as string | null) ?? null;
@@ -11576,6 +11614,7 @@ function applySyncChanges(changes: SyncChange[]): void {
     for (const [id, v] of vocab) save(KEY_VOCAB(id), v);
     // Must throw when it can't be stored, so sync asks for these changes again.
     if (libraryChanged) saveLibraryRecords();
+    if (named.length) receiveCategories(named);
     if (journalChanged) persistJournalNow();
     if (remoteChanged) { try { save(KEY_JOURNAL_REMOTE+'.'+journalOwner, journalRemote); otherActivity.save(); } catch { /* storage full */ } }
     if (textChanged) { try { save(KEY_JOURNAL_TEXT_REMOTE, readTextRemote); } catch { /* storage full: shown next time it fits */ } }
@@ -11590,7 +11629,7 @@ function applySyncChanges(changes: SyncChange[]): void {
     scheduleVocabHighlightRefresh();
   }
   if (remoteChanged || journalChanged) updateStatsUI();
-  if ((libraryChanged || remoteChanged) && document.documentElement.dataset.screen === 'library') renderLibrary();
+  if ((libraryChanged || remoteChanged || named.length) && document.documentElement.dataset.screen === 'library') renderLibrary();
   // Don't rewrite the reflection box under someone who is typing in it.
   if ((libraryChanged || journalChanged || remoteChanged || textChanged) && !el.journalModal.hidden && document.activeElement !== el.journalReflection) renderJournal();
 }

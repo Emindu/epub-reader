@@ -11,6 +11,8 @@ const active=(row,kind)=>row?.kind===kind&&!row.deleted;
 const article=d=>!!d.sourceUrl&&['md','txt'].includes(d.format);
 const TYPES={epub:['epub','application/epub+zip'],pdf:['pdf','application/pdf'],txt:['txt','text/plain'],md:['md','text/markdown']};
 const DAY_RE=/^\d{4}-\d{2}-\d{2}$/;
+const CATEGORY_RE=/^[a-f0-9]{16,64}$/;
+const MAX_CATEGORIES=200;
 const fullRequired=feature=>({status:403,error:`Full pairing is required for ${feature}. Re-pair with full access enabled.`});
 
 export async function manageKindle(store,files,uid,body){
@@ -138,6 +140,71 @@ const highlightView=row=>({
   data:row.deleted?null:row.data,
 });
 
+/* Categories are the user's own names for groups of documents, shared with the apps:
+     category  book '*', key = its id       { name, removed? }
+     filing    book = the document's key    { categories: [ids] }
+   A removed category stays as a marker, so filings that still mention it are ignored. */
+async function readCategories(store,uid){
+  const [names,filings]=await Promise.all([store.liveKind(uid,'category',1000),store.liveKind(uid,'filing',5000)]);
+  const list=names.filter(row=>CATEGORY_RE.test(row.key)&&!row.data?.removed&&typeof row.data?.name==='string'&&row.data.name.trim())
+    .map(row=>({id:row.key,name:row.data.name.trim().slice(0,60)}))
+    .sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:'base'})).slice(0,MAX_CATEGORIES);
+  const known=new Set(list.map(c=>c.id));
+  const byBook=new Map(filings.map(row=>[row.book,(Array.isArray(row.data?.categories)?row.data.categories:[]).filter(id=>known.has(id))]));
+  return {list,of:book=>byBook.get(book.key)||[]};
+}
+
+function bookRow(book,progress,queued,categories){
+  const d=book.data||{},convert=article(d)||d.format==='md';
+  return {
+    id:book.id,title:String(d.title||'Untitled').slice(0,500),author:String(d.author||'').slice(0,300),
+    format:d.format,article:article(d),sourceUrl:typeof d.sourceUrl==='string',extension:convert?'epub':(TYPES[d.format]||TYPES.epub)[0],
+    addedAt:Number(d.addedAt)||book.updatedAt,updatedAt:book.updatedAt,queued,
+    progress:progress?progressView(progress):null,categories,
+  };
+}
+
+// The dashboard carries only 100 books, so a larger category is read on its own.
+async function categoryBooks(store,files,uid,id){
+  if(id!=='none'&&(typeof id!=='string'||!CATEGORY_RE.test(id)))return {status:400,error:'Invalid category'};
+  const [page,positions,state,categories]=await Promise.all([
+    store.listBooksDevice(uid,500),store.listProgressDevice(uid,500),store.kindle(uid),readCategories(store,uid)]);
+  if(id!=='none'&&!categories.list.some(c=>c.id===id))return {status:404,error:'This category no longer exists.'};
+  const byBook=new Map(positions.map(p=>[p.book,p])),queued=new Set(Array.isArray(state.queue)?state.queue:[]);
+  const inside=page.items.filter(book=>{const of=categories.of(book);return id==='none'?!of.length:of.includes(id);});
+  const chosen=inside.slice(0,200),available=await Promise.all(chosen.map(book=>files.exists(uid,book.key)));
+  return {books:chosen.filter((_,n)=>available[n]).map(book=>bookRow(book,byBook.get(book.key),queued.has(book.id),categories.of(book))),
+    limited:page.more||inside.length>chosen.length};
+}
+
+// The Kindle makes the id itself, so a category can be made and used while offline.
+async function createCategory(store,uid,body){
+  const name=typeof body.name==='string'?body.name.replace(/\s+/g,' ').trim():'';
+  if(typeof body.category!=='string'||!CATEGORY_RE.test(body.category)||!name||name.length>60)return {status:400,error:'Invalid category'};
+  const id=idFor('category','*',body.category),stored=await store.item(uid,id);
+  // A repeated send must not undo a later rename or removal.
+  if(stored)return {accepted:0};
+  if((await readCategories(store,uid)).list.length>=MAX_CATEGORIES)return {status:400,error:'There are too many categories.'};
+  const {results}=await store.push(uid,[{id,kind:'category',book:'*',key:body.category,updatedAt:Date.now(),data:{name}}]);
+  return {accepted:results[0].status==='ok'?1:0};
+}
+
+// Only what was ticked or unticked is sent, so an old offline change leaves the rest alone.
+async function fileBook(store,uid,book,body){
+  const changes=body.changes&&typeof body.changes==='object'&&!Array.isArray(body.changes)?Object.entries(body.changes):[];
+  if(!changes.length||changes.length>MAX_CATEGORIES||!changes.every(([id,on])=>CATEGORY_RE.test(id)&&typeof on==='boolean'))return {status:400,error:'Invalid category change'};
+  const id=idFor('filing',book.key),stored=await store.item(uid,id);
+  const before=active(stored,'filing')&&Array.isArray(stored.data?.categories)?stored.data.categories:[];
+  const next=new Set(before);
+  for(const [category,on] of changes)if(on)next.add(category);else next.delete(category);
+  const categories=[...next].sort();
+  if(categories.length>MAX_CATEGORIES)return {status:400,error:'This document is in too many categories.'};
+  if(categories.join()===[...before].sort().join())return {accepted:0};
+  const {results}=await store.push(uid,[{id,kind:'filing',book:book.key,key:'',updatedAt:Math.max(Date.now(),(stored?.updatedAt||0)+1),data:{categories}}]);
+  if(results[0].status!=='ok')return {status:503,error:'The categories changed at the same moment; this will be sent again.'};
+  return {accepted:1};
+}
+
 async function dashboard(store,files,uid,body){
   const day=typeof body.day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(body.day)?body.day:null;
   const since=Number(body.since),until=Number(body.until);
@@ -146,9 +213,10 @@ async function dashboard(store,files,uid,body){
   }
   // Every recurring device-dashboard read is bounded. OPDS retains its original
   // complete-library behavior as the manual fallback.
-  const [page,positions,state,highlights,journals]=await Promise.all([
+  const [page,positions,state,highlights,journals,categories]=await Promise.all([
     store.listBooksDevice(uid,500),store.listProgressDevice(uid,500),store.kindle(uid),
     store.recentKindPage(uid,'highlight',since,1000),store.recentKindPage(uid,'journal',since,1000),
+    readCategories(store,uid),
   ]);
   const byBook=new Map(positions.map(p=>[p.book,p]));
   const queue=Array.isArray(state.queue)?state.queue:[];
@@ -166,17 +234,15 @@ async function dashboard(store,files,uid,body){
     .sort((a,b)=>usedAt(b)-usedAt(a));
   const available=await Promise.all(candidates.map(book=>files.exists(uid,book.key)));
   const books=candidates.filter((_,index)=>available[index]);
-  const rows=books.map(book=>{
-    const d=book.data||{},convert=article(d)||d.format==='md';
-    const extension=convert?'epub':(TYPES[d.format]||TYPES.epub)[0];
-    const progress=byBook.get(book.key);
-    return {
-      id:book.id,title:String(d.title||'Untitled').slice(0,500),author:String(d.author||'').slice(0,300),
-      format:d.format,article:article(d),sourceUrl:typeof d.sourceUrl==='string',extension,
-      addedAt:Number(d.addedAt)||book.updatedAt,updatedAt:book.updatedAt,queued:queued.has(book.id),
-      progress:progress?progressView(progress):null,
-    };
-  });
+  const rows=books.map(book=>bookRow(book,byBook.get(book.key),queued.has(book.id),categories.of(book)));
+  // Counted over the whole library, not just the books sent here.
+  const counts=new Map();
+  let unfiled=0;
+  for(const book of page.items){
+    const of=categories.of(book);
+    if(!of.length)unfiled++;
+    for(const id of of)counts.set(id,(counts.get(id)||0)+1);
+  }
   const continueIds=books.filter(reading)
     .sort((a,b)=>byBook.get(b.key).updatedAt-byBook.get(a.key).updatedAt).map(b=>b.id);
   let seconds=0,highlightCount=0;
@@ -192,6 +258,7 @@ async function dashboard(store,files,uid,body){
     if(!row.deleted&&Number.isFinite(created)&&created>=since&&created<until)highlightCount++;
   }
   return {books:rows,continue:continueIds,inbox:queue.length,
+    categories:categories.list.map(c=>({...c,count:counts.get(c.id)||0})),unfiled,
     libraryLimited:page.more||page.items.length>100,todayLimited:highlights.more||journals.more,
     today:{seconds:Math.round(seconds),highlights:highlightCount}};
 }
@@ -236,6 +303,11 @@ async function respond(store,files,uid,body,scope){
     if(!full)return fullRequired('dashboard access');
     return dashboard(store,files,uid,body);
   }
+  if(body?.action==='category'||body?.action==='newCategory'||body?.action==='file'){
+    if(!full)return fullRequired('categories');
+    if(body.action==='category')return categoryBooks(store,files,uid,body.category);
+    if(body.action==='newCategory')return createCategory(store,uid,body);
+  }
   if(body?.action==='status')return full?{received:true}:fullRequired('Kindle status');
   if(body?.action==='downloaded'){
     if(!full)return fullRequired('download-queue changes');
@@ -250,6 +322,7 @@ async function respond(store,files,uid,body,scope){
   if(!full&&(body?.action==='reading'||body?.finished!==undefined))return fullRequired('reading time and finished marks');
   const book=await ownedBook(store,uid,body?.id);
   if(!book)return {status:404,error:'Book not found'};
+  if(body.action==='file')return fileBook(store,uid,book,body);
   if(body.action==='reading')return recordReading(store,uid,book,body);
   const contentKey=book.key;
   const progressId=idFor('progress',contentKey);

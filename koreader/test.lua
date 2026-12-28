@@ -118,7 +118,14 @@ package.loaded["ui/uimanager"] = Manager
 package.loaded["ui/widget/infomessage"] = widgetModule()
 package.loaded["ui/widget/confirmbox"] = widgetModule()
 package.loaded["ui/widget/buttondialog"] = widgetModule()
-package.loaded["ui/widget/menu"] = widgetModule()
+package.loaded["ui/widget/menu"] = {new=function(_, value)
+    value.switchItemTable = function(self, _, items) self.item_table = items end
+    return value
+end}
+package.loaded["ui/widget/inputdialog"] = {new=function(_, value)
+    value.getInputText = function(self) return self.typed or "" end
+    return value
+end}
 package.loaded["ui/event"] = {new=function(_, name, value) return {name=name, value=value} end}
 package.loaded["ui/network/manager"] = Network
 package.loaded["datastorage"] = {getSettingsDir=function() return settingsDir end}
@@ -1023,4 +1030,111 @@ do
     writePair("full")
     assert(#calls == asked and shown[#shown].text:match("full pairing"))
 end
-print("KOReader daily editions, finish marks, article pictures, reading time, Kindle status, FAT recovery, Read now, Later, offline reopen, auto-open and quiet background downloads passed")
+
+-- Categories: shown from the dashboard, changed offline, sent as ticks only, and kept over a refresh.
+reset()
+do
+    local ml, other = string.rep("a", 32), string.rep("b", 32)
+    local function row(n, categories)
+        return {id=string.format("%064d", 9000+n), title="Guide "..n, article=false, extension="epub", categories=categories}
+    end
+    local function board()
+        return {books={row(1, {ml}), row(2, {}), row(3, {ml, other})}, continue={}, inbox=0, unfiled=1,
+            categories={{id=other, name="History", count=1}, {id=ml, name="ML", count=2}}}
+    end
+    local function named(menu, text)
+        for _, item in ipairs(menu.item_table) do if item.text == text then return item end end
+        local all = {}
+        for _, item in ipairs(menu.item_table) do all[#all+1] = item.text end
+        error("no row "..text.." in: "..table.concat(all, " | "))
+    end
+    local function top() return shown[#shown] end
+    respond(200, board())
+    plugin:showDashboard()
+    named(top(), "Categories (2)").callback()
+    named(top(), "History (1)")
+    named(top(), "Not in a category (1)")
+    local before = #calls
+    named(top(), "ML (2)").callback()
+    assert(#calls == before and top().title == "ML" and #top().item_table == 2, "a complete category needs no request")
+
+    -- Offline: tick another category for Guide 1, untick the first, and make a new one.
+    Network.online = false
+    local list = top()
+    assert(list:onMenuHold(named(list, "Guide 1")))
+    local picker = top()
+    assert(picker.subtitle == "Guide 1")
+    picker:onMenuSelect(named(picker, "□ History"))
+    picker:onMenuSelect(named(picker, "✓ ML"))
+    named(picker, "✓ History")
+    named(picker, "□ ML")
+    named(picker, "New category").callback()
+    local input = top()
+    input.typed = "  Market   making "
+    input.buttons[1][2].callback()
+    assert(input.closed)
+    named(picker, "✓ Market making")
+    picker.close_callback()
+    assert(#calls == before, "nothing is sent offline")
+    local value = plugin.state:account(account)
+    assert(#value.queue == 2 and value.queue[1].kind == "filing" and value.queue[2].kind == "category")
+    local made = value.queue[2].id
+    assert(made:match("^%x+$") and #made == 32)
+    assert(value.queue[1].changes[other] == true and value.queue[1].changes[ml] == false and value.queue[1].changes[made] == true)
+    plugin:showCategories(account)
+    named(top(), "History (2)")
+    named(top(), "ML (1)")
+    named(top(), "Market making (1)")
+    named(top(), "Not in a category (1)")
+    -- It survives a restart.
+    assert(#State.new(settingsDir):account(account).queue == 2)
+
+    -- Online again: the answer predates the changes, which are laid over it and then sent.
+    Network.online = true
+    respond(200, board())
+    respond(200, {accepted=1})
+    respond(200, {accepted=1})
+    plugin:refreshDashboard(account, credential)
+    assert(#value.queue == 0, "queue sent")
+    local filed, created = calls[#calls-1].body, calls[#calls].body
+    assert(filed.action == "file" and filed.id == row(1).id and filed.changes[other] == true and filed.changes[ml] == false)
+    assert(created.action == "newCategory" and created.category == made and created.name == "Market making")
+    plugin:showCategories(account)
+    named(top(), "Market making (1)")
+    named(top(), "ML (1)")
+
+    -- A name that exists is reused, whatever its capitals.
+    before = #calls
+    plugin:newCategory(account, function(id) assert(id == ml) end)
+    top().typed = "ml"
+    top().buttons[1][2].callback()
+    assert(#calls == before and #value.queue == 0)
+
+    -- More in the category than the dashboard holds: ask for it, or say so when that fails.
+    local wide = board()
+    wide.categories[2].count = 27
+    value.dashboard = wide
+    respond(200, {books={row(1, {ml}), row(3, {ml}), row(50, {ml})}})
+    plugin:showBookList("category", account, wide.categories[2])
+    assert(calls[#calls].body.action == "category" and calls[#calls].body.category == ml and #top().item_table == 3)
+    top():onMenuHold(named(top(), "Guide 50"))
+    top():onMenuSelect(named(top(), "✓ ML"))
+    assert(wide.categories[2].count == 26, "a document outside the dashboard still counts")
+    value.queue = {}
+    Network.online = false
+    plugin:showBookList("category", account, wide.categories[2])
+    named(top(), "24 more: connect Wi-Fi and open this list again")
+    Network.online = true
+
+    -- An older server sends no categories: nothing about them shows, and holding does nothing.
+    local old = board()
+    old.categories = nil
+    respond(200, old)
+    plugin:showDashboard()
+    for _, item in ipairs(top().item_table) do assert(not tostring(item.text):match("^Categories")) end
+    local count = #shown
+    plugin:showBookList("library", account)
+    top():onMenuHold(top().item_table[1])
+    assert(#shown == count + 1)
+end
+print("KOReader categories, daily editions, finish marks, article pictures, reading time, Kindle status, FAT recovery, Read now, Later, offline reopen, auto-open and quiet background downloads passed")

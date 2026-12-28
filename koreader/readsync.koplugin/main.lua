@@ -4,6 +4,7 @@ local Info = require("ui/widget/infomessage")
 local ConfirmBox = require("ui/widget/confirmbox")
 local ButtonDialog = require("ui/widget/buttondialog")
 local Menu = require("ui/widget/menu")
+local InputDialog = require("ui/widget/inputdialog")
 local Event = require("ui/event")
 local Network = require("ui/network/manager")
 local Storage = require("datastorage")
@@ -956,6 +957,10 @@ function Read:flush(manual)
             elseif op.kind == "reading" then
                 body = {action="reading", id=op.id, device=op.device, day=op.day, seconds=op.seconds,
                     firstAt=op.firstAt, lastAt=op.lastAt, startProgress=op.startProgress, endProgress=op.endProgress}
+            elseif op.kind == "category" then
+                body = {action="newCategory", category=op.id, name=op.name}
+            elseif op.kind == "filing" then
+                body = {action="file", id=op.id, changes=op.changes}
             else
                 ok, message = false, "Unknown queued operation; nothing was sent."
                 deferBlocked(self, value, index, op, message, false)
@@ -1037,7 +1042,7 @@ function Read:showBlockedOperations(account)
     local value = self.state:account(account)
     local items = {}
     for _, op in ipairs(blockedOperations(value)) do
-        local title = op.book and op.book.title or value.downloads[op.id] and value.downloads[op.id].title or op.id
+        local title = op.book and op.book.title or op.name or op.title or value.downloads[op.id] and value.downloads[op.id].title or op.id
         items[#items+1] = {text=string.format("%s · %s\n%s", op.kind or "unknown", tostring(title),
             op.blockedReason or "Resolve the sync conflict before retrying."), callback=function()
             self:showOperationResolution(account, op)
@@ -1114,6 +1119,7 @@ function Read:refreshDashboard(account, credential)
     if body.status then lastStatusAt = nowMs() end
     local value = self.state:account(account)
     value.dashboard = result.body
+    self:applyPendingCategories(value)
     self.state:saveAccount(value)
     if self:autoDownloadEnabled(account) then
         for _, book in ipairs(result.body.books or {}) do
@@ -1393,8 +1399,187 @@ end
 
 local function listOf(value) return type(value) == "table" and value or {} end
 
-function Read:showBookList(mode, account)
+-- Categories are named in Read or here, and are the same in both. The dashboard brings
+-- them; a server that does not know them sends none, and then nothing about them shows.
+local function categoriesOf(dashboard)
+    return type(dashboard) == "table" and type(dashboard.categories) == "table" and dashboard.categories or nil
+end
+
+local function inCategory(book, id)
+    for _, known in ipairs(listOf(book.categories)) do if known == id then return true end end
+    return false
+end
+
+-- Show a change in the saved dashboard at once; the queue carries it to Read.
+local function applyFiling(dashboard, id, changes, shownRow)
+    local rows = {}
+    for _, book in ipairs(listOf(dashboard.books)) do
+        if type(book) == "table" and book.id == id then rows[#rows+1] = book end
+    end
+    if shownRow and shownRow ~= rows[1] then rows[#rows+1] = shownRow end
+    if #rows == 0 then return end
+    local before, after = {}, {}
+    for _, category in ipairs(categoriesOf(dashboard) or {}) do
+        local was, now = inCategory(rows[1], category.id), changes[category.id]
+        if now == nil then now = was end
+        if was then before[#before+1] = category.id end
+        if now then after[#after+1] = category.id end
+        if was ~= now then category.count = math.max(0, (tonumber(category.count) or 0) + (now and 1 or -1)) end
+    end
+    if (#before == 0) ~= (#after == 0) then
+        dashboard.unfiled = math.max(0, (tonumber(dashboard.unfiled) or 0) + (#after == 0 and 1 or -1))
+    end
+    for _, book in ipairs(rows) do
+        book.categories = {}
+        for index, category in ipairs(after) do book.categories[index] = category end
+    end
+end
+
+local function addCategory(dashboard, id, name)
+    local categories = categoriesOf(dashboard)
+    for _, category in ipairs(categories) do if category.id == id then return end end
+    categories[#categories+1] = {id=id, name=name, count=0}
+    table.sort(categories, function(a, b) return tostring(a.name):lower() < tostring(b.name):lower() end)
+end
+
+-- A fresh dashboard does not know the changes still waiting in the queue.
+function Read:applyPendingCategories(value)
+    if not categoriesOf(value.dashboard) then return end
+    for _, op in ipairs(value.queue) do
+        if op.kind == "category" then addCategory(value.dashboard, op.id, op.name) end
+    end
+    for _, op in ipairs(value.queue) do
+        if op.kind == "filing" and type(op.changes) == "table" then applyFiling(value.dashboard, op.id, op.changes) end
+    end
+end
+
+function Read:setCategory(account, book, id, on)
     local value = self.state:account(account)
+    local changes = {}
+    for _, op in ipairs(value.queue) do
+        if op.kind == "filing" and op.id == book.id then
+            for known, state in pairs(listOf(op.changes)) do changes[known] = state end
+        end
+    end
+    changes[id] = on
+    local queued, err = self.state:enqueue(account, {kind="filing", id=book.id, title=book.title, changes=changes})
+    if not queued then info(err) return false end
+    applyFiling(value.dashboard, book.id, {[id]=on}, book)
+    self.state:saveAccount(value)
+    return true
+end
+
+function Read:newCategory(account, done)
+    local dialog
+    local function create()
+        local name = util.fixUtf8(tostring(dialog:getInputText() or ""), ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+        if name == "" then return end
+        if #name > 60 then return info("Please use a shorter name.") end
+        local value = self.state:account(account)
+        local categories = categoriesOf(value.dashboard)
+        Manager:close(dialog)
+        if not categories then return end
+        for _, category in ipairs(categories) do
+            if tostring(category.name):lower() == name:lower() then return done(category.id) end
+        end
+        local id = sha256(table.concat({account, name, tostring(nowMs()), tostring({}), tostring(math.random())}, "|")):sub(1, 32)
+        local queued, err = self.state:enqueue(account, {kind="category", id=id, name=name})
+        if not queued then return info(err) end
+        addCategory(value.dashboard, id, name)
+        self.state:saveAccount(value)
+        done(id)
+    end
+    dialog = InputDialog:new{title="New category", input_hint="Category name", buttons={{
+        {text="Cancel", id="close", callback=function() Manager:close(dialog) end},
+        {text="Create", is_enter_default=true, callback=create},
+    }}}
+    Manager:show(dialog)
+    if dialog.onShowKeyboard then dialog:onShowKeyboard() end
+end
+
+-- Tick the categories one document belongs in. Sent when the list closes, not at each tick.
+function Read:chooseCategories(book, account)
+    local value = self.state:account(account)
+    if not categoriesOf(value.dashboard) then return info("Open Read dashboard on Wi-Fi first to load your categories.") end
+    local menu, changed
+    local function rows()
+        local items = {}
+        for _, category in ipairs(categoriesOf(value.dashboard) or {}) do
+            local on = inCategory(book, category.id)
+            items[#items+1] = {text=(on and "✓ " or "□ ")..tostring(category.name), callback=function()
+                if self:setCategory(account, book, category.id, not on) then
+                    changed = true
+                    menu:switchItemTable(nil, rows(), -1)
+                end
+            end}
+        end
+        items[#items+1] = {text="New category", callback=function()
+            self:newCategory(account, function(id)
+                if self:setCategory(account, book, id, true) then
+                    changed = true
+                    menu:switchItemTable(nil, rows(), -1)
+                end
+            end)
+        end}
+        return items
+    end
+    menu = Menu:new{title="Categories", subtitle=tostring(book.title or "Document"), item_table=rows(),
+        -- Menu runs close_callback after every tap as well; only a real close should sync.
+        onMenuSelect=function(_, item) item.callback() return true end,
+        close_callback=function() if changed then changed = nil self:flush(false) end end}
+    self.categoryMenu = menu
+    Manager:show(menu)
+end
+
+function Read:showCategories(account)
+    local dashboard = self.state:account(account).dashboard
+    local items = {}
+    for _, category in ipairs(categoriesOf(dashboard) or {}) do
+        items[#items+1] = {text=string.format("%s (%d)", tostring(category.name), tonumber(category.count) or 0),
+            callback=function() self:showBookList("category", account, category) end}
+    end
+    if #items > 0 then
+        items[#items+1] = {text=string.format("Not in a category (%d)", tonumber(dashboard.unfiled) or 0),
+            callback=function() self:showBookList("category", account, {id="none", name="Not in a category", count=dashboard.unfiled}) end}
+    end
+    items[#items+1] = {text="New category", callback=function()
+        self:newCategory(account, function()
+            self:flush(false)
+            if self.categoriesMenu then Manager:close(self.categoriesMenu) end
+            self:showCategories(account)
+        end)
+    end}
+    items[#items+1] = {text="How to add documents", callback=function()
+        info("In any Read list, press and hold a document to choose its categories. You can also add many at once in Read on the web.")
+    end}
+    self.categoriesMenu = Menu:new{title="Categories", item_table=items}
+    Manager:show(self.categoriesMenu)
+end
+
+-- The saved dashboard holds up to 100 documents. When a category has more than are here,
+-- ask Read for the rest; offline, show what there is.
+function Read:categoryBooks(account, category)
+    local value = self.state:account(account)
+    local books = {}
+    for _, book in ipairs(listOf(value.dashboard and value.dashboard.books)) do
+        if type(book) == "table" and (category.id == "none" and #listOf(book.categories) == 0
+            or inCategory(book, category.id)) then books[#books+1] = book end
+    end
+    local missing = (tonumber(category.count) or 0) - #books
+    if missing <= 0 then return books, 0 end
+    local credential, current = self:credentials()
+    if not credential or current ~= account or not self:fullAccess() or not Network:isOnline() then return books, missing end
+    -- Read must know about changes made here before it is asked.
+    self:flush(false)
+    local ok, result = pcall(request, credential, "/v1/kindle/sync", {action="category", category=category.id})
+    if not ok or result.status ~= 200 or type(result.body) ~= "table" or type(result.body.books) ~= "table" then return books, missing end
+    return result.body.books, 0
+end
+
+function Read:showBookList(mode, account, category)
+    local value = self.state:account(account)
+    local found, missing
+    if mode == "category" then found, missing = self:categoryBooks(account, category) end
     local dashboard = type(value.dashboard) == "table" and value.dashboard or {books={}, continue={}}
     local continue = {}
     for _, id in ipairs(listOf(dashboard.continue)) do continue[id] = true end
@@ -1407,22 +1592,29 @@ function Read:showBookList(mode, account)
             self:flush(true)
         end}
     end
-    for _, book in ipairs(listOf(dashboard.books)) do
+    for _, book in ipairs(found or listOf(dashboard.books)) do
         local record = type(book) == "table" and value.downloads[book.id]
-        local include = type(book) == "table" and (mode == "library" or mode == "inbox" and book.queued
+        local include = type(book) == "table" and (found or mode == "library" or mode == "inbox" and book.queued
             or mode == "continue" and continue[book.id] or mode == "downloaded" and record)
         if include then
             local percent = progressPercent(book)
             local progress = percent and string.format(" · %d%%", percent) or ""
             local state = (self:isFinished(value, book) and " · finished" or "")
                 ..(record and " · downloaded" or book.queued and " · inbox" or "")
-            items[#items+1] = {text=tostring(book.title)..progress..state, callback=function()
+            items[#items+1] = {text=tostring(book.title)..progress..state, book=book, callback=function()
                 self:manualDownload(book, account)
             end}
         end
     end
     if #items == 0 then items[1] = {text="Nothing here yet"} end
-    self.bookMenu = Menu:new{title=({continue="Continue reading",inbox="Article inbox",library="Read library",downloaded="Downloaded"})[mode] or "Read", item_table=items}
+    if missing and missing > 0 then
+        items[#items+1] = {text=string.format("%d more: connect Wi-Fi and open this list again", missing)}
+    end
+    self.bookMenu = Menu:new{title=category and tostring(category.name) or ({continue="Continue reading",inbox="Article inbox",library="Read library",downloaded="Downloaded"})[mode] or "Read", item_table=items,
+        onMenuHold=function(_, item)
+            if item.book and categoriesOf(value.dashboard) then self:chooseCategories(item.book, account) end
+            return true
+        end}
     Manager:show(self.bookMenu)
 end
 
@@ -1462,6 +1654,10 @@ function Read:showDashboard()
         end},
         {text="Settings", callback=function() Manager:show(Menu:new{title="Read sync settings", item_table=self:settingsItems()}) end},
     }
+    local categories = categoriesOf(dashboard)
+    if categories then
+        table.insert(items, 9, {text="Categories ("..tostring(#categories)..")", callback=function() self:showCategories(account) end})
+    end
     local blocked = #blockedOperations(value)
     if blocked > 0 then
         items[#items+1] = {text="Blocked operations ("..tostring(blocked)..")", callback=function()

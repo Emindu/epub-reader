@@ -88,6 +88,10 @@ export class MemoryStore {
     return { items: rows.slice(0, limit), more: rows.length > limit };
   }
 
+  async liveKind(uid, kind, limit) {
+    return [...this.user(uid).items.values()].filter(i => i.kind === kind && !i.deleted).slice(0, limit);
+  }
+
   async listProgressDevice(uid, limit) {
     return [...this.user(uid).items.values()].filter(i => i.kind === 'progress' && !i.deleted).slice(0, limit);
   }

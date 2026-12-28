@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="/src/article.css" />
     <link rel="stylesheet" href="/src/book.css" />
     <link rel="stylesheet" href="/src/shelf.css" />
+    <link rel="stylesheet" href="/src/categories.css" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Read</title>
     <meta name="description" content="Read — a distraction-free e-book and document reader that runs in your browser." />
@@ -180,6 +181,8 @@
             </button>
             </div>
           </div>
+
+          <div id="category-bar" class="category-bar" role="group" aria-label="Categories" hidden></div>
 
           <!-- Empty state -->
           <div id="library-empty" class="library-empty">
@@ -1076,6 +1079,7 @@
       <button type="button" class="ghost-btn" id="article-restore" hidden>Restore from original</button>
       <button type="button" class="ghost-btn" id="article-cancel">Library</button>
     </dialog>
+    <dialog id="category-dialog" aria-labelledby="category-heading"></dialog>
     <dialog id="paste-dialog" aria-labelledby="paste-heading">
       <h2 id="paste-heading">Paste an article</h2>
       <label for="paste-title">Title</label>

@@ -32,6 +32,10 @@ export const GLOBAL = '*';
     key: its contentKey) disappearing means the book was removed from the library;
     a `readtext` chunk disappears when its day ages out of the 45-day text log. */
 const DELETABLE = new Set(['book', 'highlight', 'bookmark', 'vocab', 'readtext']);
+/** Kinds added later. A copy of the app from before then noted them as received without
+    keeping them, so the first sync that knows them fetches them again. They are never in
+    DELETABLE: not having one here may only mean this copy did not know it. */
+const LATER_KINDS = new Set(['category', 'filing']);
 
 export type SyncData = Record<string, unknown>;
 export interface SyncItem { kind: string; book: string; key: string; data: SyncData }
@@ -87,6 +91,8 @@ interface State {
   uploaded?: string[];
   lastSyncAt: number;
   lastError: string;
+  /** This copy knows LATER_KINDS and has fetched any it once skipped. */
+  laterKinds?: boolean;
 }
 
 const KEY_AUTH = 'read.sync.auth';
@@ -421,6 +427,14 @@ export class Sync {
   private async run(s: State,host=this.host): Promise<void> {
     const present = new Set(host.books());
     if(host===this.host)present.add(GLOBAL);
+    if (host === this.host && !s.laterKinds) {
+      for (const [id, sh] of Object.entries(s.shadow)) {
+        if (!LATER_KINDS.has(sh.k)) continue;
+        delete s.shadow[id]; delete s.seen[id];
+        s.cursor = 0;                          // everything else comes back as already known
+      }
+      s.laterKinds = true;
+    }
 
     // 1. Read everything local, and note when each change was first noticed. This runs
     //    before any network call, so even offline the timestamps stay close to the edit.

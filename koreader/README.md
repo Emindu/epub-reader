@@ -47,6 +47,12 @@ Automatic downloads are **off by default** and require a full pair. Enable **Aut
 - Send to Kindle queues up to 100 synced articles in a private shelf; it does not deliver through Amazon. Article conversion accepts saved Markdown/text up to 2 MiB.
 - **Pictures in article downloads** is on by default. The Read server fetches the pictures and packs them into the EPUB, so the Kindle never contacts the publisher. It allows 60 pictures, 5 MiB each, 16 MiB in total and about 25 seconds; anything beyond that is replaced by its alt text. Turn the setting off for smaller, faster files. Articles already on the device keep the version they were downloaded with: delete the file and download it again to add pictures.
 
+## Categories
+
+Name categories in the web library or on the Kindle; both show the same ones, and a document can be in several. **Read dashboard → Categories** lists them with their documents. Press and hold a document in any Read list to tick its categories. Renaming and deleting a category, and adding many documents at once, are done on the web. Changes made offline wait in the queue. Only the ticks that changed are sent, so they do not undo other changes made on the web meanwhile.
+
+The dashboard holds 100 documents; a larger category is fetched when opened on Wi-Fi. Categories need full pairing and a Read sync server that knows them: with an older server the menu does not appear. Release the sync server before the web app, because an older server rejects a sync that contains categories.
+
 ## Progress and conflicts
 
 For full-pair account-bound downloads with **Automatic progress sync** enabled, the plugin checks the Read position when the book opens, uploads after throttled page/position activity, and uploads again on close. PDF page numbers and reflowable xpointers are preserved where available; other positions are approximate percentages.
