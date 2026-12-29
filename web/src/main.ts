@@ -1,3 +1,4 @@
+import './html-document.css';
 import { getStoryVoice, setStoryVoice } from '../../src/voca-voice-choice';
 import type { VocaTiming } from '../../src/voca';
 import { installVocaStudio } from '../../src/voca-studio';
@@ -50,6 +51,7 @@ import type { PaintRoot } from './book-paint';
 import { sha256Key, articleKey } from './contentKey';
 import { Sync, SyncItem, SyncChange, GLOBAL } from './sync';
 import { enhanceCodeBlocks, prepareCodeForImport, addCodeFenceRule, restoreHeadings } from './codeblocks';
+import { htmlDocumentToEpub, sandboxedHtmlDocument, sanitizeHtmlSnapshot, type HtmlDocumentMode } from './html-document';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
@@ -68,7 +70,7 @@ type MeasureKind = 'full' | 'ch60' | 'ch70' | 'ch80';
 type LayoutKind = 'paginated' | 'spread' | 'scroll' | 'book';
 type HighlightColor = 'yellow' | 'green' | 'blue' | 'pink';
 type FocusTracker = 'off' | 'word' | 'sentence';
-export type BookFormat = 'epub' | 'pdf' | 'txt' | 'md';
+export type BookFormat = 'epub' | 'pdf' | 'txt' | 'md' | 'html';
 
 interface Settings {
   theme: Theme;
@@ -107,6 +109,10 @@ interface BookRecord {
   addedAt: number;
   updatedAt: number;
   format?: BookFormat;
+  sourceFormat?: BookFormat;       // original local-only format when a portable copy is synced instead
+  htmlSourceRelPath?: string;      // interactive web copy; the synced book bytes are a static EPUB
+  htmlSourceKey?: string;
+  sourceFileSize?: number;
   sourceUrl?: string;               // present for web articles saved via "Read mode"; pasted:<id> for a pasted one
   lastOpenedAt?: number;            // stamped every time the book is opened (drives "recently opened")
   finishedAt?: number;              // set when the user marks the book / article as read
@@ -402,6 +408,9 @@ let bookPdf: BookPdf | null = null;       // the PDF printed on those pages
 let bookStage: BookStage | null = null;   // set while the Book layout is showing
 let activeFormat: BookFormat = 'epub';
 let currentBookRecord: BookRecord | null = null;
+let htmlSnapshotForCurrent: string | null = null;
+let htmlModeButton: HTMLButtonElement | null = null;
+let htmlMessageHandler: ((event: MessageEvent) => void) | null = null;
 let currentMarks: BookMarks = { bookmarks: [], highlights: [] };
 let currentVocab: VocabJournal = { words: [] };
 let flatToc: { href: string; label: string }[] = [];
@@ -415,6 +424,7 @@ function getBookFormat(recordOrPath: BookRecord | string): BookFormat {
   if (lower.endsWith('.pdf')) return 'pdf';
   if (lower.endsWith('.txt')) return 'txt';
   if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'md';
+  if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
   return 'epub';
 }
 
@@ -1277,7 +1287,7 @@ function shelfBook(book: BookRecord): ShelfBook {
   const format = bookFormatOf(book);
   return {
     id: book.id, title: book.title || 'Untitled', author: book.author || '',
-    kind: book.sourceUrl ? 'article' : format === 'epub' || format === 'pdf' ? format : 'text',
+    kind: book.sourceUrl || book.sourceFormat === 'html' || format === 'html' ? 'article' : format === 'epub' || format === 'pdf' ? format : 'text',
     pages: pagesOf(book), progress: book.progress || 0, finished: !!book.finishedAt, cloud: !!book.cloudOnly,
     color: coverPalette(book.id).bg,
     cover: target => showBookThumbnail(target, book),
@@ -1364,7 +1374,7 @@ function getVisibleLibrary(): BookRecord[] {
   let list = library.filter(book => {
     if (!categories.shows(book)) return false;
     if (libraryFilter === 'read') { if (!book.finishedAt) return false; }
-    else if (libraryFilter === 'web' && !book.sourceUrl) return false;
+    else if (libraryFilter === 'web' && !book.sourceUrl && book.sourceFormat !== 'html' && bookFormatOf(book) !== 'html') return false;
     else if (libraryFilter !== 'all' && libraryFilter !== 'web' && (book.sourceUrl || bookFormatOf(book) !== libraryFilter)) return false;
     if (!q) return true;
     return `${book.title} ${book.author || ''}`.toLowerCase().includes(q);
@@ -1725,6 +1735,7 @@ function removeBook(id: string, quiet = false) {
     blobDelete(key)
       .catch(err => console.warn(`removeBook: could not delete ${key}:`, err));
   }
+  if (rec?.htmlSourceRelPath) void blobDelete(rec.htmlSourceRelPath).catch(() => {});
   // Best-effort cache cleanup so removed books don't leave ~50MB WAVs
   // behind in browser storage.
   piperCacheDeleteBook(id)
@@ -1739,7 +1750,7 @@ function removeBook(id: string, quiet = false) {
    for the current page session, so the bytes are copied in at import time
    and every later open reads from that copy.
    ============================================================ */
-const BOOK_ACCEPT = '.epub,.pdf,.txt,.md,.markdown,application/epub+zip,application/pdf,text/plain,text/markdown';
+const BOOK_ACCEPT = '.epub,.pdf,.txt,.md,.markdown,.html,.htm,application/epub+zip,application/pdf,text/plain,text/markdown,text/html';
 
 // Ask the browser to keep the library under storage pressure. Done once, the
 // first time a book is added.
@@ -1814,15 +1825,59 @@ async function importBook() {
     const filePath = file.name;
     // Fast path: same file name and size as a book already in the library —
     // open that copy instead of importing a duplicate.
-    const existingByFile = library.find(b => !b.sourceUrl && b.filePath === filePath && b.fileSize === file.size);
+    const existingByFile = library.find(b => !b.sourceUrl && b.filePath === filePath &&
+      (b.fileSize === file.size || (b.sourceFormat === 'html' && b.sourceFileSize === file.size)));
     const fileData = new Uint8Array(await file.arrayBuffer());
     const format = getBookFormat(filePath);
     const id = safeUuid();
-    const contentKey = await sha256Key(fileData);
+    let contentKey = await sha256Key(fileData);
     // The exact same file is already in the library (any format): open that copy.
-    const existingByContent = library.find(b => b.contentKey === contentKey)
+    const existingByContent = library.find(b => b.contentKey === contentKey || (format === 'html' && b.htmlSourceKey === contentKey))
       ?? (existingByFile && !existingByFile.contentKey ? existingByFile : undefined);
     if (existingByContent) {
+      if (format === 'html' && existingByContent.sourceFormat === 'html' && existingByContent.htmlSourceRelPath) {
+        await blobPut(existingByContent.htmlSourceRelPath, fileData);
+        existingByContent.htmlSourceKey = contentKey;
+        existingByContent.sourceFileSize = file.size;
+        existingByContent.filePath = filePath;
+        delete existingByContent.cloudOnly;
+        persistLibrary();
+        await openFromLibrary(existingByContent);
+        return;
+      }
+      // Upgrade HTML entries imported before portable EPUB copies were added.
+      if (format === 'html') {
+        const source = new TextDecoder('utf-8').decode(fileData);
+        const parsed = new DOMParser().parseFromString(source, 'text/html');
+        const title = parsed.querySelector('title')?.textContent?.trim()
+          || parsed.querySelector('h1')?.textContent?.trim()
+          || filePath.replace(/\.(html|htm)$/i, '');
+        const author = parsed.querySelector('meta[name="author" i]')?.getAttribute('content')?.trim() || 'HTML Document';
+        const epubBytes = htmlDocumentToEpub(source, title, author);
+        const epubKey = bookStorageKey(existingByContent.id, 'epub');
+        const sourceKey = existingByContent.htmlSourceRelPath || `books/${existingByContent.id}.html`;
+        await blobPut(epubKey, epubBytes);
+        await blobPut(sourceKey, fileData);
+        const oldStoredPath = existingByContent.storedRelPath;
+        existingByContent.title = title;
+        existingByContent.author = author;
+        existingByContent.format = 'epub';
+        existingByContent.storedRelPath = epubKey;
+        existingByContent.fileSize = epubBytes.byteLength;
+        existingByContent.contentKey = await sha256Key(epubBytes);
+        existingByContent.sourceFormat = 'html';
+        existingByContent.htmlSourceRelPath = sourceKey;
+        existingByContent.htmlSourceKey = await sha256Key(fileData);
+        existingByContent.sourceFileSize = file.size;
+        existingByContent.filePath = filePath;
+        delete existingByContent.cloudOnly;
+        if (oldStoredPath && oldStoredPath !== epubKey && oldStoredPath !== sourceKey) void blobDelete(oldStoredPath).catch(() => {});
+        persistLibrary();
+        sync?.noteChanged(4000);
+        await openReader(existingByContent, fileData.slice().buffer, 'interactive', undefined, 'html');
+        toast('HTML opened. A static EPUB edition is available to synced devices and KOReader.');
+        return;
+      }
       // The user has supplied the bytes, even if the cached copy is missing.
       const key = bookStorageKey(existingByContent.id, existingByContent.format || format);
       await blobPut(key, fileData);
@@ -1840,6 +1895,11 @@ async function importBook() {
     let author = '';
     let identifier: string | undefined = undefined;
     let coverDataUrl: string | null = null;
+    let storedBytes = fileData;
+    let storedFormat = format;
+    let htmlSourceRelPath: string | undefined;
+    let htmlSourceKey: string | undefined;
+    let sourceFileSize: number | undefined;
 
     if (format === 'epub') {
       // Parse a copy: the epub.js / pdf.js parsers may take ownership of the
@@ -1904,10 +1964,25 @@ async function importBook() {
         author = 'Text Document';
       }
       coverDataUrl = generateTextCoverDataUrl(title, format);
+    } else if (format === 'html') {
+      const source = new TextDecoder('utf-8').decode(fileData);
+      const parsed = new DOMParser().parseFromString(source, 'text/html');
+      title = parsed.querySelector('title')?.textContent?.trim()
+        || parsed.querySelector('h1')?.textContent?.trim()
+        || title.replace(/\.(html|htm)$/i, '');
+      author = parsed.querySelector('meta[name="author" i]')?.getAttribute('content')?.trim() || 'HTML Document';
+      coverDataUrl = generateTextCoverDataUrl(title, 'html');
+      htmlSourceKey = contentKey;
+      sourceFileSize = file.size;
+      htmlSourceRelPath = `books/${id}.html`;
+      storedBytes = htmlDocumentToEpub(source, title, author);
+      contentKey = await sha256Key(storedBytes);
+      storedFormat = 'epub';
     }
 
-    const key = bookStorageKey(id, format);
-    await blobPut(key, fileData);
+    const key = bookStorageKey(id, storedFormat);
+    await blobPut(key, storedBytes);
+    if (htmlSourceRelPath) await blobPut(htmlSourceRelPath, fileData);
 
     const record: BookRecord = {
       id,
@@ -1916,14 +1991,18 @@ async function importBook() {
       identifier,
       contentKey,
       filePath,
-      fileSize: file.size,
+      fileSize: storedBytes.byteLength,
       storedRelPath: key,
+      sourceFormat: format === 'html' ? 'html' : undefined,
+      htmlSourceRelPath,
+      htmlSourceKey,
+      sourceFileSize,
       coverDataUrl,
       lastCfi: null,
       progress: 0,
       addedAt: Date.now(),
       updatedAt: Date.now(),
-      format,
+      format: storedFormat,
     };
     library.push(record);
     try {
@@ -1936,10 +2015,12 @@ async function importBook() {
       library = library.filter(b => b !== record);
       coversWritten.delete(id);
       void blobDelete(key).catch(() => {});
+      if (htmlSourceRelPath) void blobDelete(htmlSourceRelPath).catch(() => {});
       void blobDelete(coverKey(id)).catch(() => {});
     }
 
-    await openReader(record, fileData.buffer);
+    await openReader(record, (format === 'html' ? fileData : storedBytes).slice().buffer as ArrayBuffer, 'interactive', undefined, format === 'html' ? 'html' : undefined);
+    if (format === 'html') toast('HTML opened. A static EPUB edition is available to synced devices and KOReader.');
   } catch (err) {
     console.error(err);
     if (el.html.dataset.screen === 'reader') el.backBtn.click();
@@ -2433,6 +2514,13 @@ async function openFromLibrary(record: BookRecord,link?:ArticleLink) {
   }
 
   try {
+    if (record.sourceFormat === 'html' && record.htmlSourceRelPath) {
+      const htmlBytes = await blobGet(record.htmlSourceRelPath);
+      if (htmlBytes?.byteLength) {
+        await openReader(record, htmlBytes.slice().buffer, 'interactive', undefined, 'html');
+        return;
+      }
+    }
     await openReader(record, fileData.slice().buffer);
   } catch (err) {
     console.error('Reader failed to open:', err);
@@ -2471,11 +2559,17 @@ function cleanupCurrentReader() {
   pdfHasOutline = false;
   pdfPageTextCache = new Map();
   currentTextElement = null;
+  if (htmlMessageHandler) window.removeEventListener('message', htmlMessageHandler);
+  htmlMessageHandler = null;
+  htmlModeButton?.remove();
+  htmlModeButton = null;
+  htmlSnapshotForCurrent = null;
   closeInk();
   bookStage?.destroy();
   bookStage = null;
   el.viewer.innerHTML = '';
   delete document.documentElement.dataset.format;
+  delete document.documentElement.dataset.htmlMode;
   // Chat is per-book — a conversation about one book's chapter makes no
   // sense carried into the next book opened.
   chatHistory = [];
@@ -3022,7 +3116,7 @@ async function getPdfPageText(pageNum: number): Promise<string> {
 
 
 
-async function openTextReader(record: BookRecord, buffer: ArrayBuffer) {
+async function openTextReader(record: BookRecord, buffer: ArrayBuffer, htmlSnapshot?: string) {
   const container = document.createElement('div');
   container.className = 'text-reader-container';
   container.id = 'text-container';
@@ -3035,7 +3129,10 @@ async function openTextReader(record: BookRecord, buffer: ArrayBuffer) {
   currentTextRaw = rawText;
 
   let renderedHtml = '';
-  if (fmt === 'md') {
+  if (fmt === 'html') {
+    const sourceHtml = htmlSnapshot ?? new DOMParser().parseFromString(rawText, 'text/html').body.innerHTML;
+    renderedHtml = sanitizeHtmlSnapshot(sourceHtml);
+  } else if (fmt === 'md') {
     renderedHtml = marked.parse(rawText) as string;
   } else {
     const paragraphs = rawText.split(/\n\s*\n/);
@@ -3045,7 +3142,7 @@ async function openTextReader(record: BookRecord, buffer: ArrayBuffer) {
   }
 
   // Markdown rendering can reintroduce HTML after the importer cleaned the source.
-  container.innerHTML = record.sourceUrl ? DOMPurify.sanitize(renderedHtml, {
+  container.innerHTML = fmt === 'html' ? renderedHtml : record.sourceUrl ? DOMPurify.sanitize(renderedHtml, {
     FORBID_TAGS: ['style','form','input','button','iframe','object','embed'],
     FORBID_ATTR: ['style'],
   }) : renderedHtml;
@@ -3308,14 +3405,55 @@ async function openEpubReader(record: BookRecord, buffer: ArrayBuffer) {
   });
 }
 
-async function openReader(record: BookRecord, buffer: ArrayBuffer) {
+function mountHtmlModeButton(record: BookRecord, buffer: ArrayBuffer, mode: HtmlDocumentMode) {
+  const right = document.querySelector<HTMLElement>('.topbar-right');
+  if (!right) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'html-reader-mode-btn';
+  button.textContent = mode === 'interactive' ? 'Preparing read view…' : 'Interactive view';
+  button.disabled = mode === 'interactive';
+  button.setAttribute('aria-label', mode === 'interactive' ? 'Switch to clean reading view' : 'Switch to interactive HTML view');
+  button.onclick = () => {
+    const next: HtmlDocumentMode = mode === 'interactive' ? 'reading' : 'interactive';
+    void openReader(record, buffer.slice(0), next, htmlSnapshotForCurrent || undefined, 'html');
+  };
+  right.prepend(button);
+  htmlModeButton = button;
+}
+
+async function openHtmlInteractiveReader(buffer: ArrayBuffer) {
+  const frame = document.createElement('iframe');
+  frame.className = 'html-document-frame';
+  frame.title = currentBookRecord?.title || 'Interactive HTML document';
+  frame.setAttribute('sandbox', 'allow-scripts');
+  frame.setAttribute('referrerpolicy', 'no-referrer');
+  frame.srcdoc = sandboxedHtmlDocument(new TextDecoder('utf-8').decode(buffer));
+  htmlMessageHandler = event => {
+    if (event.source !== frame.contentWindow || !event.data || event.data.type !== 'read-html-snapshot') return;
+    if (typeof event.data.html !== 'string' || event.data.html.length > 8_000_000) return;
+    htmlSnapshotForCurrent = sanitizeHtmlSnapshot(event.data.html);
+    if (htmlModeButton) {
+      htmlModeButton.textContent = 'Read view';
+      htmlModeButton.disabled = false;
+    }
+  };
+  window.addEventListener('message', htmlMessageHandler);
+  el.viewer.appendChild(frame);
+}
+
+async function openReader(record: BookRecord, buffer: ArrayBuffer, requestedHtmlMode: HtmlDocumentMode = 'interactive', htmlSnapshot?: string, contentFormat?: BookFormat) {
   cleanupCurrentReader();
 
   currentBookRecord = record;
   record.lastOpenedAt = Date.now();     // "recently opened" ordering on the library screen
   persistLibrary();
   refreshReadButton();
-  activeFormat = record.format || getBookFormat(record);
+  activeFormat = contentFormat || record.format || getBookFormat(record);
+  if (activeFormat === 'html') {
+    htmlSnapshotForCurrent = htmlSnapshot || null;
+    document.documentElement.dataset.htmlMode = requestedHtmlMode;
+  }
   currentMarks = load<BookMarks>(KEY_MARKS(record.id), { bookmarks: [], highlights: [] });
   currentVocab = loadVocab(record.id);
 
@@ -3351,7 +3489,11 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
     : activeFormat !== 'pdf' && settings.textLayout === 'book';
   if (wantsBook) { bookStage = openBookStage(); openInk(record.id); }
 
-  if (activeFormat === 'pdf') {
+  if (activeFormat === 'html') {
+    mountHtmlModeButton(record, buffer.slice(0), requestedHtmlMode);
+    if (requestedHtmlMode === 'interactive') await openHtmlInteractiveReader(buffer);
+    else await openTextReader(record, buffer, htmlSnapshot || undefined);
+  } else if (activeFormat === 'pdf') {
     await openPdfReader(record, buffer);
   } else if (activeFormat === 'txt' || activeFormat === 'md') {
     await openTextReader(record, buffer);
@@ -3367,7 +3509,7 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
   updateStatsUI();
   if (currentBookRecord === record && library.includes(record)) journalActivity?.start(record.id);
   // Start after rendering so Tiny Voca can prepare while the reader settles.
-  warmReaderVoice();
+  if (activeFormat !== 'html' || requestedHtmlMode === 'reading') warmReaderVoice();
 }
 
 function flatTocFromNav(items: NavItem[]) {
@@ -11472,7 +11614,8 @@ function selectJournalAccount() {
   return true;
 }
 
-const syncedBooks = () => library.filter(b => b.contentKey);
+// HTML imports sync as a static EPUB; only their interactive source copy stays local.
+const syncedBooks = () => library.filter(b => b.contentKey && bookFormatOf(b) !== 'html');
 
 /** Everything on this device that syncs, as sync items (see sync.ts). */
 function syncItems(): SyncItem[] {
