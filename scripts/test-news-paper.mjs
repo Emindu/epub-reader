@@ -118,12 +118,17 @@ try {
     await ctx.route('**/api/article?*', r => r.fulfill({ contentType: 'text/html', body: page_('Saved ' + new URL(r.request().url()).searchParams.get('url').split('/').pop()) }));
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     if (mobile) {
-      assert.ok(await page.locator('.sidebar-nav-item:visible').count() >= 8, 'all primary section buttons are visible');
-      assert.ok(await page.locator('.sidebar-nav').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'all section buttons fit without horizontal scrolling');
-      assert.ok(await page.locator('.sidebar-nav-item').evaluateAll(items => items.every(item => {
-        const rect = item.getBoundingClientRect();
-        return rect.left >= 0 && rect.right <= innerWidth;
-      })), 'all section buttons remain inside the phone viewport');
+      const menu = page.locator('.sidebar-nav');
+      assert.ok(await menu.evaluate(el => el.scrollWidth > el.clientWidth), 'the section menu can scroll horizontally');
+      assert.ok(await menu.locator('.sidebar-nav-item:visible').count() >= 8, 'primary section buttons are available');
+      assert.ok(await menu.evaluate(el => {
+        const items = [...el.querySelectorAll('.sidebar-nav-item')].filter(item => item.getBoundingClientRect().width > 0);
+        return items.length > 1 && items.every(item => Math.abs(item.getBoundingClientRect().top - items[0].getBoundingClientRect().top) < 2);
+      }), 'all section buttons remain in one row');
+      await menu.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+      assert.ok(await menu.locator('.sidebar-nav-item:visible').last().evaluate(item => {
+        const r = item.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth;
+      }), 'the final section button can be scrolled fully into view');
     }
     const nav = name => page.locator(`[data-library-nav=${name}]`).click();
 
