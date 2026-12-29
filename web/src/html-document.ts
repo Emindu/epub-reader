@@ -34,10 +34,23 @@ export function sandboxedHtmlDocument(source: string): string {
 
 /** Strip active and remotely-loaded content before placing a snapshot in Read. */
 export function sanitizeHtmlSnapshot(source: string): string {
+  // Some lesson engines copy a rendered fragment through an HTML text node
+  // before the sandbox bridge reads body.innerHTML. In that case the bridge
+  // sends an entity-escaped document (`&lt;span...`) and assigning the
+  // sanitized result to the reader would show the markup as visible text.
+  // Decode one layer only when the entire fragment is text and that text is
+  // itself a substantial HTML document; preserve intentionally escaped code
+  // samples in otherwise normal documents.
+  const parsedSource = new DOMParser().parseFromString(source, 'text/html');
+  if (parsedSource.body.querySelector('*') === null && /&lt;\/?(?:div|p|span|h[1-6]|math|section|article)\b/i.test(source)) {
+    const decoded = parsedSource.body.textContent || '';
+    const parsedDecoded = new DOMParser().parseFromString(decoded, 'text/html');
+    if (parsedDecoded.body.querySelectorAll('*').length >= 3) source = decoded;
+  }
   const clean = DOMPurify.sanitize(source, {
     USE_PROFILES: { html: true, svg: true, mathMl: true },
     FORBID_TAGS: ['script', 'style', 'link', 'meta', 'base', 'form', 'input', 'button', 'select', 'textarea', 'iframe', 'object', 'embed', 'audio', 'video'],
-    FORBID_ATTR: ['style', 'src', 'srcset', 'onload', 'onclick', 'onerror', 'onmouseover'],
+    FORBID_ATTR: ['src', 'srcset', 'onload', 'onclick', 'onerror', 'onmouseover'],
   });
   const template = document.createElement('template');
   template.innerHTML = clean;
@@ -46,6 +59,9 @@ export function sanitizeHtmlSnapshot(source: string): string {
       if (/^on/i.test(attr.name) || /^(href|xlink:href)$/i.test(attr.name) && !attr.value.startsWith('#')) {
         node.removeAttribute(attr.name);
       }
+      // KaTeX's generated layout relies on small inline dimensions. Keep
+      // those inside math only; remove page-authored layout styles elsewhere.
+      if (attr.name.toLowerCase() === 'style' && !node.closest('.katex')) node.removeAttribute(attr.name);
       if (node instanceof HTMLInputElement || node instanceof HTMLButtonElement || node instanceof HTMLSelectElement || node instanceof HTMLTextAreaElement) {
         (node as HTMLInputElement).disabled = true;
       }
