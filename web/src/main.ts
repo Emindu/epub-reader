@@ -10884,7 +10884,7 @@ function wire() {
       if (!article.contentKey) return toast('Wait for the article to sync and try again');
       await sync.kindle('send', article.contentKey);
       toast(bookFormatOf(article) === 'html'
-        ? 'Original HTML queued in KOReader'
+        ? 'Formatted lesson queued in KOReader as EPUB'
         : 'Queued in the Send to Kindle shelf in KOReader');
     } catch (err) { toast(String(err)); }
     finally { sendKindle.disabled = false; }

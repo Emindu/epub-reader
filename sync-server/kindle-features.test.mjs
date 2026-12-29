@@ -94,8 +94,10 @@ test('the download route passes the picture choice through',async()=>{
   }
 });
 
-test('KOReader downloads native HTML lessons as HTML while keeping the lesson metadata',async()=>{
-  const html='<!doctype html><html><head><title>Linear maps</title></head><body><h1>Linear maps</h1><p>Lesson text</p></body></html>';
+test('KOReader receives a formatted lesson EPUB with answers and static live-figure fallback',async()=>{
+  const html='<!doctype html><html><head><title>Linear maps</title></head><body><h1>Linear maps</h1><p>Lesson text</p>'+
+    '<details><summary>Try this</summary><p>Answer text</p></details><ul class="choices"><li data-correct>Right</li><li>Wrong</li></ul>'+
+    '<figure class="live"><p>The still diagram</p><script>interactive()</script></figure></body></html>';
   const key='sha256:'+createHash('sha256').update(html).digest('hex');
   const book={id:idFor('book','*',key),kind:'book',book:'*',key,updatedAt:2,
     data:{title:'Linear maps',author:'Geometry Letter',format:'html',addedAt:1}};
@@ -107,13 +109,20 @@ test('KOReader downloads native HTML lessons as HTML while keeping the lesson me
   };
   const downloaded=await deviceDownload(store,files,'u',{id:book.id},'full');
   assert.equal(downloaded.status,200);
-  assert.equal(downloaded.contentType,'text/html');
-  assert.match(downloaded.filename,/\.html$/);
-  const chunks=[];for await(const chunk of downloaded.stream)chunks.push(Buffer.from(chunk));
-  assert.equal(Buffer.concat(chunks).toString(),html,'the original lesson bytes are preserved');
+  assert.equal(downloaded.contentType,'application/epub+zip');
+  assert.match(downloaded.filename,/\.epub$/);
+  const parts=unzipSync(new Uint8Array(downloaded.body));
+  const xhtml=strFromU8(parts['OEBPS/text.xhtml']);
+  assert.match(xhtml,/class="answers"/);
+  assert.match(xhtml,/Answer text/);
+  assert.match(xhtml,/A is right\./);
+  assert.match(xhtml,/The still diagram/);
+  assert.match(xhtml,/Open the lesson in Read on the web/);
+  assert.doesNotMatch(xhtml,/<script/);
+  assert.match(strFromU8(parts['OEBPS/style.css']),/\.answers/);
   const day=new Date().toISOString().slice(0,10),since=Date.parse(day+'T00:00:00Z');
   const dashboard=await exchange(store,files,'u',{action:'dashboard',day,since,until:since+86400000},'full');
-  assert.equal(dashboard.books.find(row=>row.id===book.id)?.extension,'html');
+  assert.equal(dashboard.books.find(row=>row.id===book.id)?.extension,'epub');
 });
 
 test('an app saving back the Kindle position keeps its revision and exact location',async()=>{
