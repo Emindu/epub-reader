@@ -106,6 +106,9 @@
 .paper-end .paper-title { font-size: 30px; }
 
 .paper-phone { display: flex; flex-direction: column; gap: 12px; min-height: calc(100dvh - 337px); }
+.paper-phone-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.paper-phone-head .paper-count { flex: none; }
+.paper-phone-head .paper-link { min-height: 44px; padding-inline: 8px; text-align: end; }
 .paper-bars { display: flex; gap: 4px; }
 .paper-bars span { flex: 1; height: 4px; border-radius: 2px; background: var(--border-strong); }
 .paper-bars .on { background: var(--text); }

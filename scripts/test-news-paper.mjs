@@ -129,6 +129,7 @@ try {
     assert.equal(await page.innerText('#news-title'), 'The Daily Read');
     assert.match(await page.innerText('#news-subtitle'), /Friday, December 25, 2026\s*8 stories and one long read/);
     assert.ok(await page.locator('#news-all').isHidden());
+    if (mobile) assert.ok(await page.getByRole('button', { name: 'See what was left out' }).isVisible(), 'the full headlines link is visible from the first phone card');
     await shot(page, mobile ? 'phone-news' : 'news');
     const wide = () => page.evaluate(() => { const m = document.querySelector('.library-main'); return m.scrollWidth - m.clientWidth; });
     assert.ok(await wide() <= 1, 'news fits the width');

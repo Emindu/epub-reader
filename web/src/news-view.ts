@@ -231,14 +231,16 @@ export function initNewsView(options: {
     const box = make('div', 'paper-phone');
     const bars = make('div', 'paper-bars'); bars.setAttribute('aria-hidden', 'true');
     cards.forEach((_, i) => bars.append(make('span', i <= page ? 'on' : '')));
-    box.append(bars, make('p', 'paper-count', done ? 'Finished' : `${page + 1} of ${cards.length}`));
+    const head = make('div', 'paper-phone-head');
+    head.append(make('p', 'paper-count', done ? 'Finished' : `${page + 1} of ${cards.length}`), allButton());
+    box.append(bars, head);
     const body = make('div', 'paper-card');
     if (done) {
       const [title, text] = endWords(paper);
       body.append(make('h2', 'paper-title', title));
       if (text) body.append(make('p', 'paper-text', text));
       body.classList.add('is-back');
-      body.append(quoteNode(quoteOf(paper)), puzzleOf(paper), allButton());
+      body.append(quoteNode(quoteOf(paper)), puzzleOf(paper));
     } else {
       const c = cards[page];
       if (c.item) body.lang = feedOf(c.item.feedId)?.lang || 'en';
