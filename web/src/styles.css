@@ -3766,6 +3766,41 @@ html[data-format="pdf"] .reader-topbar {
 }
 
 @media (max-width: 620px) {
+  .library-sidebar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "brand spacer footer" "nav nav nav";
+    gap: 8px;
+    padding: 8px 10px;
+    overflow: visible;
+  }
+  .sidebar-brand { grid-area: brand; }
+  .sidebar-nav {
+    grid-area: nav;
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+    overflow: visible;
+  }
+  .sidebar-nav-item {
+    position: relative;
+    width: 100%;
+    min-width: 0;
+    min-height: 48px;
+    padding: 4px 2px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    font-size: 11px;
+    line-height: 1.1;
+    text-align: center;
+  }
+  .sidebar-nav-item span:not(.sidebar-due-badge) { display: block; flex: 0 1 auto; }
+  .sidebar-nav-item .sidebar-nav-count { display: none; }
+  .sidebar-nav-item .sidebar-due-badge { position: absolute; top: 1px; right: 1px; padding: 1px 4px; font-size: 9px; }
+  .sidebar-footer { grid-area: footer; margin-left: 0; }
+  .sidebar-settings-btn { flex: none; width: 40px; padding: 0; justify-content: center; }
   .library-search { width: 100%; order: 3; }
   .library-actions { width: 100%; }
   .library-action-btn span { display: none; }
