@@ -3347,7 +3347,7 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer) {
   el.bookTitle.textContent = record.title;
   if (el.readerChapterTitle) el.readerChapterTitle.textContent = '';
   el.openOriginalBtn.hidden = !record.sourceUrl || isPasted(record.sourceUrl);
-  $('send-kindle').hidden = !record.sourceUrl;
+  $('send-kindle').hidden = !record.sourceUrl && bookFormatOf(record) !== 'html';
   $('share-article').hidden = !record.sourceUrl || isPasted(record.sourceUrl);
   $('article-ai').hidden = !record.sourceUrl;
   $('save-news-preview').hidden = newsPreview?.record !== record;
@@ -10873,7 +10873,7 @@ function wire() {
   sendKindle.onclick = async () => {
     if (!sync?.email) return toast('Sign in under Settings > Sync first');
     const article = currentBookRecord;
-    if (!article?.sourceUrl) return;
+    if (!article || (!article.sourceUrl && bookFormatOf(article) !== 'html')) return;
     sendKindle.disabled = true;
     try {
       if (!library.includes(article) && !savePreview.disabled && confirm('Save this preview and queue it for KOReader?')) {
@@ -10883,7 +10883,9 @@ function wire() {
       await sync.syncNow();
       if (!article.contentKey) return toast('Wait for the article to sync and try again');
       await sync.kindle('send', article.contentKey);
-      toast('Queued in the Send to Kindle shelf in KOReader');
+      toast(bookFormatOf(article) === 'html'
+        ? 'Original HTML queued in KOReader'
+        : 'Queued in the Send to Kindle shelf in KOReader');
     } catch (err) { toast(String(err)); }
     finally { sendKindle.disabled = false; }
   };

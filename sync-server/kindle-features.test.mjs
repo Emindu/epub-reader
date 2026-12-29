@@ -94,6 +94,28 @@ test('the download route passes the picture choice through',async()=>{
   }
 });
 
+test('KOReader downloads native HTML lessons as HTML while keeping the lesson metadata',async()=>{
+  const html='<!doctype html><html><head><title>Linear maps</title></head><body><h1>Linear maps</h1><p>Lesson text</p></body></html>';
+  const key='sha256:'+createHash('sha256').update(html).digest('hex');
+  const book={id:idFor('book','*',key),kind:'book',book:'*',key,updatedAt:2,
+    data:{title:'Linear maps',author:'Geometry Letter',format:'html',addedAt:1}};
+  const store=new MemoryStore();
+  await store.push('u',[book]);
+  const files={
+    read:async(uid,requested)=>requested===key?{stream:Readable.from([Buffer.from(html)]),size:Buffer.byteLength(html)}:null,
+    exists:async(uid,requested)=>requested===key,
+  };
+  const downloaded=await deviceDownload(store,files,'u',{id:book.id},'full');
+  assert.equal(downloaded.status,200);
+  assert.equal(downloaded.contentType,'text/html');
+  assert.match(downloaded.filename,/\.html$/);
+  const chunks=[];for await(const chunk of downloaded.stream)chunks.push(Buffer.from(chunk));
+  assert.equal(Buffer.concat(chunks).toString(),html,'the original lesson bytes are preserved');
+  const day=new Date().toISOString().slice(0,10),since=Date.parse(day+'T00:00:00Z');
+  const dashboard=await exchange(store,files,'u',{action:'dashboard',day,since,until:since+86400000},'full');
+  assert.equal(dashboard.books.find(row=>row.id===book.id)?.extension,'html');
+});
+
 test('an app saving back the Kindle position keeps its revision and exact location',async()=>{
   const {store,call}=await fixture();
   const id=idFor('progress',key),t=Date.now();
