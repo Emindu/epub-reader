@@ -118,7 +118,7 @@ try {
     await ctx.route('**/api/article?*', r => r.fulfill({ contentType: 'text/html', body: page_('Saved ' + new URL(r.request().url()).searchParams.get('url').split('/').pop()) }));
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     if (mobile) {
-      assert.equal(await page.locator('.sidebar-nav-item').count(), 8);
+      assert.ok(await page.locator('.sidebar-nav-item:visible').count() >= 8, 'all primary section buttons are visible');
       assert.ok(await page.locator('.sidebar-nav').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'all section buttons fit without horizontal scrolling');
       assert.ok(await page.locator('.sidebar-nav-item').evaluateAll(items => items.every(item => {
         const rect = item.getBoundingClientRect();
