@@ -3470,7 +3470,10 @@ async function openReader(record: BookRecord, buffer: ArrayBuffer, requestedHtml
   el.bookTitle.textContent = record.title;
   if (el.readerChapterTitle) el.readerChapterTitle.textContent = '';
   el.openOriginalBtn.hidden = !record.sourceUrl || isPasted(record.sourceUrl);
-  $('send-kindle').hidden = !record.sourceUrl;
+  // URL-saved articles and locally imported HTML lessons both have a synced
+  // EPUB contentKey that KOReader can queue. Local HTML has no sourceUrl, so
+  // keep the queue action available based on its original format instead.
+  $('send-kindle').hidden = !record.sourceUrl && record.sourceFormat !== 'html';
   $('share-article').hidden = !record.sourceUrl || isPasted(record.sourceUrl);
   $('article-ai').hidden = !record.sourceUrl;
   $('save-news-preview').hidden = newsPreview?.record !== record;
@@ -10998,7 +11001,7 @@ function wire() {
   sendKindle.onclick = async () => {
     if (!sync?.email) return toast('Sign in under Settings > Sync first');
     const article = currentBookRecord;
-    if (!article?.sourceUrl) return;
+    if (!article || (!article.sourceUrl && article.sourceFormat !== 'html')) return;
     sendKindle.disabled = true;
     try {
       if (!library.includes(article) && !savePreview.disabled && confirm('Save this preview and queue it for KOReader?')) {
